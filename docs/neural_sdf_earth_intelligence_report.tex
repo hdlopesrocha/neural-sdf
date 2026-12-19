@@ -91,7 +91,7 @@ Area & Verified state before this pass & Implemented in this pass / remaining ga
 \midrule
 Multimodal data & DEM, LAS/LAZ, OSM, geoid conversion, alignment, registry. & Added provenance contract, alignment/QC/leakage checks, TSLH/NPY/GeoTIFF layer loading, conditioning provider, land--ocean solid field, separate water fields and catalogue entries (GEBCO, EMODnet, geology, climate, Sentinel-2, Landsat). No external product was downloaded; entries remain \code{catalogued}. \\
 Land--ocean & Surface DEM only. & Continuous land DTM + solid seabed field and separate ocean/lake/river water semantics implemented; real bathymetry still unavailable locally. Demo uses explicitly synthetic bathymetry prior. \\
-Hydrology & D8 flow/accumulation/channels/watersheds/lakes. & Reused in NPL, conditioning targets and Naturalness; D$\infty$ routing and coupled shallow-water/delta hydrodynamics were evaluated but not selected (cost/complexity). \\
+Hydrology & D8 flow/accumulation/channels/watersheds/lakes. & Reused in NPL, conditioning targets and Naturalness; added optional Tarboton-style D$\infty$ triangular-facet split routing/accumulation (default remains D8 for compatibility); coupled shallow-water hydrodynamics were evaluated but not selected. \\
 NPL processes & None (only ground-truth generators). & Deterministic stream-power LEM with drainage/sediment routing, thermal diffusion/talus, uplift/fold/fault fields, coastal wave/beach/delta/dune, volcanic cone/lava channels, karst dissolution/sinkholes; budgets and synthetic labels. SPH/phase-field not selected. \\
 Conditioning & Hierarchical and uncertainty models existed. & \code{ConditionedHierarchicalNeuralSdf}: masked numeric + learned categorical embeddings, zero-initialised FiLM gates on medium/fine branches, bounded Fourier conditional residual, fixed-condition Lipschitz bound. \\
 Multi-task & SDF-only models. & \code{MultiTaskConditionedSDF} with per-task regression/classification heads (slope, aspect, curvature, roughness, ridge/valley, flow, land/geology classes, water, uncertainty), masked losses and conditioned SampleSet persistence. \\
@@ -158,8 +158,16 @@ with radial lava channels/levees and flank erosion; dissolution/fracture
 weathering plus sinkhole subsidence from explicit bowl targets.
 \end{itemize}
 SPH and phase-field solvers were evaluated and not selected for this stage
-(high cost/complexity relative to local CPU training-data needs); D$\infty$
-routing and shallow-water hydrodynamics remain future alternatives.
+(high cost/complexity relative to local CPU training-data needs); shallow-water
+hydrodynamics remains a future alternative.  Tarboton-style D$\infty$ flow
+routing (two-receiver triangular-facet splitting with decreasing-elevation DAG
+accumulation) is additionally implemented in \fpath{datasets/geomorphology.py}
+and selectable via \code{extract_hydrology(..., routing="dinf")}; D8 remains
+the default and is what the sediment-routing LEM currently uses.  On the real
+28$\times$28 Madeira crop at cell offset (40,40), D8 gave 131 channel cells,
+5 sinks and maximum accumulation 695 cells, while D$\infty$ gave 167 channel
+cells, 5 sinks, maximum accumulation 691.7 cells and two-receiver splitting on
+76.5\% of cells.
 \subsection{Geometry and stability equations}
 The stream-power erosion update is flux-limited as
 \[
@@ -425,8 +433,16 @@ Madeira block index (72 measured 12$\times$12 patches at 30 m from a 3 km crop,
 47-D descriptor, 12-D embedding, 6 clusters, final loss 0.365, inertia 39.61)
 preserved per-cluster provenance/source links.  Indexes and the synthetic
 prototype sheet (\fpath{docs/figures/earth_feature_prototypes.png}) are saved.
-No improvement in reconstruction, compression or generation is claimed without
-a dedicated ablation.
+A prototype-token conditioning ablation was added: on a synthetic 24-train /
+24-val patch split (4 prototypes), adding soft prototype tokens to a compact
+conditional VAE changed validation reconstruction RMSE from 20.938 m to
+20.300 m ($-0.638$ m), inter-preset centroid separation from 16.469 m to
+19.682 m ($+3.214$ m) and within-preset generation diversity from 29.594 m to
+29.295 m ($-0.299$ m).  Because tokens are derived from patch descriptors (side
+information; validation reconstruction uses tokens of the reconstructed patch
+itself), this modest reconstruction/conditioning result is not label-free
+geometric inference, and no compression or LoD-stability improvement is
+claimed.
 
 \section{Naturalness Score and multi-objective optimisation}
 \fpath{evaluation/naturalness.py} reports 12 independent components: geometric
@@ -542,7 +558,9 @@ temporal, generative, causal or layered-geology research graph evaluation.
 distilled/exported to deterministic compact TSLM (\code{neural_mlp},
 \code{hierarchical_neural_mlp}, heteroscedastic mean, etc.).  Snapshot
 distillation from the temporal model to a \code{NeuralSdf} student is
-implemented and tested.  CPU/Python numerical parity is tested for legacy and
+implemented and tested, and conditioned/multi-task models can be distilled at
+fixed condition(s) (or a point-dependent condition callable) via
+\code{distill_conditioned_snapshot} into a standard exportable student.  CPU/Python numerical parity is tested for legacy and
 new Python paths; native parity is claimed only for supported exported models.
 \item \textbf{Measured runtime (existing tiny plane fixture, 400 max steps):}
 Vulkan single model at 1280$\times$720 is 437.6 mean ms (2.29 FPS, 2.11M
@@ -579,10 +597,11 @@ improvement is claimed without further measured ablations.
 and separate water semantics, catalogue entries: implemented and tested.
 \item[B] NPL stream-power/thermal/talus/coastal/delta/volcanic/karst
 reference simulations, process datasets and budgets: implemented and tested;
-SPH/phase-field and D$\infty$/SWE not selected.
+SPH/phase-field/SWE not selected; D$\infty$ routing implemented as an optional hydrology mode.
 \item[C] Conditioning provider, conditioned hierarchical FiLM/residual model,
 masked multi-task heads/losses, conditioned sample persistence and geomorphology
-targets: implemented and tested; weak short-budget task accuracy measured.
+targets: implemented and tested; 300-step equal-budget synthetic benchmark
+improves validation wMAE and masked task errors over baseline.
 \item[D] Spectral/anisotropic/wavelet/variogram analyses, resolution-aware
 spectral loss, Naturalness Score components and evolution objectives:
 implemented and tested; spectral generative auxiliary loss measured as
@@ -602,7 +621,8 @@ Benchmark, configs, tests, figures, README and reports: implemented.
 \section{Risks and computational costs}
 \begin{itemize}
 \item NumPy CPU training limits scale; conditioned/temporal/generative
-benchmarks are deliberately small and short-budget.  Larger real-data
+benchmarks are deliberately small synthetic controlled experiments (300 steps
+or fewer).  Larger real-data
 experiments would need profile-guided batching, possibly optional torch
 backend, and authenticated high-resolution tiles.
 \item NPL simulations are approximate (no shallow-water/SPH/phase-field
@@ -612,9 +632,10 @@ labelled process data and controlled interventions, not calibrated forecasts.
 synthetic priors, and catalogue metadata must be verified per product before
 acquisition.  DGT downloads remain blocked by account authentication.
 \item Conditioning/generation/temporal models add parameters and training cost;
-conditioning did not improve geometric validation MAE in the short synthetic
-benchmark, and spectral auxiliary loss harmed VAE reconstruction in its
-ablation.  These negative results are preserved honestly.
+at 90 steps conditioning did not improve validation wMAE, while at 300 steps
+conditioned/multi-task models improved over the hierarchical baseline on the
+synthetic benchmark; spectral auxiliary loss harmed VAE reconstruction in its
+ablation.  Both negative and positive measured outcomes are preserved honestly.
 \item Spectral/fractal/prototype/Naturalness aggregate metrics are diagnostic
 proxies; resolution limits and statistical reference distributions must be
 considered.  Unsupported GPU paths must remain explicit and are not silently
@@ -627,7 +648,7 @@ underground structures.
 \section{Test and benchmark plan and measured results}
 \subsection{Automated tests}
 The pre-existing suites remain green: 462 C++ checks, 0 failures, 0 skipped.
-The Python suite is extended with 24 new tests in
+The Python suite is extended with 27 new tests in
 \fpath{tests/python/test_earth_intelligence.py} covering provenance/QC,
 land--ocean and water semantics, conditioning attachments, NPL
 determinism/budgets/synthetic labels/pipeline entry, conditioned model
@@ -637,12 +658,12 @@ and DFT loss, naturalness components/aggregate sensitivity/optional labels,
 generative VAE training/ablation/evaluation/roundtrip, feature discovery
 contrastive/clustering/search/provenance, causal graph/interventions,
 layered subsurface/separate water, few-shot transfer and evolution objective
-integration.  Final Python total is 150 tests, 0 failures, 0 skipped (see
+integration, optional D$\infty$ routing and conditioned snapshot distillation.  Final Python total is 153 tests, 0 failures, 0 skipped (see
 \fpath{results/test_summary.json} and the final run log).
 
 \subsection{Earth System Benchmark}
 \fpath{scripts/run_earth_intelligence_benchmark.py} runs the reproducible
-benchmark in about 8 s on the shared CPU and writes
+benchmark in about 13 s on the shared CPU and writes
 the tracked JSON \fpath{benchmarks/earth_system_benchmark.json} and Markdown
 summary plus result artefacts under \fpath{results/earth_benchmark/}.
 Measured headline results:
@@ -652,11 +673,11 @@ Measured headline results:
 Benchmark & Result & Honest interpretation \\
 \midrule
 Real A--G reconstruction (30 m Madeira, short budget) & A val wMAE 126.56 m, height-block MAE 333.08 m; G 126.18 m, 149.17 m; sizes 13.6 kB A, 11.2 kB G & Height-block error improves by 183.9 m A$\to$G; A--F share 350 steps, G 180 distillation steps; not converged, critical-feature preservation still false. \\
-Conditioned synthetic equal budget (90 steps) & Baseline 15.542 m wMAE; conditioned 15.576 m; multi-task 15.592 m; condition-swap response 2.12/2.17 m & Conditioning/multi-task did not improve short-budget SDF wMAE; model is trainable, condition-sensitive and exposes masked tasks. Multi-task derived MAE: slope 11.01$^\circ$, roughness 4.22 m, curvature 0.0071, ridge 0.270, valley 0.293, water 0.425. \\
+Conditioned synthetic equal budget (300 steps) & Baseline 16.635 m wMAE; conditioned 15.715 m; multi-task 15.780 m; condition-swap response 3.12/3.02 m; gate ranges 0.752--1.248 & Conditioning reduces wMAE by 5.5\% and multi-task by 5.1\% vs baseline. Multi-task derived MAE: slope 6.06$^\circ$, roughness 3.04 m, curvature 0.0070, ridge 0.272, valley 0.291, water 0.425. \\
 Temporal simulated sequence (4 snapshots, held-out time 6) & Fourier 1.762$\to$0.961 m held-out; all-snapshot mean 0.903 m; latent keyframes 1.038 m held-out / 0.889 m all; static baseline 1.020 m held-out / 0.953 m all & Temporal Fourier improves held-out interpolation by 0.060 m over static baseline; latent keyframes is slightly worse held-out but slightly better all-snapshot mean; simulated only, no measured history. \\
 Naturalness (real model, held-out block) & Naturalness error A 0.493, G 0.489; spectral component regressed 0.264$\to$0.119 & Component separation exposes the regression; 5 components unavailable due missing labels/inputs. Degradation demo aggregate 0.788 with sensitivity [0.774, 0.804]. \\
 Generative VAE (48 synthetic patches) & Spectral aux: recon RMSE 32.93 m, spectral log-power MAE 4.21, diversity 14.81 m; no aux: 17.07 m, 2.85, 23.97 m; near-dup 0.0 both & Spectral auxiliary loss regressed reconstruction/spectral/diversity in this short run; no diffusion model; synthetic outputs only. \\
-Feature discovery & Synthetic 24 patches: 6 clusters, InfoNCE loss 0.103, preset purity 0.483; real 72 patches: 6 clusters, loss 0.365 & Unsupervised motifs with provenance links only; no authoritative geological names or compression/reconstruction improvement claim. \\
+Feature discovery & Synthetic 24 patches: 6 clusters, InfoNCE loss 0.103, preset purity 0.483; real 72 patches: 6 clusters, loss 0.365; prototype-token ablation & Unsupervised motifs with provenance links; tokens reduced synthetic val reconstruction RMSE 20.938$\to$20.300 m (side-information caveat) and separated preset centroids 16.469$\to$19.682 m while slightly reducing within-preset diversity; no authoritative geological names or compression claim. \\
 Causal NPL interventions & Precipitation $\times2$: $-0.041$ m; weak rock $0.4$: $-0.116$ m; uplift $\times2.5$: $+0.600$ m; sea level $+25$ m: flooded $+0.441$; erosion $\times2$: $-0.081$ m & Paired approximate simulations under fixed initial terrain; not empirical causal proof. \\
 Subsurface \& water & 3 synthetic-prior layers under real DSM crop; probe material [0,1,2,3,0] at depths [-1,1.5,6,18,45] m; inner water probe [1,0] & Layer priors are not observed geology; ocean water volume/surface kept separate from solid seabed. \\
 Few-shot transfer (real cached regions) & 85 support samples, 20 steps, 0.031 s; target held-out wMAE 204.976$\to$204.967 m; other-region zero-shot 57.641$\to$57.630 m & Cost measured; improvements are tiny under 20 steps; local-frame translation alignment only, different relief makes cross-region errors not directly comparable. \\

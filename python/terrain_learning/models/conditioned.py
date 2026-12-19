@@ -458,3 +458,131 @@ class ConditionedHierarchicalNeuralSdf:
                                 "note": "not exported/supported in native runtime; distill to compact neural_mlp/hierarchical student for CPU/Vulkan deployment"},
             "field_validity": self.base.describe().get("field_validity", "combined field validity must be evaluated"),
         }
+
+
+# ---------------------------------------------------------------------------
+# Fixed-condition snapshot distillation to a compact runtime student
+# ---------------------------------------------------------------------------
+
+def conditioned_snapshot_teacher(model, *, numeric=None, valid=None, categorical=None,
+                                 categorical_valid=None, condition_fn=None):
+    """Wrap a conditioned model at fixed condition(s) as an ``eval_numpy(points)``
+    teacher compatible with the existing compact LoD student distiller.
+
+    ``condition_fn(points) -> dict`` supports point-dependent conditioning
+    (keys ``numeric``, ``valid``, ``categorical``, ``categorical_valid``).
+    Otherwise condition arrays must be fixed single-row/vector values (the
+    same condition applied to every evaluated point); multi-row arrays are
+    rejected rather than silently misaligned with arbitrary probe points.
+    """
+    class _FixedConditionSnapshot:
+        kind = "conditioned_snapshot_teacher"
+
+        def __init__(self):
+            self.bounds_min = model.bounds_min
+            self.bounds_max = model.bounds_max
+            self.source_kind = model.kind
+            fixed = {}
+            if condition_fn is None:
+                for name, arr, width in (("numeric", numeric, model.numeric_dim),
+                                          ("categorical", categorical, len(model.categorical_cardinalities))):
+                    if arr is None:
+                        continue
+                    a = np.asarray(arr)
+                    if a.ndim == 0:
+                        a = a.reshape(1, 1)
+                    elif a.ndim == 1:
+                        if a.size == width:
+                            a = a.reshape(1, width)
+                        elif a.size == 1:
+                            a = a.reshape(1, 1)
+                        else:
+                            raise ValueError(f"{name} conditioning vector length {a.size} does not match width {width}")
+                    if a.shape[0] != 1:
+                        raise ValueError(f"fixed {name} conditioning must have a single row; "
+                                         "pass condition_fn(points) for point-dependent conditions")
+                    # broadcast width if scalar single value
+                    if a.shape[1] == 1 and width > 1:
+                        a = np.repeat(a, width, axis=1)
+                    fixed[name] = a
+                # validity masks: if absent, default numeric valid=True, categorical valid=False/-1
+                if numeric is not None and valid is not None:
+                    va = np.asarray(valid, dtype=bool)
+                    if va.ndim == 0:
+                        va = va.reshape(1, 1)
+                    elif va.ndim == 1:
+                        va = va.reshape(1, -1)
+                    if va.shape[0] != 1:
+                        raise ValueError("fixed valid mask must have a single row; pass condition_fn for point-dependent conditions")
+                    if va.shape[1] == 1 and model.numeric_dim > 1:
+                        va = np.repeat(va, model.numeric_dim, axis=1)
+                    fixed["valid"] = va
+                if categorical is not None and categorical_valid is not None:
+                    ca = np.asarray(categorical_valid, dtype=bool)
+                    if ca.ndim == 0:
+                        ca = ca.reshape(1, 1)
+                    elif ca.ndim == 1:
+                        ca = ca.reshape(1, -1)
+                    if ca.shape[0] != 1:
+                        raise ValueError("fixed categorical valid mask must have a single row; pass condition_fn for point-dependent conditions")
+                    if ca.shape[1] == 1 and len(model.categorical_cardinalities) > 1:
+                        ca = np.repeat(ca, len(model.categorical_cardinalities), axis=1)
+                    fixed["categorical_valid"] = ca
+            self.fixed = fixed
+            self.condition_fn = condition_fn
+            self.model = model
+
+        def eval_numpy(self, points):
+            pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+            n = pts.shape[0]
+            if self.condition_fn is not None:
+                kw = dict(self.condition_fn(pts))
+                for key in ("numeric", "categorical"):
+                    if key in kw and kw[key] is not None:
+                        a = np.asarray(kw[key])
+                        if a.ndim == 1:
+                            kw[key] = a[None, :] if (a.size in (model.numeric_dim, len(model.categorical_cardinalities))) else np.tile(a, (n, 1))
+                        if np.asarray(kw[key]).shape[0] == 1 and n > 1:
+                            kw[key] = np.tile(kw[key], (n, 1))
+                for key in ("valid", "categorical_valid"):
+                    if key in kw and kw[key] is not None:
+                        a = np.asarray(kw[key], dtype=bool)
+                        if a.ndim == 1:
+                            a = a.reshape(1, -1)
+                        if a.shape[0] == 1 and n > 1:
+                            a = np.tile(a, (n, 1))
+                        kw[key] = a
+                return model.eval_numpy(pts, **kw)
+            kw = {}
+            for name, a in self.fixed.items():
+                kw[name] = np.tile(a, (n, 1)) if n > 1 else a
+            return model.eval_numpy(pts, **kw)
+    return _FixedConditionSnapshot()
+
+
+def distill_conditioned_snapshot(model, train, val, *, numeric=None, valid=None, categorical=None,
+                                 categorical_valid=None, condition_fn=None,
+                                 config: dict[str, Any] | None = None):
+    """Distil a conditioned (or multi-task) model at fixed condition(s) into a
+    compact standard ``NeuralSdf`` student deployable as ``neural_mlp`` TSLM on
+    native CPU/Vulkan runtimes.  ``train``/``val`` must share the model domain.
+    """
+    from ..lod.hierarchy import train_student
+    teacher = conditioned_snapshot_teacher(model, numeric=numeric, valid=valid,
+                                           categorical=categorical,
+                                           categorical_valid=categorical_valid,
+                                           condition_fn=condition_fn)
+    student_cfg = {
+        "encoding": "fourier", "fourier": {"num_frequencies": 4},
+        "mlp": {"width": 32, "depth_hidden": 2, "activation": "silu", "final_scale": 1.0},
+        "seed": 93,
+    }
+    cfg = {"steps": 40, "batch_size": 128, "probe_points": 256, "lambda_teacher": 0.5,
+           "seed": 0, "lr": 0.008, "eval_every": 40}
+    cfg.update(config or {})
+    student, info = train_student(teacher, student_cfg, train, val, cfg)
+    info["teacher_kind"] = getattr(model, "kind", type(model).__name__)
+    info["fixed_condition_distillation"] = condition_fn is None
+    info["note"] = ("conditioned snapshot distilled to standard neural_mlp TSLM student "
+                    "for CPU/Vulkan runtime; conditioning graph itself is not evaluated natively")
+    return student, info

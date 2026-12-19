@@ -229,6 +229,27 @@ def _section_npl(cfg: dict[str, Any]) -> dict[str, Any]:
         x1, z1 = x0 + ncell * hf.pixel_size, z0 + ncell * hf.pixel_size
         crop = hf.crop_local(x0, z0, x1, z1, out_width=ncell, out_height=ncell)
         crop.metadata = {**hf.metadata, "source_id": hf.metadata.get("source_id"), "crop_local_box_m": [x0, z0, x1, z1]}
+        # D8 vs Tarboton-style D-infinity split routing comparison on the real crop
+        from terrain_learning.datasets.geomorphology import extract_hydrology
+        hyd_cmp = {}
+        for routing in ("d8", "dinf"):
+            hd = extract_hydrology(crop, channel_threshold_cells=15.0, routing=routing)
+            split_frac = None
+            if routing == "dinf":
+                ws = hd["dinf_receiver_weights"]
+                split_frac = float(np.mean((ws[..., 0] > 1e-9) & (ws[..., 1] > 1e-9)))
+            hyd_cmp[routing] = {
+                "channel_cells": int(hd["channel_mask"].sum()),
+                "sink_count": int(hd["sink_count"]),
+                "max_accumulation_cells": float(np.max(hd["accumulation_cells"])),
+                "mean_accumulation_cells": float(np.mean(hd["accumulation_cells"][np.isfinite(crop.data)])),
+                "split_cell_fraction_two_receivers": split_frac,
+            }
+        out["hydrology_routing_comparison"] = {
+            "terrain": "real Madeira DSM crop 28x28 initialized at cell offset (40,40)",
+            "channel_threshold_cells": 15.0, "routing": hyd_cmp,
+            "note": "D8 and D-infinity are derived hydrology from the same terrain; D-infinity uses triangular-facet two-receiver splitting and DAG accumulation while watershed labels remain D8 for compatibility",
+        }
         seq = simulate_landscape_evolution(crop, rc, region_id="madeira_central_crop_simulated_evolution")
         seq_dir = seq.save(out_dir / "real_region_simulated_evolution")
         out["real_region_initial_condition_simulation"] = {
@@ -747,8 +768,90 @@ def _section_feature_discovery(cfg: dict[str, Any]) -> dict[str, Any]:
             if sheet_rel:
                 sp = idx.save_prototype_sheet(ROOT / sheet_rel, [p["patch"] for p in group])
                 results[label]["prototype_sheet"] = str(sp) if sp else None
-    return {"results": results,
-            "note": "feature discovery is unsupervised; cluster labels are cluster_NN hypotheses with source-linked provenance; no claim that prototype tokens improve reconstruction/compression/generation without a separate measured ablation"}
+    # --- measured prototype-token conditioning ablation on a synthetic patch split ---
+    ablation: dict[str, Any] = {"available": False}
+    try:
+        from terrain_learning.models.generative import (
+            build_conditional_patch_dataset, train_conditional_vae, condition_vector,
+        )
+        gcfg = load_config(ROOT / cfg["configs"]["generative"])
+        ad = build_conditional_patch_dataset(gcfg["presets"], n_per_preset=4, patch_size=8,
+                                             pixel_size_m=20.0, seed=42)
+        names = list(ad["preset_names"])
+        seen: dict[str, int] = {}
+        tr_idx, va_idx = [], []
+        for i, pname in enumerate(names):
+            seen[pname] = seen.get(pname, 0) + 1
+            (tr_idx if seen[pname] <= 2 else va_idx).append(i)
+        tr_idx = np.asarray(tr_idx); va_idx = np.asarray(va_idx)
+        items = [{"patch": ad["patches"][i], "provenance": "synthetic",
+                  "source_id": f"synthetic_generator:{names[i]}", "region": names[i]} for i in tr_idx]
+        tidx = FeatureDiscoveryIndex(20.0)
+        tfit = tidx.fit(items, n_clusters=4, contrastive_steps=15, contrastive_batch=16,
+                        augmentations=int(fcfg["augmentations"]), embed_dim=6, hidden_dim=12, seed=0)
+        tokens = tidx.prototype_tokens(ad["patches"])
+        base_cfg = {**gcfg["model"], "numeric_dim": int(ad["numeric"].shape[1]), "seed": 0}
+        tok_cfg = {**gcfg["model"], "numeric_dim": int(ad["numeric"].shape[1] + tokens.shape[1]), "seed": 0}
+        tok_num = np.concatenate([ad["numeric"], tokens], axis=1)
+        out_ab: dict[str, Any] = {
+            "train_patches": int(len(tr_idx)), "val_patches": int(len(va_idx)),
+            "n_clusters": int(tfit["n_clusters"]), "token_dim": int(tokens.shape[1]),
+            "steps": 50, "batch_size": 24, "seed": 1,
+            "provenance": "synthetic patches and derived prototype tokens; no measured-terrain claim",
+        }
+        models_ab = {}
+        for label, num, cfg_v in (("baseline", ad["numeric"], base_cfg),
+                                  ("with_prototype_tokens", tok_num, tok_cfg)):
+            model_ab, info_ab = train_conditional_vae(
+                ad["patches"][tr_idx],
+                {"numeric": num[tr_idx], "categorical": ad["categorical"][tr_idx]},
+                config=cfg_v, steps=50, batch_size=24, lr=0.015, beta_kl=0.005,
+                lambda_spectral=0.0, seed=1, pixel_size_m=20.0)
+            enc = model_ab.encode_numpy(ad["patches"][va_idx], numeric=num[va_idx], categorical=ad["categorical"][va_idx])
+            dec = model_ab.decode_numpy(enc["mu"], numeric=num[va_idx], categorical=ad["categorical"][va_idx])
+            val_rmse = float(np.sqrt(np.mean((dec - ad["patches"][va_idx]) ** 2)))
+            # generation response across presets: use preset condition (+ mean train tokens per preset for token model)
+            within = []; centroids = {}
+            for pi, preset in enumerate(gcfg["presets"]):
+                cvec = condition_vector(preset)
+                num_cond = np.asarray(cvec["numeric"], dtype=np.float64).reshape(-1)
+                if label == "with_prototype_tokens":
+                    pmask = np.asarray([names[i] == preset for i in tr_idx])
+                    mean_tok = tokens[tr_idx][pmask].mean(axis=0) if pmask.any() else np.zeros(tokens.shape[1])
+                    num_cond = np.concatenate([num_cond, mean_tok])
+                cond_dict = {"numeric": num_cond, "categorical": cvec["categorical"]}
+                samp = model_ab.sample(cond_dict, n_samples=3, seed=int(gcfg["evaluation_seed"]) + pi)
+                sf = samp.reshape(len(samp), -1)
+                centroids[preset] = sf.mean(axis=0)
+                for a in range(len(sf)):
+                    for b in range(a + 1, len(sf)):
+                        within.append(float(np.sqrt(np.mean((sf[a] - sf[b]) ** 2))))
+            cnames = list(centroids.keys()); between = []
+            for i in range(len(cnames)):
+                for j in range(i + 1, len(cnames)):
+                    between.append(float(np.sqrt(np.mean((centroids[cnames[i]] - centroids[cnames[j]]) ** 2))))
+            out_ab[label] = {
+                "validation_reconstruction_rmse_m": val_rmse,
+                "within_preset_generation_pairwise_rmse_m": float(np.mean(within)) if within else None,
+                "inter_preset_centroid_rmse_m": float(np.mean(between)) if between else None,
+                "training_final_loss": info_ab["final"]["loss"] if info_ab.get("final") else None,
+                "num_parameters": int(model_ab.num_parameters()),
+            }
+            models_ab[label] = model_ab
+        out_ab["delta_with_tokens_minus_baseline"] = {
+            k: (out_ab["with_prototype_tokens"][k] - out_ab["baseline"][k])
+            for k in ("validation_reconstruction_rmse_m", "within_preset_generation_pairwise_rmse_m",
+                      "inter_preset_centroid_rmse_m")}
+        out_ab["interpretation"] = ("Prototype tokens are derived from patch descriptors (side-information conditioning); "
+                                    "validation reconstruction uses tokens computed from the reconstructed patch itself, so improvement (if any) "
+                                    "must not be interpreted as label-free geometry inference. Generation uses mean training tokens per prescribed preset. "
+                                    "Compare measured deltas; no assumed improvement.")
+        out_ab["available"] = True
+        ablation = out_ab
+    except Exception as exc:  # pragma: no cover
+        ablation = {"available": False, "error": str(exc), "traceback": traceback.format_exc()[-1500:]}
+    return {"results": results, "prototype_token_ablation": ablation,
+            "note": "feature discovery is unsupervised; cluster labels are cluster_NN hypotheses with source-linked provenance; prototype-token evaluation is reported as a measured ablation with explicit side-information caveat"}
 
 
 def _section_causal_subsurface(cfg: dict[str, Any]) -> dict[str, Any]:

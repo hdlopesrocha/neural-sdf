@@ -110,6 +110,7 @@ comparison, simulated temporal 4D snapshots, resolution-aware spectral and
 Naturalness components (including real held-out model evaluation), conditional
 VAE generation with a spectral-loss ablation, natural feature discovery,
 geological causal graph interventions, layered subsurface/separate water
-semantics and measured few-shot cross-region adaptation cost.  No external
-data is downloaded; catalogue-only entries and all synthetic/simulated data
+semantics and measured few-shot cross-region adaptation cost, plus the optional
+D-infinity hydrology comparison and prototype-token conditioning ablation.
+No external data is downloaded; catalogue-only entries and all synthetic/simulated data
 are clearly distinguished from the pre-existing local real DEMs.

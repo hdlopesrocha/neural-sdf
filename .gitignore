@@ -36,3 +36,9 @@ logs/
 .vscode/
 
 tests/python/fixtures/
+
+# LaTeX auxiliary files if pdflatex is run directly inside docs/
+docs/*.aux
+docs/*.log
+docs/*.out
+docs/*.toc

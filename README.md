@@ -370,14 +370,19 @@ the tracked benchmark `benchmarks/earth_system_benchmark.json`; Markdown summary
   wave/beach/delta/dune, volcanic cone/lava channels and karst dissolution/
   sinkholes.  Snapshots, parameters, mass/volume budgets and simulated
   `SampleSet`s are saved with synthetic/simulated provenance; SPH/phase-field
-  and D-infinity/SWE solvers were evaluated and not selected.
+  and SWE solvers were evaluated and not selected.  Optional Tarboton-style
+  D-infinity triangular-facet split routing/accumulation is implemented in
+  `datasets/geomorphology.py` (`extract_hydrology(..., routing="dinf")`;
+  default remains D8 for compatibility).
 - **Conditioned hierarchical & multi-task models**
   (`models/conditioned.py`, `models/multitask.py`): zero-initialised bounded
   FiLM gates on medium/fine branches, bounded Fourier condition residual,
   masked numeric validity and missing-category embedding, fixed-condition
   analytic Lipschitz bound, separate masked regression/classification heads
-  and extended conditioned/multi-task `SampleSet` persistence.  These are
-  Python research architectures (no native/Vulkan claim).
+  and extended conditioned/multi-task `SampleSet` persistence.  A fixed-
+  condition snapshot can be distilled with `distill_conditioned_snapshot` to
+  a standard exportable `NeuralSdf` student.  These are Python research
+  architectures (no native/Vulkan claim).
 - **Temporal 4D model** (`models/temporal.py`, `datasets/temporal.py`):
   `D(x,y,z,t,c)` with Fourier time features or learned keyframe latent
   interpolation, spatial-only Eikonal constraints, temporal smoothness,
@@ -397,7 +402,8 @@ the tracked benchmark `benchmarks/earth_system_benchmark.json`; Markdown summary
   auxiliary loss, diversity/memorisation/condition-response evaluation;
   self-supervised InfoNCE patch projection, deterministic prototype clustering
   (`cluster_NN` non-authoritative labels), similarity search and provenance-
-  linked prototype tokens/sheets.  No 3D diffusion model is claimed.
+  linked prototype tokens/sheets; a measured prototype-token conditioning
+  ablation is included in the benchmark.  No 3D diffusion model is claimed.
 - **Geological causal graph & subsurface semantics**
   (`geology/causal.py`, `geology/subsurface.py`): inspectable hypothesis/
   process-model DAG with paired deterministic NPL `do` interventions;
@@ -408,7 +414,7 @@ the tracked benchmark `benchmarks/earth_system_benchmark.json`; Markdown summary
   adaptation cost and held-out block/region evaluation using real cached
   regions with geographic splits and explicit local-frame translation.
 
-Reproduce the Earth System Benchmark (all sections in ~8 s on the shared CPU):
+Reproduce the Earth System Benchmark (all sections in ~13 s on the shared CPU):
 
 ```bash
 python3 scripts/run_earth_intelligence_benchmark.py
@@ -419,11 +425,14 @@ make docs   # builds docs/neural_sdf_earth_intelligence_report.pdf
 
 Benchmark improvements are reported only when measured: for example, the
 Fourier temporal model reduced held-out simulated-snapshot weighted MAE from
-1.762 m to 0.961 m versus a static baseline of 1.020 m; the short conditioned/
-multi-task synthetic comparison did not improve geometric wMAE over the
-hierarchical baseline (15.54 vs 15.58/15.59 m) but exposes condition response
-(~2.1 m) and masked task errors; the spectral-auxiliary VAE run regressed
-reconstruction/spectral metrics versus its ablation.  Real-data reconstruction
+1.762 m to 0.961 m versus a static baseline of 1.020 m; in the 300-step
+conditioned/multi-task synthetic equal-budget comparison conditioned and
+multi-task models improved validation wMAE over the hierarchical baseline
+(15.715/15.780 vs 16.635 m) while exposing condition response (~3.0--3.1 m) and
+masked task errors; prototype-conditioning tokens improved synthetic validation
+reconstruction RMSE (20.938 -> 20.300 m) under an explicit side-information
+caveat; the spectral-auxiliary VAE run regressed reconstruction/spectral
+metrics versus its ablation.  Real-data reconstruction
 metrics still come from the short-budget controlled A--G run.  Unsupported
 models are explicitly marked Python-only; CPU/Vulkan support below is
 unchanged.
@@ -514,7 +523,7 @@ The benchmark artefacts for the recorded run live under
 `docs/terrain_sdf_learning_final_report.tex` / `.pdf` (regenerate with
 `PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 && make docs`).  The automated suites pass with
-**462 C++ checks (0 failures, 0 skipped)** and **150 Python tests (0 failures,
+**462 C++ checks (0 failures, 0 skipped)** and **153 Python tests (0 failures,
 0 skipped)**; logs and parsed counts are written by
 `python3 scripts/run_tests.py` to `results/test_summary.json`.
 

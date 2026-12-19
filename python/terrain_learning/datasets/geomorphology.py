@@ -377,17 +377,165 @@ def _watershed_labels(receiver: np.ndarray, valid_mask: np.ndarray, n_cells: int
     return labels.reshape(h, w), sinks
 
 
+# ---------------------------------------------------------------------------
+# D-infinity (Tarboton-style facet) flow routing
+# ---------------------------------------------------------------------------
+
+_DINF_OFFSETS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+
+
+def dinf_flow_routing(hf: Heightfield, *, valid_mask: np.ndarray | None = None) -> dict[str, Any]:
+    """Tarboton-style D-infinity routing with split flow on triangular facets.
+
+    For each cell, the plane through the cell and each pair of adjacent
+    neighbour directions forming a 45-degree facet is evaluated.  The steepest
+    downhill facet whose descent vector lies inside the facet wedge splits flow
+    to the two edge neighbours proportionally; if no facet is downhill, a sink
+    is recorded.  Flow accumulation distributes contributing area/upstream cell
+    counts along both receivers in decreasing-elevation order (strictly
+    downhill edges form a DAG).  Distances use local metric pixel size;
+    horizontal coordinates are x east, z south (same convention as TSLH).
+    """
+    H = np.asarray(hf.data, dtype=np.float64)
+    valid = np.isfinite(H) if valid_mask is None else (np.isfinite(H) & np.asarray(valid_mask, dtype=bool))
+    h, w = H.shape
+    px = float(hf.pixel_size)
+    if px <= 0:
+        raise ValueError("pixel_size must be positive")
+    rec = np.full((h, w, 2), -1, dtype=np.int64)
+    wts = np.zeros((h, w, 2), dtype=np.float64)
+    angle = np.full((h, w), np.nan, dtype=np.float64)
+    slope = np.zeros((h, w), dtype=np.float64)
+    sink = np.zeros((h, w), dtype=bool)
+    offsets = _DINF_OFFSETS
+    for j in range(h):
+        for i in range(w):
+            if not valid[j, i]:
+                continue
+            h0 = H[j, i]
+            nb = []
+            for dx, dz in offsets:
+                ii, jj = i + dx, j + dz
+                if 0 <= ii < w and 0 <= jj < h and valid[jj, ii]:
+                    dh = H[jj, ii] - h0
+                    p = np.array([dx, dz], dtype=np.float64)
+                    nb.append((ii, jj, p, dh))
+                else:
+                    nb.append(None)
+            if len([n for n in nb if n is not None]) == 0:
+                sink[j, i] = True
+                continue
+            best = None
+            for k in range(8):
+                n1 = nb[k]; n2 = nb[(k + 1) % 8]
+                if n1 is None or n2 is None:
+                    continue
+                p1, dh1 = n1[2], n1[3]
+                p2, dh2 = n2[2], n2[3]
+                P = np.array([[p1[0], p2[0]], [p1[1], p2[1]]], dtype=np.float64)
+                det = float(np.linalg.det(P))
+                if abs(det) < 1e-12:
+                    continue
+                # plane elevation gradient g satisfies g.p1 = dh1, g.p2 = dh2
+                g = np.linalg.solve(P.T, np.array([dh1, dh2], dtype=np.float64))
+                down = -g
+                mag = float(np.linalg.norm(down))
+                if mag <= 1e-15:
+                    continue
+                c = np.linalg.solve(P, down)
+                if c[0] < -1e-12 or c[1] < -1e-12:
+                    continue
+                c = np.maximum(c, 0.0)
+                tot = float(c.sum())
+                if tot <= 1e-15:
+                    continue
+                w1, w2 = float(c[0] / tot), float(c[1] / tot)
+                # only strictly downhill receivers; facet guarantee both lower for
+                # 45-degree wedges, enforce numerically
+                if dh1 >= 0.0 or dh2 >= 0.0:
+                    continue
+                sl = mag / px
+                if best is None or sl > best[0]:
+                    best = (sl, n1, n2, w1, w2, np.arctan2(down[1], down[0]))
+            if best is None:
+                # fallback: steepest strictly lower neighbour (D8-like single receiver)
+                cand = []
+                for n in nb:
+                    if n is None:
+                        continue
+                    dist = math.hypot(*n[2])
+                    drop = (h0 - H[n[1], n[0]]) / (dist * px)
+                    if drop > 0:
+                        cand.append((drop, n))
+                if cand:
+                    drop, n = max(cand, key=lambda t: t[0])
+                    best = (drop, n, None, 1.0, 0.0, math.atan2(n[2][1], n[2][0]))
+            if best is None:
+                sink[j, i] = True
+                continue
+            sl, n1, n2, w1, w2, ang = best
+            slope[j, i] = sl
+            angle[j, i] = ang
+            rec[j, i, 0] = n1[1] * w + n1[0]
+            wts[j, i, 0] = w1
+            if n2 is not None and w2 > 1e-12:
+                rec[j, i, 1] = n2[1] * w + n2[0]
+                wts[j, i, 1] = w2
+            else:
+                wts[j, i, 0] = 1.0
+    # accumulation in decreasing elevation order; strictly lower edges -> DAG
+    acc = np.where(valid, 1.0, 0.0)
+    flat_order = np.argsort(np.where(valid, H, -np.inf).ravel())[::-1]
+    acc_flat = acc.ravel()
+    rec_flat = rec.reshape(-1, 2)
+    w_flat = wts.reshape(-1, 2)
+    valid_flat = valid.ravel()
+    for idx in flat_order:
+        if not valid_flat[idx] or acc_flat[idx] <= 0.0:
+            continue
+        r0, r1 = int(rec_flat[idx, 0]), int(rec_flat[idx, 1])
+        if r0 >= 0:
+            acc_flat[r0] += acc_flat[idx] * w_flat[idx, 0]
+        if r1 >= 0:
+            acc_flat[r1] += acc_flat[idx] * w_flat[idx, 1]
+    acc = acc_flat.reshape(h, w)
+    return {
+        "flow_direction_rad": angle, "slope": slope,
+        "receiver_indices": rec, "receiver_weights": wts,
+        "sink_mask": sink, "sink_count": int(sink.sum()),
+        "accumulation_cells": acc, "accumulation_area_m2": acc * px * px,
+        "resolved_slope_units": "m/m", "routing": "dinf",
+        "note": "Tarboton-style triangular-facet D-infinity splitting; flow accumulation distributes upstream cell counts along both receivers in decreasing-elevation DAG order",
+    }
+
+
 def extract_hydrology(hf: Heightfield, *, channel_threshold_cells: float = 50.0,
                       sink_min_area_cells: float = 4.0,
                       water_mask: np.ndarray | None = None,
-                      valley_likelihood: np.ndarray | None = None) -> dict[str, Any]:
-    """D8 flow direction/accumulation, channel network, watersheds, sinks."""
+                      valley_likelihood: np.ndarray | None = None,
+                      routing: str = "d8") -> dict[str, Any]:
+    """Flow routing/accumulation, channel network, watersheds, sinks.
+
+    ``routing="d8"`` preserves the legacy single-flow D8 behaviour.
+    ``routing="dinf"`` uses Tarboton-style D-infinity split accumulation for
+    accumulation/channel metrics while watershed labels remain D8-derived for
+    compatibility; the routing outputs are returned explicitly.
+    """
+    routing = str(routing).lower()
+    if routing not in ("d8", "dinf"):
+        raise ValueError(f"unknown hydrology routing: {routing}")
     H = np.asarray(hf.data, dtype=np.float64)
     valid = np.isfinite(H)
     direction = d8_flow_direction(hf, valid_mask=valid)
     flow = d8_flow_accumulation(direction, valid, pixel_size_m=hf.pixel_size)
-    acc = flow["accumulation_cells"]
-    area = flow["accumulation_area_m2"]
+    dinf = None
+    if routing == "dinf":
+        dinf = dinf_flow_routing(hf, valid_mask=valid)
+        acc = dinf["accumulation_cells"]
+        area = dinf["accumulation_area_m2"]
+    else:
+        acc = flow["accumulation_cells"]
+        area = flow["accumulation_area_m2"]
     channel = valid & (acc >= float(channel_threshold_cells))
     if valley_likelihood is not None:
         vl = np.asarray(valley_likelihood, dtype=np.float64)
@@ -425,6 +573,11 @@ def extract_hydrology(hf: Heightfield, *, channel_threshold_cells: float = 50.0,
         "flow_direction": direction,
         "flow_direction_codes": {"E": 1, "SE": 2, "S": 4, "SW": 8, "W": 16, "NW": 32, "N": 64, "NE": 128},
         "accumulation_cells": acc, "accumulation_area_m2": area,
+        "routing": routing,
+        "d8_receiver": flow["receiver"],
+        "dinf_direction_rad": (None if dinf is None else dinf["flow_direction_rad"]),
+        "dinf_receiver_indices": (None if dinf is None else dinf["receiver_indices"]),
+        "dinf_receiver_weights": (None if dinf is None else dinf["receiver_weights"]),
         "channel_mask": channel, "channel_confidence": channel_conf,
         "channel_threshold_cells": float(channel_threshold_cells),
         "channel_threshold_area_m2": float(channel_threshold_cells) * hf.pixel_size ** 2,
@@ -433,7 +586,9 @@ def extract_hydrology(hf: Heightfield, *, channel_threshold_cells: float = 50.0,
         "sink_count": int(len(sinks)),
         "lake_candidate_mask": lake_candidate, "lake_mask": lake_mask,
         "stream_strength": stream_order,
-        "note": "D8 terrain drainage derived from the heightfield; OSM water is contextual, not measured 3D water geometry",
+        "note": ("D8 terrain drainage derived from the heightfield" if routing == "d8" else
+                 "D-infinity split accumulation derived from the heightfield (D8 watershed labels retained for compatibility)")
+                + "; OSM water is contextual, not measured 3D water geometry",
     }
 
 
@@ -636,6 +791,7 @@ def geomorphology_summary(geo: dict[str, Any]) -> dict[str, Any]:
             "channel_cells": int(geo["hydrology"]["channel_mask"].sum()),
             "watershed_count": int(len(np.unique(geo["hydrology"]["watershed_labels"])) - int((geo["hydrology"]["watershed_labels"] == 0).any())),
             "sink_count": geo["hydrology"]["sink_count"],
+            "routing": geo["hydrology"].get("routing", "d8"),
             "lake_cells": int(geo["hydrology"]["lake_mask"].sum()),
             "note": geo["hydrology"]["note"],
         },

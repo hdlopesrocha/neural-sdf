@@ -1,27 +1,95 @@
 {
   "name": "earth_conditioned",
   "description": "Controlled equal-budget synthetic comparison: hierarchical baseline vs conditioned hierarchical (FiLM gates + bounded condition residual) vs masked multi-task conditioned model. Synthetic conditioning/terrain presets; not measured climate/geology.",
-  "presets": ["alpine_mountain_range", "volcanic_island", "arid_canyon", "deep_ocean_trench"],
+  "presets": [
+    "alpine_mountain_range",
+    "volcanic_island",
+    "arid_canyon",
+    "deep_ocean_trench"
+  ],
   "patch_size": 16,
   "pixel_size_m": 20.0,
-  "samples_per_landscape": {"n_surface": 22, "n_near": 12, "n_interior": 5, "n_exterior": 5, "n_uniform": 6},
-  "steps": 90,
+  "samples_per_landscape": {
+    "n_surface": 22,
+    "n_near": 12,
+    "n_interior": 5,
+    "n_exterior": 5,
+    "n_uniform": 6
+  },
+  "steps": 300,
   "batch_size": 64,
   "lr": 0.012,
   "distance_scale": 50.0,
   "seed": 0,
   "model": {
-    "global": {"encoding": "fourier", "fourier": {"num_frequencies": 3},
-               "mlp": {"width": 24, "depth_hidden": 2, "activation": "silu", "final_scale": 0.4}},
-    "medium": {"encoding": "fourier", "fourier": {"num_frequencies": 3},
-               "mlp": {"width": 16, "depth_hidden": 1, "activation": "silu", "final_scale": 0.2}},
-    "fine": {"encoding": "fourier", "fourier": {"num_frequencies": 3},
-             "mlp": {"width": 16, "depth_hidden": 1, "activation": "silu", "final_scale": 0.1}}
+    "global": {
+      "encoding": "fourier",
+      "fourier": {
+        "num_frequencies": 3
+      },
+      "mlp": {
+        "width": 24,
+        "depth_hidden": 2,
+        "activation": "silu",
+        "final_scale": 0.4
+      }
+    },
+    "medium": {
+      "encoding": "fourier",
+      "fourier": {
+        "num_frequencies": 3
+      },
+      "mlp": {
+        "width": 16,
+        "depth_hidden": 1,
+        "activation": "silu",
+        "final_scale": 0.2
+      }
+    },
+    "fine": {
+      "encoding": "fourier",
+      "fourier": {
+        "num_frequencies": 3
+      },
+      "mlp": {
+        "width": 16,
+        "depth_hidden": 1,
+        "activation": "silu",
+        "final_scale": 0.1
+      }
+    }
   },
-  "conditioning": {"embedding_dim": 4, "hidden_dim": 16, "activation": "tanh",
-                   "gate_scale": 0.25, "residual_amplitude": 4.0, "residual_frequencies": 2,
-                   "residual_width": 20, "residual_depth": 1, "seed": 41},
-  "multitask": {"hidden_dim": 16, "depth_hidden": 1, "frequencies": 2, "seed": 43,
-                "lambda_multitask": 0.05, "tasks": ["slope_deg", "roughness", "curvature", "ridge_likelihood", "valley_likelihood", "water_mask"]},
-  "evaluation": {"condition_swap_response": true, "task_metrics": ["slope_mae_deg", "classification_accuracy"]}
+  "conditioning": {
+    "embedding_dim": 4,
+    "hidden_dim": 16,
+    "activation": "tanh",
+    "gate_scale": 0.25,
+    "residual_amplitude": 4.0,
+    "residual_frequencies": 2,
+    "residual_width": 20,
+    "residual_depth": 1,
+    "seed": 41
+  },
+  "multitask": {
+    "hidden_dim": 16,
+    "depth_hidden": 1,
+    "frequencies": 2,
+    "seed": 43,
+    "lambda_multitask": 0.05,
+    "tasks": [
+      "slope_deg",
+      "roughness",
+      "curvature",
+      "ridge_likelihood",
+      "valley_likelihood",
+      "water_mask"
+    ]
+  },
+  "evaluation": {
+    "condition_swap_response": true,
+    "task_metrics": [
+      "slope_mae_deg",
+      "classification_accuracy"
+    ]
+  }
 }

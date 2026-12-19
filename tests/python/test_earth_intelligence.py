@@ -23,6 +23,7 @@ from terrain_learning.config import ProjectPaths
 from terrain_learning.datasets.conditioning import (
     attach_conditioning, build_conditioned_samples_from_heightfield, geomorphology_task_targets,
 )
+from terrain_learning.datasets.geomorphology import dinf_flow_routing, extract_hydrology
 from terrain_learning.datasets.groundtruth import SampleSet, domain_box_for_heightfield, heightfield_ground_truth
 from terrain_learning.datasets.multimodal import (
     ConditioningProvider, LAND_OCEAN_CLASSES, LandOceanField, LayerMetadata, MultimodalTerrainDataset,
@@ -44,7 +45,9 @@ from terrain_learning.geology.causal import (
     run_causal_intervention,
 )
 from terrain_learning.geology.subsurface import GeologicalLayer, LayeredSubsurfaceModel, SeparateWaterField
-from terrain_learning.models.conditioned import ConditionedHierarchicalNeuralSdf
+from terrain_learning.models.conditioned import (
+    ConditionedHierarchicalNeuralSdf, conditioned_snapshot_teacher, distill_conditioned_snapshot,
+)
 from terrain_learning.models.generative import (
     CONDITION_NAMES, ConditionalVAE, ConditionalVAEConfig, LANDSCAPE_PRESETS, PRESET_NAMES,
     build_conditional_patch_dataset, condition_vector, dft_spectral_loss_tensor,
@@ -351,6 +354,50 @@ class TestNaturalProcessLearning(unittest.TestCase):
         with self.assertRaises(ValueError):
             tectonic_uplift_field(hf, faults=[{"line": [1.0, 1.0, 1.0, 1.0], "throw_m_per_step": 1.0}])
 
+    def test_dinfinity_routing_and_optional_hydrology_routing(self):
+        n = 9; px = 10.0
+        xs = (np.arange(n) + 0.5) * px; X, Z = np.meshgrid(xs, xs)
+        # planar slope descending east: interior flows to single east receiver
+        hf = Heightfield(n, n, 0.0, n * px, px, 3763, (-0.2 * X).astype(np.float32), {})
+        r = dinf_flow_routing(hf)
+        np.testing.assert_allclose(r["receiver_weights"][4, 3:6, 0], 1.0, atol=1e-9)
+        np.testing.assert_allclose(r["receiver_weights"][4, 3:6, 1], 0.0, atol=1e-9)
+        np.testing.assert_allclose(r["accumulation_cells"][4, :], np.arange(1, n + 1), atol=1e-9)
+        self.assertEqual(r["sink_count"], n)  # east boundary cells have no lower neighbour
+        # oblique plane: flow splits between two adjacent facet receivers
+        hf2 = Heightfield(n, n, 0.0, n * px, px, 3763, (-0.2 * X - 0.07 * Z).astype(np.float32), {})
+        r2 = dinf_flow_routing(hf2)
+        w = r2["receiver_weights"][4, 4]
+        self.assertGreater(w[0], 0.0); self.assertGreater(w[1], 0.0)
+        self.assertAlmostEqual(float(w.sum()), 1.0, places=9)
+        self.assertGreater(float(r2["flow_direction_rad"][4, 4]), 0.0)
+        # bowl: flow converges to interior sinks; all non-sink weights sum to 1 and route downhill
+        hf3 = Heightfield(n, n, 0.0, n * px, px, 3763, ((X - 0.5 * n * px) ** 2 + (Z - 0.5 * n * px) ** 2).astype(np.float32), {})
+        r3 = dinf_flow_routing(hf3)
+        self.assertGreater(r3["sink_count"], 0)
+        self.assertTrue(r3["sink_mask"].any())
+        valid = np.isfinite(hf3.data)
+        non_sink = valid & ~r3["sink_mask"]
+        np.testing.assert_allclose(r3["receiver_weights"][non_sink].sum(axis=1), 1.0, atol=1e-9)
+        self.assertGreater(float(r3["accumulation_cells"].max()), 1.0)
+        # every receiver is strictly lower than its source cell
+        hflat = hf3.data.astype(np.float64).ravel()
+        rec = r3["receiver_indices"].reshape(-1, 2)
+        for idx in np.flatnonzero(valid.ravel()):
+            for k in range(2):
+                if rec[idx, k] >= 0:
+                    self.assertLess(hflat[rec[idx, k]], hflat[idx])
+        # extract_hydrology supports D8 by default and optional D-infinity accumulation
+        hd8 = extract_hydrology(hf2, channel_threshold_cells=4.0)
+        hdi = extract_hydrology(hf2, channel_threshold_cells=4.0, routing="dinf")
+        self.assertEqual(hd8["routing"], "d8"); self.assertEqual(hdi["routing"], "dinf")
+        self.assertIsNotNone(hdi["dinf_direction_rad"])
+        wsum = hdi["dinf_receiver_weights"].sum(axis=2)
+        self.assertTrue(np.all((wsum >= -1e-12) & (wsum <= 1.0 + 1e-12)))
+        self.assertTrue(np.all(np.isfinite(hdi["accumulation_cells"])))
+        with self.assertRaises(ValueError):
+            extract_hydrology(hf, routing="not_a_routing")
+
     def test_coastal_volcanic_karst_and_process_dataset(self):
         hf = _synthetic_hf(w=20, h=20, px=10.0)
         hf_low = Heightfield(hf.width, hf.height, hf.origin_e, hf.origin_n, hf.pixel_size, hf.epsg,
@@ -512,6 +559,36 @@ class TestConditioningAndMultiTask(unittest.TestCase):
         desc = m.describe()
         self.assertFalse(desc["runtime_support"]["native_cpp"]); self.assertFalse(desc["runtime_support"]["vulkan"])
         self.assertIn("lipschitz", " ".join(desc.keys()))
+
+    def test_conditioned_snapshot_distillation_and_condition_functions(self):
+        bmin = np.array([0.0, 0.0, 0.0]); bmax = np.array([60.0, 40.0, 60.0])
+        m = ConditionedHierarchicalNeuralSdf(self._conditioned_cfg(), bmin, bmax)
+        rng = np.random.default_rng(4)
+        pts = rng.uniform(bmin, bmax, (7, 3))
+        num = np.array([0.5, -0.2, 1.1]); cat = np.array([1, 2]); valid = np.array([True, False, True])
+        teacher = conditioned_snapshot_teacher(m, numeric=num, valid=valid, categorical=cat)
+        direct = m.eval_numpy(pts, numeric=np.tile(num, (7, 1)), valid=np.tile(valid, (7, 1)),
+                              categorical=np.tile(cat, (7, 1)))
+        np.testing.assert_allclose(teacher.eval_numpy(pts), direct, atol=1e-12)
+        # multi-row fixed condition rejected; point-dependent condition_fn accepted
+        with self.assertRaises(ValueError):
+            conditioned_snapshot_teacher(m, numeric=np.tile(num, (7, 1)))
+        def cond_fn(p):
+            k = np.asarray(p).shape[0]
+            return {"numeric": np.tile(num, (k, 1)), "valid": np.tile(valid, (k, 1)),
+                    "categorical": np.tile(cat, (k, 1))}
+        teacher_fn = conditioned_snapshot_teacher(m, condition_fn=cond_fn)
+        np.testing.assert_allclose(teacher_fn.eval_numpy(pts), direct, atol=1e-12)
+        # distill at fixed condition into exportable standard NeuralSdf student
+        s = self._sample_set(32, seed=5)
+        s.metadata["domain_min"] = bmin.tolist(); s.metadata["domain_max"] = bmax.tolist()
+        student, info = distill_conditioned_snapshot(m, s, s, numeric=num, valid=valid, categorical=cat,
+                                                     config={"steps": 4, "batch_size": 16, "probe_points": 16,
+                                                             "eval_every": 4})
+        self.assertIsInstance(student, NeuralSdf)
+        self.assertEqual(info["teacher_kind"], m.kind)
+        self.assertTrue(info["fixed_condition_distillation"])
+        self.assertIn("conditioning graph itself is not evaluated natively", info["note"])
 
     def test_multitask_heads_masked_losses_and_training(self):
         bmin = np.array([0.0, 0.0, 0.0]); bmax = np.array([60.0, 40.0, 60.0])
@@ -933,6 +1010,28 @@ class TestGenerativeAndFeatureDiscovery(unittest.TestCase):
             generate_synthetic_landscape("not_a_preset")
         with self.assertRaises(ValueError):
             condition_vector("alpine_mountain_range", {"bad_condition": 1.0})
+
+    def test_prototype_tokens_condition_compact_generative_baseline(self):
+        ds = build_conditional_patch_dataset(["alpine_mountain_range", "volcanic_island"],
+                                             n_per_preset=4, patch_size=8, pixel_size_m=20.0, seed=0)
+        idx = FeatureDiscoveryIndex(20.0)
+        items = [{"patch": ds["patches"][i], "provenance": "synthetic",
+                  "source_id": f"synthetic_generator:{ds['preset_names'][i]}",
+                  "region": ds["preset_names"][i]} for i in range(len(ds["patches"]))]
+        idx.fit(items, n_clusters=2, contrastive_steps=2, contrastive_batch=8, augmentations=2,
+                embed_dim=4, hidden_dim=8, seed=0, use_contrastive=False)
+        tokens = idx.prototype_tokens(ds["patches"])
+        self.assertEqual(tokens.shape, (len(ds["patches"]), 2))
+        np.testing.assert_allclose(tokens.sum(axis=1), 1.0, atol=1e-9)
+        numeric = np.concatenate([ds["numeric"], tokens], axis=1)
+        cfg = {"latent_dim": 3, "hidden_dim": 12, "condition_hidden_dim": 8,
+               "numeric_dim": int(numeric.shape[1]), "seed": 0}
+        model, info = train_conditional_vae(ds["patches"][:6], {"numeric": numeric[:6], "categorical": ds["categorical"][:6]},
+                                            config=cfg, steps=2, batch_size=4, lr=0.01,
+                                            lambda_spectral=0.0, seed=0, pixel_size_m=20.0)
+        self.assertEqual(model.numeric_dim, numeric.shape[1])
+        samples = model.sample({"numeric": numeric[0], "categorical": ds["categorical"][0]}, n_samples=2, seed=0)
+        self.assertEqual(samples.shape, (2, 8, 8))
 
     def test_conditional_vae_training_spectral_loss_evaluation_and_samples(self):
         presets = ["alpine_mountain_range", "volcanic_island", "coastal_cliff", "deep_ocean_trench"]

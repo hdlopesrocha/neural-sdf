@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "earth_system_benchmark",
-  "timestamp": "2026-12-19T16:25:44Z",
+  "timestamp": "2026-12-19T20:12:35Z",
   "environment": {
     "python": "3.12.4",
     "platform": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
@@ -1085,6 +1085,27 @@
       "synthetic": true,
       "provenance": "simulated"
     },
+    "hydrology_routing_comparison": {
+      "terrain": "real Madeira DSM crop 28x28 initialized at cell offset (40,40)",
+      "channel_threshold_cells": 15.0,
+      "routing": {
+        "d8": {
+          "channel_cells": 131,
+          "sink_count": 5,
+          "max_accumulation_cells": 695.0,
+          "mean_accumulation_cells": 16.557397959183675,
+          "split_cell_fraction_two_receivers": null
+        },
+        "dinf": {
+          "channel_cells": 167,
+          "sink_count": 5,
+          "max_accumulation_cells": 691.7028119706952,
+          "mean_accumulation_cells": 16.776349621214752,
+          "split_cell_fraction_two_receivers": 0.7653061224489796
+        }
+      },
+      "note": "D8 and D-infinity are derived hydrology from the same terrain; D-infinity uses triangular-facet two-receiver splitting and DAG accumulation while watershed labels remain D8 for compatibility"
+    },
     "real_region_initial_condition_simulation": {
       "sequence_dir": "/home/hdlrocha/neural-sdf/results/earth_benchmark/npl/real_region_simulated_evolution",
       "source_region": "madeira_central",
@@ -1437,33 +1458,33 @@
       }
     },
     "budget": {
-      "steps": 90,
+      "steps": 300,
       "batch_size": 64,
       "note": "equal gradient-step budget for baseline, conditioned and multi-task models"
     },
     "results": {
       "hierarchical_baseline": {
-        "gradient_steps": 90,
+        "gradient_steps": 300,
         "batch_size": 64,
-        "train_seconds": 0.6082689629984088,
+        "train_seconds": 0.9831488069976331,
         "num_parameters": 1891,
-        "val_weighted_mae_m": 15.542038711243308,
-        "val_mae_m": 16.97644743524382,
-        "val_rmse_m": 30.763788560563835,
-        "val_normal_angle_mean_deg": 64.49292753065461,
+        "val_weighted_mae_m": 16.635296879345375,
+        "val_mae_m": 17.665558633965595,
+        "val_rmse_m": 27.233431558073356,
+        "val_normal_angle_mean_deg": 57.59295255400686,
         "condition_swap_response_mean_abs_m": null,
         "runtime_support": null
       },
       "conditioned_hierarchical": {
-        "gradient_steps": 90,
+        "gradient_steps": 300,
         "batch_size": 64,
-        "train_seconds": 0.7358159110008273,
+        "train_seconds": 1.5318369860033272,
         "num_parameters": 2874,
-        "val_weighted_mae_m": 15.576267490837653,
-        "val_mae_m": 16.970976761664335,
-        "val_rmse_m": 30.346771356975882,
-        "val_normal_angle_mean_deg": 52.83231672013482,
-        "condition_swap_response_mean_abs_m": 2.124193023625587,
+        "val_weighted_mae_m": 15.715437199174545,
+        "val_mae_m": 16.75462194064618,
+        "val_rmse_m": 26.125326994116,
+        "val_normal_angle_mean_deg": 47.84863773606928,
+        "condition_swap_response_mean_abs_m": 3.1150865688313254,
         "runtime_support": {
           "python_autodiff": true,
           "native_cpp": false,
@@ -1472,73 +1493,73 @@
         },
         "gate_ranges": {
           "medium": [
-            0.8180478353338506,
-            1.1542302919724587
+            0.7616558295701893,
+            1.2451881990370022
           ],
           "fine": [
-            0.7620930230241858,
-            1.2377160434843932
+            0.7521082655236522,
+            1.2481130747878069
           ]
         },
-        "analytic_lipschitz_bound_fixed_condition": 3.1966694174783186
+        "analytic_lipschitz_bound_fixed_condition": 55.21805729278422
       },
       "multitask_conditioned": {
-        "gradient_steps": 90,
+        "gradient_steps": 300,
         "batch_size": 64,
-        "train_seconds": 1.654269311002281,
+        "train_seconds": 2.412153061995923,
         "num_parameters": 6048,
-        "val_weighted_mae_m": 15.591719772379665,
-        "val_mae_m": 16.98550289970994,
-        "val_rmse_m": 30.3497864234283,
-        "val_normal_angle_mean_deg": 52.90871527254002,
-        "condition_swap_response_mean_abs_m": 2.1736170744718764,
+        "val_weighted_mae_m": 15.780486321902625,
+        "val_mae_m": 16.823706675109403,
+        "val_rmse_m": 26.242528626785113,
+        "val_normal_angle_mean_deg": 49.39120601662765,
+        "condition_swap_response_mean_abs_m": 3.018957787318071,
         "runtime_support": {
           "python_autodiff": true,
           "native_cpp": false,
           "vulkan": false,
           "note": "research model; distill compact SDF student before native/Vulkan deployment"
         },
-        "analytic_lipschitz_bound_fixed_condition": 3.1848086802607654,
+        "analytic_lipschitz_bound_fixed_condition": 54.12438870104837,
         "masked_task_metrics": {
           "curvature": {
             "samples": 128,
-            "mae": 0.007065953907321364,
-            "rmse": 0.010030204903533034,
+            "mae": 0.006997540258381342,
+            "rmse": 0.010141017913276493,
             "target_std": 0.010029686764574625,
             "charge": "derived:geomorphometry"
           },
           "ridge_likelihood": {
             "samples": 128,
-            "mae": 0.2699434183107916,
-            "rmse": 0.3619074773890698,
+            "mae": 0.2722700147062027,
+            "rmse": 0.3642456275755278,
             "target_std": 0.25386778140437966,
             "charge": "derived:geomorphometry"
           },
           "roughness": {
             "samples": 128,
-            "mae": 4.215783822033639,
-            "rmse": 5.384446501730864,
+            "mae": 3.0357549598296543,
+            "rmse": 3.834673133857739,
             "target_std": 6.04866163250615,
             "charge": "derived:geomorphometry"
           },
           "slope_deg": {
             "samples": 128,
-            "mae": 11.007888981836,
-            "rmse": 13.654898657292037,
+            "mae": 6.062061866023065,
+            "rmse": 7.630254327909291,
             "target_std": 14.107162688234045,
             "charge": "derived:geomorphometry"
           },
           "valley_likelihood": {
             "samples": 128,
-            "mae": 0.29305255902601474,
-            "rmse": 0.36558650710814394,
+            "mae": 0.2907067694792419,
+            "rmse": 0.36315249490643703,
             "target_std": 0.2402025462363612,
             "charge": "derived:geomorphometry"
           },
           "water_mask": {
             "samples": 196,
-            "mae": 0.4252256359656847,
-            "rmse": 0.5566868956497429,
+            "mae": 0.42520973228615383,
+            "rmse": 0.5563594630153157,
             "target_std": 0.45938612175799637,
             "charge": "derived:hydrology"
           }
@@ -1840,7 +1861,7 @@
         ],
         "gradient_steps": 140,
         "batch_size": 96,
-        "train_seconds": 0.6306765359986457,
+        "train_seconds": 0.5146548420016188,
         "num_parameters": 1890,
         "held_out_weighted_mae_before_m": 1.761865140953394,
         "held_out_weighted_mae_after_m": 0.9605262243316378,
@@ -1908,7 +1929,7 @@
         ],
         "gradient_steps": 140,
         "batch_size": 96,
-        "train_seconds": 1.142251747998671,
+        "train_seconds": 0.5686040239961585,
         "num_parameters": 1938,
         "held_out_weighted_mae_before_m": 1.761865140953394,
         "held_out_weighted_mae_after_m": 1.038092236747493,
@@ -1969,7 +1990,7 @@
       "static_spatial_baseline": {
         "gradient_steps": 140,
         "batch_size": 96,
-        "train_seconds": 0.3066067040017515,
+        "train_seconds": 0.10826015500060748,
         "num_parameters": 1153,
         "held_out_weighted_mae_after_m": 1.0201746006941814,
         "all_snapshots_after": [
@@ -3892,7 +3913,7 @@
         "patches": 24,
         "pixel_size_m": 20.0,
         "patch_size": 8,
-        "seconds": 0.803682359000959,
+        "seconds": 0.47549405400059186,
         "descriptor_dim": 44,
         "embedding_dim": 12,
         "n_clusters": 6,
@@ -4040,7 +4061,7 @@
         "patches": 72,
         "pixel_size_m": 30.0,
         "patch_size": 12,
-        "seconds": 2.601063450001675,
+        "seconds": 1.5640381870034616,
         "descriptor_dim": 47,
         "embedding_dim": 12,
         "n_clusters": 6,
@@ -4170,7 +4191,38 @@
         }
       }
     },
-    "note": "feature discovery is unsupervised; cluster labels are cluster_NN hypotheses with source-linked provenance; no claim that prototype tokens improve reconstruction/compression/generation without a separate measured ablation"
+    "prototype_token_ablation": {
+      "train_patches": 24,
+      "val_patches": 24,
+      "n_clusters": 4,
+      "token_dim": 4,
+      "steps": 50,
+      "batch_size": 24,
+      "seed": 1,
+      "provenance": "synthetic patches and derived prototype tokens; no measured-terrain claim",
+      "baseline": {
+        "validation_reconstruction_rmse_m": 20.937614107588114,
+        "within_preset_generation_pairwise_rmse_m": 29.59434010491173,
+        "inter_preset_centroid_rmse_m": 16.46860790890258,
+        "training_final_loss": 0.19376136267340868,
+        "num_parameters": 5492
+      },
+      "with_prototype_tokens": {
+        "validation_reconstruction_rmse_m": 20.2995244167554,
+        "within_preset_generation_pairwise_rmse_m": 29.295392369163398,
+        "inter_preset_centroid_rmse_m": 19.682217311795096,
+        "training_final_loss": 0.275205991014459,
+        "num_parameters": 5556
+      },
+      "delta_with_tokens_minus_baseline": {
+        "validation_reconstruction_rmse_m": -0.6380896908327145,
+        "within_preset_generation_pairwise_rmse_m": -0.29894773574833167,
+        "inter_preset_centroid_rmse_m": 3.2136094028925157
+      },
+      "interpretation": "Prototype tokens are derived from patch descriptors (side-information conditioning); validation reconstruction uses tokens computed from the reconstructed patch itself, so improvement (if any) must not be interpreted as label-free geometry inference. Generation uses mean training tokens per prescribed preset. Compare measured deltas; no assumed improvement.",
+      "available": true
+    },
+    "note": "feature discovery is unsupervised; cluster labels are cluster_NN hypotheses with source-linked provenance; prototype-token evaluation is reported as a measured ablation with explicit side-information caveat"
   },
   "causal_subsurface": {
     "causal_graph": {
@@ -4813,7 +4865,7 @@
     "source_region": "madeira_central",
     "target_region": "madeira_west",
     "zero_shot_target_region": "lisbon_nw",
-    "source_model_training_seconds": 0.17537545199957094,
+    "source_model_training_seconds": 0.10858480300521478,
     "source_model_parameters": 1153,
     "few_shot": {
       "support_samples": 85,
@@ -4821,8 +4873,8 @@
       "steps": 20,
       "batch_size": 48,
       "lr": 0.004,
-      "train_seconds": 0.08243296900036512,
-      "seconds_per_step": 0.004121648450018256,
+      "train_seconds": 0.028740817004290875,
+      "seconds_per_step": 0.0014370408502145438,
       "before_val_weighted_mae_m": 204.97608125224832,
       "after_val_weighted_mae_m": 204.96694470288645,
       "val_delta_weighted_mae_m": -0.009136549361869584,
@@ -4911,8 +4963,8 @@
     "summary": {
       "support_samples": 85,
       "adaptation_steps": 20,
-      "adaptation_seconds": 0.08243296900036512,
-      "seconds_per_step": 0.004121648450018256,
+      "adaptation_seconds": 0.028740817004290875,
+      "seconds_per_step": 0.0014370408502145438,
       "target_heldout_block_before_wmae_m": 204.97608125224832,
       "target_heldout_block_after_wmae_m": 204.96694470288645,
       "target_delta_wmae_m": -0.009136549361869584,
@@ -4929,5 +4981,5 @@
     "Controlled real-data reconstruction A-G remains short-budget and not converged.",
     "Feature-discovery clusters are unsupervised motif ids, not authoritative geological classes; benefit for reconstruction/compression/generation is not claimed without further ablations."
   ],
-  "total_seconds": 13.756481622000138
+  "total_seconds": 12.546587910001108
 }
