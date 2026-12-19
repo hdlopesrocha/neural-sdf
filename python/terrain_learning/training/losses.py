@@ -37,6 +37,16 @@ class LossConfig:
     eikonal_approx_target_gamma: float = 1.0
     eikonal_surface_band_m: float | None = None
     eikonal_adaptive_weight: float = 0.0
+    # Extended objectives (all configurable, default off for compatibility).
+    lambda_surface: float = 0.0        # extra zero-surface/near-surface reconstruction penalty
+    lambda_curvature: float = 0.0      # reference curvature preservation (Laplacian vs target proxy)
+    lambda_feature: float = 0.0        # feature-weighted residual penalty (ridges/cliffs/valleys/...)
+    lambda_multiscale: float = 0.0     # hierarchical branch consistency / residual scale regularisation
+    lambda_gradient_consistency: float = 0.0  # reference gradient vector consistency where normals exist
+    lambda_topology: float = 0.0       # sign-preservation hinge loss away from the surface
+    curvature_fd_eps_m: float = 0.25
+    surface_loss_band_m: float = 2.0
+    topology_margin: float = 0.0
 
     def __post_init__(self) -> None:
         mode = str(self.eikonal_mode).lower()
@@ -64,6 +74,15 @@ class LossConfig:
             eikonal_surface_band_m=(None if d.get("eikonal_surface_band_m") is None
                                     else float(d.get("eikonal_surface_band_m"))),
             eikonal_adaptive_weight=float(d.get("eikonal_adaptive_weight", 0.0)),
+            lambda_surface=float(d.get("lambda_surface", 0.0)),
+            lambda_curvature=float(d.get("lambda_curvature", 0.0)),
+            lambda_feature=float(d.get("lambda_feature", 0.0)),
+            lambda_multiscale=float(d.get("lambda_multiscale", 0.0)),
+            lambda_gradient_consistency=float(d.get("lambda_gradient_consistency", 0.0)),
+            lambda_topology=float(d.get("lambda_topology", 0.0)),
+            curvature_fd_eps_m=float(d.get("curvature_fd_eps_m", 0.25)),
+            surface_loss_band_m=float(d.get("surface_loss_band_m", 2.0)),
+            topology_margin=float(d.get("topology_margin", 0.0)),
         )
 
 
@@ -114,7 +133,8 @@ def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True)
     are Tensors.  Gradients (including Eikonal second-order terms) flow back
     to all parameters through the returned ``total`` Tensor.
     """
-    need_grad = need_grad and (cfg.lambda_eikonal > 0.0 or cfg.lambda_normal > 0.0)
+    need_grad = need_grad and (cfg.lambda_eikonal > 0.0 or cfg.lambda_normal > 0.0 or
+                               cfg.lambda_gradient_consistency > 0.0)
     d, grad = model.forward(batch.points, need_grad=need_grad)
     scale = max(cfg.distance_scale, 1e-9)
     w = T.tensor(batch.weights, requires_grad=False)
@@ -184,10 +204,144 @@ def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True)
                 cos_d = np.where(batch.normal_weight > 0, cos.data, np.nan)
             if np.isfinite(cos_d).any():
                 values["normal_angle_deg_mean"] = float(np.nanmean(np.degrees(np.arccos(np.clip(cos_d, -1, 1)))))
+    # --- surface loss: zero-surface / near-surface weighted accuracy --------
+    if cfg.lambda_surface > 0.0:
+        surf_mask = ((batch.normal_weight > 0) |
+                     (np.abs(batch.targets) <= max(float(cfg.surface_loss_band_m), 1e-9)))
+        if surf_mask.any():
+            sm_w = np.where(surf_mask, batch.weights, 0.0)
+            sm_sum = float(sm_w.sum())
+            sm_t = T.tensor(sm_w, requires_grad=False)
+            sm_den = T.tensor(max(sm_sum, 1e-12), requires_grad=False)
+            surf_loss = (sm_t * diff * diff).sum() / sm_den
+            total = total + surf_loss * float(cfg.lambda_surface)
+            values["surface"] = float(surf_loss.data)
+        else:
+            values["surface"] = 0.0
+    # --- feature loss: emphasis on designated geomorphological features -----
+    if cfg.lambda_feature > 0.0:
+        fw = getattr(batch, "feature_weight", None)
+        if fw is not None:
+            fw_np = np.asarray(fw, dtype=np.float64).reshape(-1)
+            fw_np = np.where(np.isfinite(fw_np) & (fw_np > 0), fw_np, 0.0)
+        else:
+            fw_np = np.ones(batch.targets.shape[0], dtype=np.float64)
+        if fw_np.sum() > 1e-12:
+            fw_t = T.tensor(fw_np, requires_grad=False)
+            fw_sum = T.tensor(float(fw_np.sum()), requires_grad=False)
+            feat_loss = (fw_t * diff * diff).sum() / fw_sum
+            total = total + feat_loss * float(cfg.lambda_feature)
+            values["feature"] = float(feat_loss.data)
+        else:
+            values["feature"] = 0.0
+    # --- curvature loss: finite-difference Laplacian of the model field ----
+    if cfg.lambda_curvature > 0.0:
+        eps = max(float(cfg.curvature_fd_eps_m), 1e-4)
+        pts = np.asarray(batch.points, dtype=np.float64)
+        lap = None
+        for ax in range(3):
+            dp = np.zeros(3); dp[ax] = eps
+            dp_t, _ = model.forward(pts + dp, need_grad=False)
+            dm_t, _ = model.forward(pts - dp, need_grad=False)
+            term = dp_t + dm_t
+            lap = term if lap is None else lap + term
+        lap = (lap - d * 6.0) / (eps * eps)  # d was computed at pts
+        ct = getattr(batch, "curvature_target", None)
+        if ct is not None and np.asarray(ct).shape[0] == pts.shape[0]:
+            # reference curvature stored as mean curvature proxy; Laplacian of
+            # an exact signed distance relates to twice the mean curvature.
+            target_lap = T.tensor(-2.0 * np.asarray(ct, dtype=np.float64), requires_grad=False)
+            cdiff = (lap - target_lap) / max(scale, 1e-9)
+            curv_loss = (w * cdiff * cdiff).sum() / wsum
+        else:
+            curv_loss = (w * (lap / max(scale, 1e-9)) ** 2).sum() / wsum
+        total = total + curv_loss * float(cfg.lambda_curvature)
+        values["curvature"] = float(curv_loss.data)
+    # --- multi-scale consistency (hierarchical branches or scale regulariser)
+    if cfg.lambda_multiscale > 0.0:
+        if hasattr(model, "hierarchical_terms"):
+            terms = model.hierarchical_terms(batch.points)
+            # terms: dict of branch Tensors; penalise medium+fine residual
+            # norm relative to branch amplitudes plus coarse-scale agreement.
+            reg = None
+            for name in ("global", "medium", "fine"):
+                if name in terms and terms[name] is not None:
+                    t = terms[name]
+                    amp = 1.0
+                    amps = getattr(model, "branch_amplitudes", None)
+                    if isinstance(amps, dict) and amps.get(name):
+                        amp = float(amps[name])
+                    r = (w * (t / max(scale, 1e-9)) ** 2).sum() / wsum * (amp / max(scale, 1e-9)) ** 2 if name != "global" else None
+                    if name != "global":
+                        # use absolute branch contribution normalised by its bounded amplitude
+                        rb = (w * (t / max(amp, 1e-9)) ** 2).sum() / wsum
+                        reg = rb if reg is None else reg + rb
+            if reg is None:
+                reg = (w * (d / max(scale, 1e-9)) ** 2).sum() / wsum
+            total = total + reg * float(cfg.lambda_multiscale)
+            values["multiscale"] = float(reg.data)
+        else:
+            # generic single-network fallback: penalise high-frequency Laplacian
+            # energy lightly (scale regulariser) so the key is always logged.
+            eps = max(float(cfg.curvature_fd_eps_m), 1e-4)
+            pts = np.asarray(batch.points, dtype=np.float64)
+            lap = None
+            for ax in range(3):
+                dp = np.zeros(3); dp[ax] = eps
+                dp_t, _ = model.forward(pts + dp, need_grad=False)
+                dm_t, _ = model.forward(pts - dp, need_grad=False)
+                term = dp_t + dm_t
+                lap = term if lap is None else lap + term
+            lap = (lap - d * 6.0) / (eps * eps)
+            reg = (w * (lap * eps / max(scale, 1e-9)) ** 2).sum() / wsum
+            total = total + reg * float(cfg.lambda_multiscale)
+            values["multiscale"] = float(reg.data)
+    # --- gradient consistency with reference normals -----------------------
+    if cfg.lambda_gradient_consistency > 0.0 and grad is not None:
+        nw = np.asarray(batch.normal_weight, dtype=np.float64)
+        use = nw > 0
+        if use.any():
+            nrm = np.asarray(batch.normals, dtype=np.float64)
+            fc = getattr(batch, "field_class", None)
+            if fc is not None:
+                gamma = np.where(np.asarray(fc, dtype=str) == APPROXIMATE_SDF,
+                                 float(cfg.eikonal_approx_target_gamma) if cfg.eikonal_mode == "calibrated" else 1.0,
+                                 1.0)
+            else:
+                gamma = np.ones(len(nw))
+            target_grad = T.tensor(nrm * gamma[:, None], requires_grad=False)
+            gdiff = (grad - target_grad) / max(scale, 1e-9)
+            gw = T.tensor(np.where(use, nw, 0.0), requires_grad=False)
+            gw_sum = T.tensor(max(float(np.where(use, nw, 0.0).sum()), 1e-12), requires_grad=False)
+            gl = (gw * (gdiff * gdiff).sum(axis=1)).sum() / gw_sum
+            total = total + gl * float(cfg.lambda_gradient_consistency)
+            values["gradient_consistency"] = float(gl.data)
+        else:
+            values["gradient_consistency"] = 0.0
+    # --- topology loss: preserve sign away from the zero surface -----------
+    if cfg.lambda_topology > 0.0:
+        tgt_np = np.asarray(batch.targets, dtype=np.float64)
+        strong = np.abs(tgt_np) > 0.5
+        if strong.any():
+            sign = np.where(tgt_np >= 0, 1.0, -1.0)
+            margin = float(cfg.topology_margin)
+            # penalty when sign(D) disagrees with sign(target)
+            hinge = T.relu(-T.tensor(np.where(strong, sign, 0.0), requires_grad=False) * (d / scale) + margin)
+            tw = T.tensor(np.where(strong, batch.weights, 0.0), requires_grad=False)
+            tw_sum = T.tensor(max(float(np.where(strong, batch.weights, 0.0).sum()), 1e-12), requires_grad=False)
+            topo_loss = (tw * hinge).sum() / tw_sum
+            total = total + topo_loss * float(cfg.lambda_topology)
+            values["topology"] = float(topo_loss.data)
+        else:
+            values["topology"] = 0.0
     if cfg.lambda_residual_amp > 0.0 and getattr(model, "amplitude", None):
         amp = float(model.amplitude)
         raw_reg = ((d / amp) ** 2 * w).sum() / wsum
         total = total + raw_reg * float(cfg.lambda_residual_amp)
         values["residual_reg"] = float(raw_reg.data)
+    # always log every loss independently (zero when disabled/inapplicable)
+    for _key in ("sdf", "eikonal", "normal", "surface", "curvature", "feature",
+                 "multiscale", "gradient_consistency", "topology"):
+        values.setdefault(_key, 0.0)
     values["total"] = float(total.data)
     return LossBreakdown(total=total, values=values)

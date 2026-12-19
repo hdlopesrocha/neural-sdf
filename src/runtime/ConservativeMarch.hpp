@@ -17,6 +17,7 @@
 // kMarchInvalidField and never produce a hit.
 
 #include <cstdint>
+#include <functional>
 
 #include "src/core/Math.hpp"
 #include "src/runtime/Model.hpp"
@@ -52,6 +53,16 @@ struct MarchSettings {
     // fallback Lipschitz/step scale and mark the result uncertain.  Disabled by
     // default so conservative results stay certified unless explicitly opted in.
     int fallbackAfterSteps = -1;
+    // Optional certified local/per-cell Lipschitz bound L_local(p).  Used only
+    // when the model has a validated bound or localLipschitzCertified is true;
+    // it is still an upper bound over the spatial interval of the step.
+    std::function<float(const Vec3f&)> localLipschitz;
+    bool localLipschitzCertified = false;
+    // If > 0, the step is clamped to the boundary of the uniform grid cell
+    // containing p (cell traversal; avoids crossing into an uncertified cell).
+    float cellSize = 0.0f;
+    float normalEpsilonMin = 0.01f;
+    float normalEpsilonMax = 25.0f;
 };
 
 struct MarchResult {
@@ -65,5 +76,12 @@ struct MarchResult {
 
 MarchResult marchRay(const Model& model, const Vec3f& origin, const Vec3f& direction,
                      const MarchSettings& settings = MarchSettings{});
+
+// Adaptive central-difference geometric normal.  The finite-difference step
+// accounts for pixel footprint and model scale (clamped to configured bounds),
+// avoiding a single fixed epsilon across all geographical scales.  Returns a
+// unit vector; usedEps reports the chosen epsilon.  Not for material bump.
+Vec3f estimateNormal(const Model& model, const Vec3f& p, const MarchSettings& settings,
+                     float pixelFootprintMeters = 0.0f, float* usedEps = nullptr);
 
 }  // namespace tsl

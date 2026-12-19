@@ -1,0 +1,97 @@
+{
+  "name": "terrain_highres_neural",
+  "description": "High-resolution feature-aware neural SDF configuration (works on LiDAR/MDT-derived heightfields; use a regional subset for quick iteration).",
+  "region": "madeira_central",
+  "seed": 0,
+  "sample_seed": 1,
+  "val_box_local": [
+    2550.0,
+    2550.0,
+    3450.0,
+    3450.0
+  ],
+  "counts": {
+    "surface": 6000,
+    "near": 4000,
+    "interior": 1200,
+    "exterior": 1200,
+    "uniform": 1000
+  },
+  "val_counts": {
+    "surface": 900,
+    "near": 600,
+    "interior": 200,
+    "exterior": 200,
+    "uniform": 150
+  },
+  "neural": {
+    "encoding": "fourier_hash",
+    "fourier": {
+      "num_frequencies": 4,
+      "include_input": true,
+      "sigma": 1.0,
+      "axis_aligned": false,
+      "seed": 0
+    },
+    "hash": {
+      "num_levels": 3,
+      "base_resolution": 4,
+      "max_resolution": 24,
+      "features_per_level": 2,
+      "table_size": 512
+    },
+    "mlp": {
+      "width": 64,
+      "depth_hidden": 3,
+      "activation": "silu",
+      "final_scale": 0.5
+    },
+    "seed": 0
+  },
+  "loss": {
+    "lambda_sdf": 1.0,
+    "lambda_eikonal": 0.05,
+    "lambda_normal": 0.08,
+    "distance_scale": 100.0,
+    "huber_delta": 8.0,
+    "eikonal_mode": "calibrated",
+    "lambda_eikonal_approx": 1.0,
+    "eikonal_approx_target_gamma": 1.0
+  },
+  "training": {
+    "steps": 1200,
+    "batch_size": 2048,
+    "lr": 0.008,
+    "lr_final_factor": 0.05,
+    "schedule": "cosine",
+    "weight_decay": 0.0001,
+    "grad_clip": 20.0,
+    "decay_start_fraction": 0.15,
+    "eval_every": 100,
+    "early_stopping_patience": 10,
+    "log_every": 200
+  },
+  "sampling": {
+    "strategy": "mixed",
+    "mixture": {
+      "uniform": 0.3,
+      "surface": 0.25,
+      "error": 0.15,
+      "uncertainty": 0.1,
+      "feature": 0.15,
+      "spatial": 0.05
+    },
+    "error_power": 2.0,
+    "coverage_cell_m": 300.0
+  },
+  "topology_dims": [
+    12,
+    6,
+    12
+  ],
+  "eval_columns": 1000,
+  "feature_columns": 1000,
+  "include_chamfer": true,
+  "cross_region": false,
+  "note": "For DGT LiDAR use import workflow in python/terrain_learning/datasets/dgt_lidar.py; no unexpected auto-download."
+}

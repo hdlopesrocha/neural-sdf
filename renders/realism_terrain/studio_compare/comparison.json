@@ -1,0 +1,350 @@
+{
+  "region": "madeira_central",
+  "camera": {
+    "eye": [
+      -720.0,
+      5001.740438842774,
+      -1680.0
+    ],
+    "target": [
+      3000.0,
+      1031.3659611206053,
+      3000.0
+    ],
+    "fov_deg": 42.0,
+    "width": 360,
+    "height": 240,
+    "up": [
+      0.0,
+      1.0,
+      0.0
+    ]
+  },
+  "grid": [
+    24,
+    24
+  ],
+  "bounds_min": [
+    0.0,
+    178.16208038330078,
+    0.0
+  ],
+  "bounds_max": [
+    6000.0,
+    2209.5998916625977,
+    6000.0
+  ],
+  "views": {
+    "reference": {
+      "kind": "observed_heightfield",
+      "region": "madeira_central"
+    },
+    "reference_triangulated": {
+      "kind": "adaptive_triangulated_surface",
+      "mesh": {
+        "method": "quadtree adaptive triangulation with 2:1 balance and hanging-node midpoint fans",
+        "max_depth": 3,
+        "leaf_cells": 64,
+        "vertices": 145,
+        "triangles": 256,
+        "hanging_vertices": 0,
+        "skipped_invalid_cells": 0,
+        "balance_rounds": 0,
+        "error_tolerance_m": 2.0,
+        "curvature_tolerance": null,
+        "feature_masks": [],
+        "heightfield_pixel_size_m": 30.0,
+        "source_bounds_local": [
+          0.0,
+          0.0,
+          6000.0,
+          6000.0
+        ],
+        "crack_free": true,
+        "provenance": "derived from heightfield; triangulation approximates the gridded reference"
+      },
+      "file": "renders/realism_terrain/studio_compare/view_reference_triangulated.png"
+    },
+    "reference_geomorphology": {
+      "mask_counts": {
+        "mountain_peaks": {
+          "cells": 19,
+          "valid_fraction": 0.000475
+        },
+        "mountain_ridges": {
+          "cells": 4875,
+          "valid_fraction": 0.121875
+        },
+        "cliffs": {
+          "cells": 17760,
+          "valid_fraction": 0.444
+        },
+        "escarpments": {
+          "cells": 8776,
+          "valid_fraction": 0.2194
+        },
+        "valleys": {
+          "cells": 1609,
+          "valid_fraction": 0.040225
+        },
+        "ravines": {
+          "cells": 0,
+          "valid_fraction": 0.0
+        },
+        "erosion_channels": {
+          "cells": 2144,
+          "valid_fraction": 0.0536
+        },
+        "rolling_hills": {
+          "cells": 4526,
+          "valid_fraction": 0.11315
+        },
+        "flat_plains": {
+          "cells": 55,
+          "valid_fraction": 0.001375
+        },
+        "depressions": {
+          "cells": 510,
+          "valid_fraction": 0.01275
+        },
+        "rocky_terrain": {
+          "cells": 9332,
+          "valid_fraction": 0.2333
+        },
+        "coastal_cliffs": {
+          "cells": 127,
+          "valid_fraction": 0.003175
+        },
+        "water_channels": {
+          "cells": 2226,
+          "valid_fraction": 0.05565
+        },
+        "lakes": {
+          "cells": 611,
+          "valid_fraction": 0.015275
+        },
+        "surface_water": {
+          "cells": 0,
+          "valid_fraction": 0.0
+        }
+      },
+      "provenance": {
+        "source": "derived from heightfield DEM; masks are not observed geometry",
+        "mask_policy": "feature masks guide training sampling and evaluation only; never fabricate terrain geometry",
+        "nodata": "derivatives/windows exclude nodata; cells adjacent to nodata become NaN unless sufficient valid support remains",
+        "water_context": "OSM water vectors are contextual 2D supervision/validation only; no depths/levels invented",
+        "stores_elevation": false
+      }
+    },
+    "lod_boundaries": {
+      "image": "renders/realism_terrain/studio_compare/lod_boundaries.png",
+      "grid_size": 6,
+      "legend": {
+        "0": "highest detail",
+        "1": "medium",
+        "2": "low"
+      }
+    },
+    "samples": {
+      "file": "datasets/cache/samples/realism_val__22eb86c620f2.npz",
+      "total": 806,
+      "categories": {
+        "surface": 380,
+        "near_very": 55,
+        "near_medium": 110,
+        "near_outer": 55,
+        "interior": 80,
+        "exterior": 80,
+        "uniform_stratified": 60
+      },
+      "density_image": "renders/realism_terrain/studio_compare/sample_density.png",
+      "uncertainty_image": "renders/realism_terrain/studio_compare/sample_uncertainty.png",
+      "source_sha256": "5d98571f64bfde7d1e999c0e508916822f9142ce5aa58d204b4f79796f7182e2"
+    },
+    "final": {
+      "kind": "neural_mlp",
+      "file": "results/realism_controlled/model_G_lod_distilled.tslm",
+      "model_id": "realism_G_lod_distilled",
+      "lod_levels": 2,
+      "height_mae_m": 229.24271073031358,
+      "height_rmse_m": 296.6961350041666,
+      "height_max_abs_m": 1039.4130110560177,
+      "camera": {
+        "eye": [
+          -720.0,
+          5001.740438842774,
+          -1680.0
+        ],
+        "target": [
+          3000.0,
+          1031.3659611206053,
+          3000.0
+        ],
+        "fov_deg": 42.0,
+        "width": 360,
+        "height": 240,
+        "up": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "normal_error": {
+        "mean_deg": 30.59828441396308,
+        "p95_deg": 56.27865802127172,
+        "image": "renders/realism_terrain/studio_compare/view_final_normal_error.png"
+      },
+      "curvature_error": {
+        "mean_abs_1_per_m": 0.0014171767378196075,
+        "image": "renders/realism_terrain/studio_compare/view_final_curvature_error.png"
+      },
+      "feature_preservation_image": "renders/realism_terrain/studio_compare/view_final_features.png",
+      "ray_steps": {
+        "mean_steps_per_ray": 39.566219329833984,
+        "hit_fraction": 0.04702380952380952,
+        "max_steps": 60,
+        "note": "CPU sphere-trace diagnostics; step counts are per primary ray",
+        "image": "renders/realism_terrain/studio_compare/view_final_ray_steps.png"
+      },
+      "raymarch": {
+        "backend_requested": "vulkan",
+        "image": "renders/realism_terrain/studio_compare/view_final_raymarch.png",
+        "log": "[render] backend=Vulkan GPU (AMD Radeon Graphics (RADV REMBRANDT)) wrote renders/realism_terrain/studio_compare/raymarch_final/image.ppm (360x240, ss=1, fused fine+coarse LoD) dispatch 7061.21 ms; hits~42.0%\n"
+      }
+    },
+    "baseline": {
+      "kind": "neural_mlp",
+      "file": "results/realism_controlled/model_A_baseline.tslm",
+      "model_id": "realism_A_baseline",
+      "lod_levels": 0,
+      "height_mae_m": 226.8291176589524,
+      "height_rmse_m": 292.336181273238,
+      "height_max_abs_m": 924.221773676407,
+      "camera": {
+        "eye": [
+          -720.0,
+          5001.740438842774,
+          -1680.0
+        ],
+        "target": [
+          3000.0,
+          1031.3659611206053,
+          3000.0
+        ],
+        "fov_deg": 42.0,
+        "width": 360,
+        "height": 240,
+        "up": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "normal_error": {
+        "mean_deg": 31.780221446989756,
+        "p95_deg": 60.49276938298855,
+        "image": "renders/realism_terrain/studio_compare/view_baseline_normal_error.png"
+      },
+      "curvature_error": {
+        "mean_abs_1_per_m": 0.0014208088865061785,
+        "image": "renders/realism_terrain/studio_compare/view_baseline_curvature_error.png"
+      },
+      "feature_preservation_image": "renders/realism_terrain/studio_compare/view_baseline_features.png",
+      "raymarch": {
+        "backend_requested": "vulkan",
+        "image": "renders/realism_terrain/studio_compare/view_baseline_raymarch.png",
+        "log": "[render] backend=Vulkan GPU (AMD Radeon Graphics (RADV REMBRANDT)) wrote renders/realism_terrain/studio_compare/raymarch_baseline/image.ppm (360x240, ss=1, fused fine+coarse LoD) dispatch 8872.48 ms; hits~6.3%\n"
+      }
+    },
+    "feature": {
+      "kind": "neural_mlp",
+      "file": "results/realism_controlled/model_C_feature_aware.tslm",
+      "model_id": "realism_C_feature_aware",
+      "lod_levels": 0,
+      "height_mae_m": 206.12415519264343,
+      "height_rmse_m": 254.34171818588393,
+      "height_max_abs_m": 702.8976351523758,
+      "camera": {
+        "eye": [
+          -720.0,
+          5001.740438842774,
+          -1680.0
+        ],
+        "target": [
+          3000.0,
+          1031.3659611206053,
+          3000.0
+        ],
+        "fov_deg": 42.0,
+        "width": 360,
+        "height": 240,
+        "up": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "normal_error": {
+        "mean_deg": 30.801643268863067,
+        "p95_deg": 57.490727605861046,
+        "image": "renders/realism_terrain/studio_compare/view_feature_normal_error.png"
+      },
+      "curvature_error": {
+        "mean_abs_1_per_m": 0.0014080889818458714,
+        "image": "renders/realism_terrain/studio_compare/view_feature_curvature_error.png"
+      },
+      "feature_preservation_image": "renders/realism_terrain/studio_compare/view_feature_features.png",
+      "raymarch": {
+        "backend_requested": "vulkan",
+        "image": "renders/realism_terrain/studio_compare/view_feature_raymarch.png",
+        "log": "[render] backend=Vulkan GPU (AMD Radeon Graphics (RADV REMBRANDT)) wrote renders/realism_terrain/studio_compare/raymarch_feature/image.ppm (360x240, ss=1, fused fine+coarse LoD) dispatch 7265.15 ms; hits~50.9%\n"
+      }
+    },
+    "hierarchical": {
+      "kind": "hierarchical_neural_mlp",
+      "file": "results/realism_controlled/model_E_hierarchical.tslm",
+      "model_id": "realism_E_hierarchical",
+      "lod_levels": 0,
+      "height_mae_m": 97.23479708364769,
+      "height_rmse_m": 137.07594534238882,
+      "height_max_abs_m": 736.4253550375125,
+      "camera": {
+        "eye": [
+          -720.0,
+          5001.740438842774,
+          -1680.0
+        ],
+        "target": [
+          3000.0,
+          1031.3659611206053,
+          3000.0
+        ],
+        "fov_deg": 42.0,
+        "width": 360,
+        "height": 240,
+        "up": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "normal_error": {
+        "mean_deg": 24.263938300439793,
+        "p95_deg": 44.13795970943285,
+        "image": "renders/realism_terrain/studio_compare/view_hierarchical_normal_error.png"
+      },
+      "curvature_error": {
+        "mean_abs_1_per_m": 0.001107539993711131,
+        "image": "renders/realism_terrain/studio_compare/view_hierarchical_curvature_error.png"
+      },
+      "feature_preservation_image": "renders/realism_terrain/studio_compare/view_hierarchical_features.png",
+      "raymarch": {
+        "error": "failed to load model results/realism_controlled/model_E_hierarchical.tslm: unsupported model kind in native runtime: hierarchical_neural_mlp\n",
+        "returncode": 1
+      }
+    }
+  },
+  "synchronized_camera": true,
+  "views_dir": "renders/realism_terrain/studio_compare",
+  "comparison_image": "renders/realism_terrain/studio_compare/comparison.png"
+}

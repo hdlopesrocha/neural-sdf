@@ -9,17 +9,24 @@ transfer / cross-region evaluation.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from ..config import ProjectPaths, read_json, write_json
+from ..config import ProjectPaths, canonical_json, config_hash, read_json, write_json
 from ..datasets.groundtruth import (
     SampleSet, domain_box_for_heightfield, heightfield_ground_truth,
+    resolution_aware_bands, save_dataset_quality_report,
 )
-from ..datasets.prepare import load_region
+from ..datasets.prepare import load_region, processed_path
 from ..datasets.splits import get_region
+from ..config import file_sha256
+
+SAMPLING_ALGORITHM_VERSION = 2
+GROUND_TRUTH_ALGORITHM_VERSION = 2
+FEATURE_EXTRACTION_VERSION = 1
 
 DEFAULT_COUNTS = {
     "surface": 16000, "near": 8000, "interior": 3000, "exterior": 3000, "uniform": 2500,
@@ -42,6 +49,68 @@ def region_domain(region_id: str):
     return domain_box_for_heightfield(hf)
 
 
+def region_source_checksum(region_id: str) -> str | None:
+    """SHA-256 of the processed source heightfield (sidecar or file hash)."""
+    p = processed_path(region_id)
+    if not p.exists():
+        return None
+    side = p.with_suffix(p.suffix + ".json")
+    if side.exists():
+        try:
+            meta = json.loads(side.read_text(encoding="utf-8"))
+            if meta.get("sha256"):
+                return str(meta["sha256"])
+        except Exception:
+            pass
+    return file_sha256(p)
+
+
+def sampling_fingerprint(region_id: str, split_name: str, counts: dict[str, Any],
+                         *, seed: int, val_box, buffer_m: float,
+                         sample_box_local, exclude_box_local, exclude_buffer_m: float,
+                         feature_config: dict[str, Any] | None = None,
+                         distance_bands_m=None, n_surface_curvature: int = 0,
+                         gt_algorithm: str = "approx_heightfield") -> dict[str, Any]:
+    """Cache key components required for reproducible sample caches."""
+    src_sha = region_source_checksum(region_id)
+    region = get_region(region_id)
+    hf_meta: dict[str, Any] = {}
+    try:
+        p = processed_path(region_id)
+        side = p.with_suffix(p.suffix + ".json")
+        if side.exists():
+            m = json.loads(side.read_text(encoding="utf-8"))
+            stats = m.get("stats", {}) if isinstance(m.get("stats"), dict) else {}
+            hf_meta = {
+                "resolution_m": m.get("pixel_size_m", stats.get("pixel_size_m")),
+                "epsg": m.get("epsg", stats.get("epsg")),
+                "vertical_reference": m.get("vertical_reference"),
+                "processing_algorithm_version": m.get("processing_algorithm_version"),
+                "sdf_ground_truth_algorithm_version": m.get("sdf_ground_truth_algorithm_version"),
+                "source_sha256": m.get("sha256"),
+            }
+    except Exception:
+        pass
+    key = {
+        "sampling_algorithm_version": SAMPLING_ALGORITHM_VERSION,
+        "ground_truth_algorithm_version": GROUND_TRUTH_ALGORITHM_VERSION,
+        "feature_extraction_version": FEATURE_EXTRACTION_VERSION if feature_config else None,
+        "source_region": region_id, "source_product_id": region.get("source_id"),
+        "source_sha256": src_sha, "heightfield_meta": hf_meta,
+        "split": split_name, "counts": counts, "seed": int(seed),
+        "val_box": list(val_box) if val_box is not None else None,
+        "buffer_m": float(buffer_m),
+        "sample_box_local": list(sample_box_local) if sample_box_local is not None else None,
+        "exclude_box_local": list(exclude_box_local) if exclude_box_local is not None else None,
+        "exclude_buffer_m": float(exclude_buffer_m),
+        "ground_truth_target": gt_algorithm,
+        "distance_bands_m": list(distance_bands_m) if distance_bands_m is not None else None,
+        "n_surface_curvature": int(n_surface_curvature),
+        "feature_config": feature_config,
+    }
+    return {"fingerprint": config_hash(key), "components": key}
+
+
 def build_region_samples(
     region_id: str, split_name: str = "train",
     *,
@@ -54,32 +123,94 @@ def build_region_samples(
     exclude_buffer_m: float = 0.0,
     cache_tag: str | None = None,
     use_cache: bool = True,
+    feature_config: dict[str, Any] | None = None,
+    distance_bands_m=None,
+    n_surface_curvature: int = 0,
+    ground_truth: str = "approx_heightfield",
+    quality_artifacts: bool = False,
 ) -> SampleSet:
     """Build (or load cached) samples for a region split.
 
     The domain box always comes from the full region so that train and
     validation samples share normalisation bounds.
+
+    Cache invalidation: every cached sample set carries a fingerprint over
+    source SHA-256, product identifier, processing/ground-truth/sampling/
+    feature-extraction versions, resolution/CRS metadata, counts, seed,
+    spatial boxes, distance bands and feature config.  Legacy cache files are
+    preserved; on mismatch a new fingerprinted cache file is written instead
+    of silently reusing stale samples.
     """
-    if cache_tag and use_cache:
-        p = sample_cache_path(cache_tag)
-        if p.exists():
-            s = SampleSet.load(p)
-            return s
-    hf = load_region(region_id)
-    region = get_region(region_id)
-    dmin, dmax = domain_box_for_heightfield(hf)
     c = dict(DEFAULT_COUNTS if split_name == "train" else DEFAULT_VAL_COUNTS)
     if counts:
         c.update(counts)
+    fp = sampling_fingerprint(
+        region_id, split_name, c, seed=seed, val_box=val_box, buffer_m=buffer_m,
+        sample_box_local=sample_box_local, exclude_box_local=exclude_box_local,
+        exclude_buffer_m=exclude_buffer_m, feature_config=feature_config,
+        distance_bands_m=distance_bands_m, n_surface_curvature=n_surface_curvature,
+        gt_algorithm=ground_truth + ("" if not feature_config else "+features"))
+    fingerprint = fp["fingerprint"]
+    cache_path = None
+    if cache_tag:
+        base_p = sample_cache_path(cache_tag)
+        versioned_p = base_p.with_name(f"{cache_tag}__{fingerprint[:12]}.npz")
+        cache_path = versioned_p
+        if use_cache:
+            for cand in (versioned_p, base_p):
+                if cand.exists():
+                    try:
+                        s = SampleSet.load(cand)
+                    except Exception:
+                        continue
+                    meta = s.metadata or {}
+                    if meta.get("sampling_fingerprint") == fingerprint:
+                        return s
+    hf = load_region(region_id)
+    region = get_region(region_id)
+    dmin, dmax = domain_box_for_heightfield(hf)
     # Validation samples are generated directly inside the held-out block
     # (not drawn region-wide and filtered) so the requested counts are met.
     generation_box = val_box if (split_name == "val" and val_box is not None) else sample_box_local
-    full = heightfield_ground_truth(
-        hf, region_id, "train" if split_name == "train" else split_name,
-        n_surface=int(c["surface"]), n_near=int(c["near"]), n_interior=int(c["interior"]),
-        n_exterior=int(c["exterior"]), n_uniform=int(c["uniform"]), seed=seed,
-        domain_box_min=dmin, domain_box_max=dmax, sample_box_local=generation_box,
-    )
+    feature_masks = None
+    feature_counts = None
+    feature_meta = None
+    if feature_config:
+        from ..datasets.geomorphology import extract_geomorphology, geomorphology_summary
+        geo = extract_geomorphology(
+            hf,
+            scales_m=feature_config.get("scales_m"),
+            channel_threshold_cells=float(feature_config.get("channel_threshold_cells", 50.0)),
+            cliff_slope_deg=float(feature_config.get("cliff_slope_deg", 35.0)),
+            primary_scale_m=feature_config.get("primary_scale_m"),
+        )
+        feature_masks = geo["masks"]
+        feature_counts = dict(feature_config.get("feature_counts", {}))
+        feature_meta = geomorphology_summary(geo)
+    gt_kwargs = {}
+    if ground_truth == "triangulated":
+        from ..datasets.geometry import triangulated_terrain_ground_truth
+        full, _, tri_info = triangulated_terrain_ground_truth(
+            hf, region_id, "train" if split_name == "train" else split_name,
+            max_depth=int(feature_config.get("triangulation_max_depth", 3)) if feature_config else 3,
+            error_tolerance_m=float(feature_config.get("triangulation_tolerance_m", 2.0)) if feature_config else 2.0,
+            feature_masks=feature_masks, seed=seed,
+            n_surface=int(c["surface"]), n_near=int(c["near"]), n_interior=int(c["interior"]),
+            n_exterior=int(c["exterior"]), n_uniform=int(c["uniform"]),
+            near_band_m=None,
+            box_local=generation_box,
+        )
+        full.metadata["ground_truth_type"] = "triangulated"
+    else:
+        full = heightfield_ground_truth(
+            hf, region_id, "train" if split_name == "train" else split_name,
+            n_surface=int(c["surface"]), n_near=int(c["near"]), n_interior=int(c["interior"]),
+            n_exterior=int(c["exterior"]), n_uniform=int(c["uniform"]), seed=seed,
+            domain_box_min=dmin, domain_box_max=dmax, sample_box_local=generation_box,
+            distance_bands_m=distance_bands_m,
+            n_surface_curvature=int(n_surface_curvature),
+            feature_masks=feature_masks, feature_counts=feature_counts,
+        )
     pts = full.points
     mask = np.ones(len(full), dtype=bool)
 
@@ -110,8 +241,22 @@ def build_region_samples(
     out.metadata["epsg"] = int(hf.epsg)
     out.metadata["val_box_local"] = list(val_box) if val_box is not None else None
     out.metadata["buffer_m"] = float(buffer_m)
-    if cache_tag:
-        out.save(sample_cache_path(cache_tag), metadata=out.metadata)
+    out.metadata["source_sha256"] = fp["components"].get("source_sha256")
+    out.metadata["sampling_fingerprint"] = fingerprint
+    out.metadata["cache_key_components"] = fp["components"]
+    out.metadata["sampling_algorithm_version"] = SAMPLING_ALGORITHM_VERSION
+    out.metadata["ground_truth_algorithm_version"] = GROUND_TRUTH_ALGORITHM_VERSION
+    if feature_meta is not None:
+        out.metadata["geomorphology"] = feature_meta
+        out.metadata["feature_extraction_version"] = FEATURE_EXTRACTION_VERSION
+    if cache_path is not None:
+        out.save(cache_path, metadata=out.metadata)
+    if quality_artifacts and cache_tag:
+        try:
+            out_dir = ProjectPaths().results_dir / "dataset_quality"
+            save_dataset_quality_report(out, out_dir, prefix=cache_tag)
+        except Exception:
+            pass
     return out
 
 

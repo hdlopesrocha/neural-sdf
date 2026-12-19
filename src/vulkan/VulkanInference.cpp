@@ -1,5 +1,6 @@
 #include "src/vulkan/VulkanInference.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <limits>
@@ -108,6 +109,9 @@ struct VulkanInference::Impl {
     VkShaderModule blendShader = VK_NULL_HANDLE;
     VkPipeline blendPipeline = VK_NULL_HANDLE;
     bool blendEnabled = false;
+    VkShaderModule renderShader = VK_NULL_HANDLE;
+    VkPipeline renderPipeline = VK_NULL_HANDLE;
+    bool renderEnabled = false;
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
@@ -120,7 +124,9 @@ struct VulkanInference::Impl {
     };
     Buffer configBuf, weightsBuf, layersBuf, inputBuf, outputBuf;
     Buffer configBufB, weightsBufB, layersBufB;
+    Buffer renderOutBuf, renderParamsBuf;
     uint32_t maxPointsCapacity = 0;
+    uint32_t renderCapacityPixels = 0;
     uint64_t maxStorageRange = 0;
 
     void destroyBuffer(Buffer& b) {
@@ -131,6 +137,10 @@ struct VulkanInference::Impl {
     }
 
     bool createHostBuffer(Buffer& b, VkDeviceSize size, std::string* error) {
+        if (size == 0) size = 1;
+        if (b.buffer != VK_NULL_HANDLE && b.mapped != nullptr && b.capacity >= size) {
+            return true;  // reuse existing mapped GPU buffer
+        }
         destroyBuffer(b);
         VkBufferCreateInfo ci{};
         ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -183,8 +193,10 @@ struct VulkanInference::Impl {
             vkDeviceWaitIdle(device);
             if (pipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, pipeline, nullptr); pipeline = VK_NULL_HANDLE; }
             if (blendPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, blendPipeline, nullptr); blendPipeline = VK_NULL_HANDLE; }
+            if (renderPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, renderPipeline, nullptr); renderPipeline = VK_NULL_HANDLE; }
             if (shader != VK_NULL_HANDLE) { vkDestroyShaderModule(device, shader, nullptr); shader = VK_NULL_HANDLE; }
             if (blendShader != VK_NULL_HANDLE) { vkDestroyShaderModule(device, blendShader, nullptr); blendShader = VK_NULL_HANDLE; }
+            if (renderShader != VK_NULL_HANDLE) { vkDestroyShaderModule(device, renderShader, nullptr); renderShader = VK_NULL_HANDLE; }
             if (pipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device, pipelineLayout, nullptr); pipelineLayout = VK_NULL_HANDLE; }
             if (descriptorPool != VK_NULL_HANDLE) { vkDestroyDescriptorPool(device, descriptorPool, nullptr); descriptorPool = VK_NULL_HANDLE; descriptorSet = VK_NULL_HANDLE; }
             if (descriptorLayout != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device, descriptorLayout, nullptr); descriptorLayout = VK_NULL_HANDLE; }
@@ -198,6 +210,9 @@ struct VulkanInference::Impl {
             destroyBuffer(configBufB);
             destroyBuffer(weightsBufB);
             destroyBuffer(layersBufB);
+            destroyBuffer(renderOutBuf);
+            destroyBuffer(renderParamsBuf);
+            renderCapacityPixels = 0;
             vkDestroyDevice(device, nullptr);
             device = VK_NULL_HANDLE;
         }
@@ -208,6 +223,7 @@ struct VulkanInference::Impl {
         physical = VK_NULL_HANDLE;
         queue = VK_NULL_HANDLE;
         blendEnabled = false;
+        renderEnabled = false;
     }
 
     void updateDescriptors(const Buffer& weightsA, const Buffer& layersA,
@@ -218,6 +234,36 @@ struct VulkanInference::Impl {
         VkDeviceSize sizes[8] = {configBuf.capacity, weightsA.capacity, layersA.capacity,
                                  inputBuf.capacity, outputBuf.capacity, configBufB.capacity,
                                  weightsB.capacity, layersB.capacity};
+        VkWriteDescriptorSet writes[8]{};
+        for (int i = 0; i < 8; ++i) {
+            infos[i].buffer = bufs[i];
+            infos[i].offset = 0;
+            infos[i].range = sizes[i];
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = descriptorSet;
+            writes[i].dstBinding = static_cast<uint32_t>(i);
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &infos[i];
+        }
+        vkUpdateDescriptorSets(device, 8, writes, 0, nullptr);
+    }
+
+    void updateRenderDescriptors(VkBuffer weightsA, VkBuffer layersA,
+                                 VkBuffer output, VkBuffer params,
+                                 VkBuffer weightsB, VkBuffer layersB) {
+        VkDescriptorBufferInfo infos[8]{};
+        VkBuffer bufs[8] = {configBuf.buffer, weightsA, layersA, output,
+                            configBufB.buffer, weightsB, layersB, params};
+        VkDeviceSize sizes[8] = {configBuf.capacity, weightsBuf.capacity, layersBuf.capacity,
+                                 renderOutBuf.capacity, configBufB.capacity, weightsBufB.capacity,
+                                 layersBufB.capacity, renderParamsBuf.capacity};
+        // use capacities of locally provided buffers where they differ
+        sizes[1] = std::max<VkDeviceSize>(sizes[1], 1);
+        sizes[2] = std::max<VkDeviceSize>(sizes[2], 1);
+        sizes[4] = std::max<VkDeviceSize>(sizes[4], 1);
+        sizes[5] = std::max<VkDeviceSize>(sizes[5], 1);
+        sizes[6] = std::max<VkDeviceSize>(sizes[6], 1);
         VkWriteDescriptorSet writes[8]{};
         for (int i = 0; i < 8; ++i) {
             infos[i].buffer = bufs[i];
@@ -508,6 +554,35 @@ bool VulkanInference::initialize(const std::string& spvPath, std::string* error,
                 } else {
                     vkDestroyShaderModule(impl_->device, impl_->blendShader, nullptr);
                     impl_->blendShader = VK_NULL_HANDLE;
+                }
+            }
+        }
+    }
+
+    // Optional full renderer pipeline (terrain_render.comp).  Missing shader
+    // disables the GPU renderer (callers fall back to CPU) without affecting
+    // inference.
+    {
+        const std::string renderPath = siblingSpvPath(resolvedSpv, "terrain_render.spv");
+        std::string renderBytes;
+        if (readTextFile(renderPath, renderBytes, nullptr) && renderBytes.size() >= 4 && (renderBytes.size() % 4) == 0) {
+            VkShaderModuleCreateInfo rsmci{};
+            rsmci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+            rsmci.codeSize = renderBytes.size();
+            rsmci.pCode = reinterpret_cast<const uint32_t*>(renderBytes.data());
+            if (vkCreateShaderModule(impl_->device, &rsmci, nullptr, &impl_->renderShader) == VK_SUCCESS) {
+                VkComputePipelineCreateInfo rpci{};
+                rpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+                rpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                rpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                rpci.stage.module = impl_->renderShader;
+                rpci.stage.pName = "main";
+                rpci.layout = impl_->pipelineLayout;
+                if (vkCreateComputePipelines(impl_->device, VK_NULL_HANDLE, 1, &rpci, nullptr, &impl_->renderPipeline) == VK_SUCCESS) {
+                    impl_->renderEnabled = true;
+                } else {
+                    vkDestroyShaderModule(impl_->device, impl_->renderShader, nullptr);
+                    impl_->renderShader = VK_NULL_HANDLE;
                 }
             }
         }
@@ -864,6 +939,233 @@ bool VulkanInference::evaluateBlended(const Model& fine, const Model& coarse, co
         }
     }
     return true;
+#endif
+}
+
+size_t VulkanInference::allocatedRenderBytes() const {
+#if defined(TSL_HAVE_VULKAN)
+    if (!impl_ || impl_->device == VK_NULL_HANDLE) return 0;
+    return static_cast<size_t>(impl_->configBuf.capacity + impl_->weightsBuf.capacity +
+                               impl_->layersBuf.capacity + impl_->configBufB.capacity +
+                               impl_->weightsBufB.capacity + impl_->layersBufB.capacity +
+                               impl_->renderOutBuf.capacity + impl_->renderParamsBuf.capacity);
+#else
+    return 0;
+#endif
+}
+
+bool VulkanInference::renderAvailable() const {
+#if defined(TSL_HAVE_VULKAN)
+    return impl_ && impl_->device != VK_NULL_HANDLE && impl_->renderEnabled;
+#else
+    return false;
+#endif
+}
+
+bool VulkanInference::renderImage(const Model& model, const RenderOptions& options,
+                                  std::vector<float>& rgba, std::string* error) {
+    rgba.clear();
+    if (!initialized()) {
+        if (error) *error = "VulkanInference not initialized";
+        return false;
+    }
+#if defined(TSL_HAVE_VULKAN)
+    if (!impl_->renderEnabled) {
+        if (error) *error = "GPU render pipeline unavailable (terrain_render.spv missing or failed to load)";
+        return false;
+    }
+    std::string why;
+    if (!supports(model, &why)) {
+        if (error) *error = "GPU ray-marching unsupported for model: " + why;
+        return false;
+    }
+    const Model* coarse = options.coarse;
+    if (coarse != nullptr) {
+        if (!coarse->loaded()) { if (error) *error = "coarse model is not loaded"; return false; }
+        if (!supports(*coarse, &why)) { if (error) *error = "GPU renderer coarse model unsupported: " + why; return false; }
+        const Vec3f c1 = model.center(), c2 = coarse->center();
+        const Vec3f h1 = model.halfExtent(), h2 = coarse->halfExtent();
+        for (int a = 0; a < 3; ++a) {
+            const float tolC = 1e-5f * std::max(1.0f, std::fabs(c1[a]));
+            const float tolH = 1e-5f * std::max(1.0f, std::fabs(h1[a]));
+            if (std::fabs(c1[a] - c2[a]) > tolC || std::fabs(h1[a] - h2[a]) > tolH) {
+                if (error) *error = "GPU renderer requires fine and coarse models to share bounds/center";
+                return false;
+            }
+        }
+    }
+    const int W = options.width;
+    const int H = options.height;
+    if (W <= 0 || H <= 0 || W > 16384 || H > 16384) {
+        if (error) *error = "invalid render dimensions";
+        return false;
+    }
+    const size_t count = static_cast<size_t>(W) * static_cast<size_t>(H);
+    if (count > std::numeric_limits<uint32_t>::max() ||
+        count * 16 > impl_->maxStorageRange) {
+        if (error) *error = "render output exceeds device storage buffer limits";
+        return false;
+    }
+    // Pack model A and (if present) model B weights/configs.
+    ShaderConfig cfgA{}, cfgB{};
+    std::vector<float> weightsA, weightsB;
+    std::vector<uint32_t> layersA, layersB;
+    packNeuralModel(model, cfgA, weightsA, layersA);
+    if (coarse != nullptr) {
+        packNeuralModel(*coarse, cfgB, weightsB, layersB);
+    } else {
+        // valid dummy model B; shader never evaluates it when hasCoarse == 0
+        cfgB = cfgA; weightsB = weightsA; layersB = layersA;
+    }
+    if (!impl_->createHostBuffer(impl_->configBuf, sizeof(cfgA), error) ||
+        !impl_->createHostBuffer(impl_->configBufB, sizeof(cfgB), error) ||
+        !impl_->createHostBuffer(impl_->weightsBuf, std::max<size_t>(weightsA.size(), 1) * sizeof(float), error) ||
+        !impl_->createHostBuffer(impl_->weightsBufB, std::max<size_t>(weightsB.size(), 1) * sizeof(float), error) ||
+        !impl_->createHostBuffer(impl_->layersBuf, std::max<size_t>(layersA.size(), 4) * sizeof(uint32_t), error) ||
+        !impl_->createHostBuffer(impl_->layersBufB, std::max<size_t>(layersB.size(), 4) * sizeof(uint32_t), error)) {
+        return false;
+    }
+    if (count > impl_->renderCapacityPixels) {
+        if (!impl_->createHostBuffer(impl_->renderOutBuf, count * 16, error)) return false;
+        impl_->renderCapacityPixels = static_cast<uint32_t>(count);
+        // descriptor ranges are updated below using the actual output buffer size
+    }
+    if (!impl_->renderParamsBuf.mapped ||
+        impl_->renderParamsBuf.capacity < 12 * 16 + 4 * 4) {
+        if (!impl_->createHostBuffer(impl_->renderParamsBuf, 12 * 16 + 4 * 4, error)) return false;
+    }
+    std::memcpy(impl_->configBuf.mapped, &cfgA, sizeof(cfgA));
+    std::memcpy(impl_->configBufB.mapped, &cfgB, sizeof(cfgB));
+    std::memcpy(impl_->weightsBuf.mapped, weightsA.data(), weightsA.size() * sizeof(float));
+    std::memcpy(impl_->weightsBufB.mapped, weightsB.data(), weightsB.size() * sizeof(float));
+    std::memcpy(impl_->layersBuf.mapped, layersA.data(), layersA.size() * sizeof(uint32_t));
+    std::memcpy(impl_->layersBufB.mapped, layersB.data(), layersB.size() * sizeof(uint32_t));
+
+    // Camera basis matching src/tools/tsl_render.cpp.
+    Vec3f fwd = options.target - options.eye;
+    float flen = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z);
+    if (!(flen > 1e-9f) || !std::isfinite(flen)) {
+        if (error) *error = "invalid camera eye/target";
+        return false;
+    }
+    fwd = fwd * (1.0f / flen);
+    Vec3f right = cross(fwd, Vec3f{0.0f, 1.0f, 0.0f});
+    float rlen = std::sqrt(right.x * right.x + right.y * right.y + right.z * right.z);
+    if (!(rlen > 1e-9f)) { if (error) *error = "camera forward is vertical"; return false; }
+    right = right * (1.0f / rlen);
+    Vec3f up = cross(right, fwd);
+    const float tanHalf = std::tan(options.fovDeg * 3.14159265358979323846f / 360.0f);
+    const float az = options.sunAzDeg * 3.14159265358979323846f / 180.0f;
+    const float el = options.sunElDeg * 3.14159265358979323846f / 180.0f;
+    Vec3f sun{std::cos(el) * std::sin(az), std::sin(el), -std::cos(el) * std::cos(az)};
+    sun = normalize(sun);
+    const Box3f b = model.bounds();
+    const Vec3f center = model.center();
+    float distToCenter = std::sqrt((center.x - options.eye.x) * (center.x - options.eye.x) +
+                                   (center.y - options.eye.y) * (center.y - options.eye.y) +
+                                   (center.z - options.eye.z) * (center.z - options.eye.z));
+    float lodNear = options.lodNearDistance > 0.0f ? options.lodNearDistance : 0.55f * distToCenter;
+    float lodFar = options.lodFarDistance > 0.0f ? options.lodFarDistance : 1.25f * distToCenter;
+    if (lodFar <= lodNear) lodFar = lodNear + 1.0f;
+
+    float params[52];
+    std::memset(params, 0, sizeof(params));
+    auto set4 = [&](int idx, float a, float b_, float c, float d) {
+        params[idx * 4 + 0] = a; params[idx * 4 + 1] = b_;
+        params[idx * 4 + 2] = c; params[idx * 4 + 3] = d;
+    };
+    set4(0, options.eye.x, options.eye.y, options.eye.z, static_cast<float>(W));
+    set4(1, fwd.x, fwd.y, fwd.z, static_cast<float>(H));
+    set4(2, right.x, right.y, right.z, static_cast<float>(W) / static_cast<float>(H));
+    set4(3, up.x, up.y, up.z, tanHalf);
+    set4(4, b.min.x, b.min.y, b.min.z, options.epsilon);
+    set4(5, b.max.x, b.max.y, b.max.z, options.maxDistance);
+    set4(6, options.normalEpsMin, options.normalEpsMax, options.footprintScale, options.stepScale);
+    set4(7, options.minStep, static_cast<float>(options.maxSteps), options.fogDensity, options.exposure);
+    set4(8, sun.x, sun.y, sun.z, options.cloudAmount);
+    set4(9, options.sunIntensity, options.vignette, lodNear, lodFar);
+    set4(10, coarse ? 1.0f : 0.0f, options.maxStep, 0.0f, 0.0f);
+    std::memcpy(impl_->renderParamsBuf.mapped, params, sizeof(params));
+    // stats[4] at the end of the params buffer start zeroed (already zeroed above)
+
+    // Update render descriptor set (binding 3 output, 7 params).
+    {
+        VkDescriptorBufferInfo infos[8]{};
+        VkBuffer bufs[8] = {impl_->configBuf.buffer, impl_->weightsBuf.buffer, impl_->layersBuf.buffer,
+                            impl_->renderOutBuf.buffer, impl_->configBufB.buffer, impl_->weightsBufB.buffer,
+                            impl_->layersBufB.buffer, impl_->renderParamsBuf.buffer};
+        VkDeviceSize sizes[8] = {impl_->configBuf.capacity, impl_->weightsBuf.capacity, impl_->layersBuf.capacity,
+                                 impl_->renderOutBuf.capacity, impl_->configBufB.capacity, impl_->weightsBufB.capacity,
+                                 impl_->layersBufB.capacity, impl_->renderParamsBuf.capacity};
+        VkWriteDescriptorSet writes[8]{};
+        for (int i = 0; i < 8; ++i) {
+            infos[i].buffer = bufs[i]; infos[i].offset = 0; infos[i].range = sizes[i];
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = impl_->descriptorSet;
+            writes[i].dstBinding = static_cast<uint32_t>(i);
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &infos[i];
+        }
+        vkUpdateDescriptorSets(impl_->device, 8, writes, 0, nullptr);
+    }
+    vkResetCommandBuffer(impl_->commandBuffer, 0);
+    VkCommandBufferBeginInfo cbbi{};
+    cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(impl_->commandBuffer, &cbbi) != VK_SUCCESS) {
+        if (error) *error = "vkBeginCommandBuffer failed";
+        return false;
+    }
+    vkCmdBindPipeline(impl_->commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->renderPipeline);
+    vkCmdBindDescriptorSets(impl_->commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, impl_->pipelineLayout,
+                            0, 1, &impl_->descriptorSet, 0, nullptr);
+    const uint32_t pixelCount = static_cast<uint32_t>(count);
+    vkCmdPushConstants(impl_->commandBuffer, impl_->pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
+                       0, sizeof(pixelCount), &pixelCount);
+    vkCmdDispatch(impl_->commandBuffer, (pixelCount + kWorkgroupSize - 1) / kWorkgroupSize, 1, 1);
+    VkMemoryBarrier2 mb{};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo dep{};
+    dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dep.memoryBarrierCount = 1; dep.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(impl_->commandBuffer, &dep);
+    if (vkEndCommandBuffer(impl_->commandBuffer) != VK_SUCCESS) {
+        if (error) *error = "vkEndCommandBuffer failed";
+        return false;
+    }
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1; si.pCommandBuffers = &impl_->commandBuffer;
+    const auto t0 = std::chrono::steady_clock::now();
+    vkResetFences(impl_->device, 1, &impl_->fence);
+    if (vkQueueSubmit(impl_->queue, 1, &si, impl_->fence) != VK_SUCCESS) {
+        if (error) *error = "vkQueueSubmit failed";
+        return false;
+    }
+    VkResult wr = vkWaitForFences(impl_->device, 1, &impl_->fence, VK_TRUE, 120ull * 1000ull * 1000ull * 1000ull);
+    const auto t1 = std::chrono::steady_clock::now();
+    if (wr != VK_SUCCESS) { if (error) *error = "vkWaitForFences failed/timed out"; return false; }
+    lastDispatchMs_ = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    rgba.resize(count * 4);
+    const float* outPtr = static_cast<const float*>(impl_->renderOutBuf.mapped);
+    std::memcpy(rgba.data(), outPtr, count * 4 * sizeof(float));
+    lastRenderStats_ = RenderStats{};
+    const uint32_t* statsPtr = reinterpret_cast<const uint32_t*>(
+        static_cast<const unsigned char*>(impl_->renderParamsBuf.mapped) + 12 * 16);
+    lastRenderStats_.pixels = statsPtr[0];
+    lastRenderStats_.hits = statsPtr[1];
+    lastRenderStats_.primarySteps = statsPtr[2];
+    lastRenderStats_.fieldEvaluations = statsPtr[3];
+    return true;
+#else
+    (void)model; (void)options; (void)rgba;
+    if (error) *error = "built without Vulkan (TSL_HAVE_VULKAN undefined)";
+    return false;
 #endif
 }
 

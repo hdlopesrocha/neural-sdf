@@ -1,0 +1,111 @@
+{
+  "name": "terrain_multiregion",
+  "description": "Multi-region real-world training with documented local metric frames, explicit CRS/vertical metadata and rigid frame alignment; geographically disjoint validation/test regions.",
+  "seed": 0,
+  "train_regions": [
+    "madeira_central",
+    "madeira_west"
+  ],
+  "validation_region": "madeira_east",
+  "test_regions": [
+    "porto_santo",
+    "lisbon_nw"
+  ],
+  "val_box_local": [
+    2550.0,
+    2550.0,
+    3450.0,
+    3450.0
+  ],
+  "alignment_mode": "translate",
+  "counts": {
+    "surface": 4000,
+    "near": 2500,
+    "interior": 800,
+    "exterior": 800,
+    "uniform": 700
+  },
+  "val_counts": {
+    "surface": 700,
+    "near": 400,
+    "interior": 200,
+    "exterior": 200,
+    "uniform": 150
+  },
+  "distance_bands_m": [
+    0.0,
+    1.0,
+    3.0,
+    10.0,
+    30.0,
+    100.0
+  ],
+  "coordinate_strategy": {
+    "regional_local_frames": true,
+    "origin_metadata": "x=easting-origin_e, y=elevation, z=origin_n-northing; origins recorded in metadata",
+    "normalized_local_coordinates": "q = (p - center) / half_extent",
+    "vertical_units": "metres above each source vertical reference; incompatible vertical references require explicit conversion or uncertainty handling",
+    "alignment": "rigid domain-centre translation preserves metric SDF targets; optional uniform scale scales targets; non-rigid/geoid alignment out of scope"
+  },
+  "neural": {
+    "encoding": "fourier",
+    "fourier": {
+      "num_frequencies": 4,
+      "include_input": true,
+      "sigma": 1.0,
+      "axis_aligned": false,
+      "seed": 0
+    },
+    "mlp": {
+      "width": 64,
+      "depth_hidden": 3,
+      "activation": "silu",
+      "final_scale": 0.5
+    },
+    "seed": 0
+  },
+  "loss": {
+    "lambda_sdf": 1.0,
+    "lambda_eikonal": 0.05,
+    "lambda_normal": 0.08,
+    "distance_scale": 100.0,
+    "huber_delta": 8.0,
+    "eikonal_mode": "calibrated",
+    "lambda_eikonal_approx": 1.0,
+    "eikonal_approx_target_gamma": 1.0
+  },
+  "training": {
+    "steps": 1000,
+    "batch_size": 2048,
+    "lr": 0.008,
+    "lr_final_factor": 0.05,
+    "schedule": "cosine",
+    "weight_decay": 0.0001,
+    "grad_clip": 20.0,
+    "decay_start_fraction": 0.15,
+    "eval_every": 100,
+    "early_stopping_patience": 10,
+    "log_every": 200
+  },
+  "sampling": {
+    "strategy": "mixed",
+    "mixture": {
+      "uniform": 0.35,
+      "surface": 0.25,
+      "error": 0.2,
+      "uncertainty": 0.1,
+      "feature": 0.1
+    },
+    "error_power": 2.0,
+    "coverage_cell_m": 300.0
+  },
+  "topology_dims": [
+    12,
+    6,
+    12
+  ],
+  "eval_columns": 1000,
+  "feature_columns": 1000,
+  "include_chamfer": true,
+  "cross_region": true
+}

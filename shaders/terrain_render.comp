@@ -1,0 +1,464 @@
+#version 450
+// Full Vulkan 1.3 compute terrain renderer for learned neural SDF models.
+// One dispatch renders all pixels: camera ray generation, model-bounds
+// intersection, neural SDF inference (Fourier/plain MLP), adaptive sphere
+// marching with sign-change bisection, optional fused view-distance LoD blend
+// (fine+coarse model pair), geometric normals, sun shadows, SDF ambient
+// occlusion, material classes, sky/clouds, aerial perspective and ACES tone
+// mapping.  Unsupported model encodings are rejected by the host and fall back
+// to the CPU reference renderer.
+//
+// Bindings (set 0; shared layout with neural_sdf.comp):
+//   0 configA, 1 weightsA, 2 layersA, 3 output pixels (vec4 rgb + hit depth),
+//   4 configB, 5 weightsB, 6 layersB, 7 RenderParams (12 vec4).
+// Push constant: uint pixelCount.
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ConfigA { uvec4 cfg; vec4 extra; } ca;
+layout(std430, set = 0, binding = 1) readonly buffer WeightsA { float weights[]; } wa;
+layout(std430, set = 0, binding = 2) readonly buffer LayersA { uvec4 layers[]; } la;
+layout(std430, set = 0, binding = 3) writeonly buffer Pixels { vec4 pixels[]; } outbuf;
+layout(std430, set = 0, binding = 4) readonly buffer ConfigB { uvec4 cfg; vec4 extra; } cb;
+layout(std430, set = 0, binding = 5) readonly buffer WeightsB { float weights[]; } wb;
+layout(std430, set = 0, binding = 6) readonly buffer LayersB { uvec4 layers[]; } lb;
+layout(std430, set = 0, binding = 7) buffer RenderParams {
+    vec4 eye;        // xyz eye, w width
+    vec4 fwd;        // xyz forward, w height
+    vec4 right;      // xyz right, w aspect
+    vec4 up;         // xyz up, w tanHalfFov
+    vec4 boundsMin;  // xyz min, w surface epsilon
+    vec4 boundsMax;  // xyz max, w maxDistance
+    vec4 p0;         // x normalEpsMin, y normalEpsMax, z footprintScale, w stepScale
+    vec4 p1;         // x minStep, y maxSteps, z fogDensity, w exposure
+    vec4 sunDir;     // xyz sun direction, w cloudAmount
+    vec4 p2;         // x sunIntensity, y vignette, z lodNear, w lodFar
+    vec4 p3;         // x hasCoarse, y maxStep, z unused, w unused
+    vec4 misc;
+    uint stats[4];   // 0 pixels evaluated, 1 primary hits, 2 primary steps, 3 model evals
+} prm;
+
+layout(push_constant) uniform Push { uint count; } pc;
+
+const uint MAX_DIM = 192u;
+const uint ACT_SILU = 0u;
+const uint ACT_TANH = 1u;
+const uint ACT_RELU = 2u;
+const uint ACT_SINE = 3u;
+const uint ACT_SIGMOID = 4u;
+const uint ACT_SOFTPLUS = 5u;
+const float PI = 3.14159265358979323846;
+int gEvals = 0;
+int gSteps = 0;
+
+float activate(float x, uint act) {
+    if (act == ACT_SILU) { float c = clamp(x, -60.0, 60.0); return x / (1.0 + exp(-c)); }
+    if (act == ACT_TANH) return tanh(x);
+    if (act == ACT_RELU) return max(x, 0.0);
+    if (act == ACT_SINE) return sin(x);
+    if (act == ACT_SIGMOID) { float c = clamp(x, -60.0, 60.0); return 1.0 / (1.0 + exp(-c)); }
+    if (act == ACT_SOFTPLUS) { float ax = abs(x); return log(1.0 + exp(-ax)) + max(x, 0.0); }
+    return x;
+}
+
+float evalModelAt(vec3 p, uint modelId) {
+    gEvals += 1;
+    uvec4 c0; vec4 ce;
+    if (modelId == 0u) { c0 = ca.cfg; ce = ca.extra; }
+    else { c0 = cb.cfg; ce = cb.extra; }
+    uint encDim = c0.x;
+    uint numLayers = c0.y;
+    uint nFreq = c0.z;
+    uint act = c0.w;
+    float residualAmp = ce.x;
+    uint flags = uint(ce.y + 0.5);
+    if (encDim == 0u || encDim > MAX_DIM || numLayers > 16u) return 1.0e20;
+
+    vec3 center = 0.5 * (prm.boundsMin.xyz + prm.boundsMax.xyz);
+    vec3 halfExt = 0.5 * (prm.boundsMax.xyz - prm.boundsMin.xyz);
+    vec3 q = (p - center) / halfExt;
+
+    float h[MAX_DIM];
+    float nxt[MAX_DIM];
+    uint outIdx = 0u;
+    uint m = 3u * nFreq;
+
+    // Fourier weights are stored at the start of each model's weight buffer.
+    if ((flags & 1u) != 0u) {
+        h[outIdx++] = q.x; h[outIdx++] = q.y; h[outIdx++] = q.z;
+    }
+    for (uint j = 0u; j < m; ++j) {
+        vec3 w;
+        if (modelId == 0u) w = vec3(wa.weights[3u * j], wa.weights[3u * j + 1u], wa.weights[3u * j + 2u]);
+        else w = vec3(wb.weights[3u * j], wb.weights[3u * j + 1u], wb.weights[3u * j + 2u]);
+        float proj = dot(w, q);
+        h[outIdx + j] = sin(proj);
+        h[outIdx + m + j] = cos(proj);
+    }
+    outIdx += 2u * m;
+    if (outIdx != encDim) return 1.0e20;
+
+    uint curDim = outIdx;
+    for (uint li = 0u; li < numLayers; ++li) {
+        uvec4 L = (modelId == 0u) ? la.layers[li] : lb.layers[li];
+        uint inDim = L.x; uint outDim = L.y; uint wOff = L.z; uint bOff = L.w;
+        if (curDim != inDim || outDim > MAX_DIM) return 1.0e20;
+        for (uint j = 0u; j < outDim; ++j) {
+            float acc = (modelId == 0u) ? wa.weights[bOff + j] : wb.weights[bOff + j];
+            for (uint i = 0u; i < curDim; ++i) {
+                float wv = (modelId == 0u) ? wa.weights[wOff + i * outDim + j] : wb.weights[wOff + i * outDim + j];
+                acc += h[i] * wv;
+            }
+            if (li + 1u < numLayers) acc = activate(acc, act);
+            nxt[j] = acc;
+        }
+        for (uint j = 0u; j < outDim; ++j) h[j] = nxt[j];
+        curDim = outDim;
+    }
+    float d = h[0];
+    if (residualAmp > 0.0) d = residualAmp * tanh(d / residualAmp);
+    return d;
+}
+
+float lodWeightAtDistance(float t) {
+    if (prm.p3.x < 0.5) return 0.0;
+    return smoothstep(prm.p2.z, prm.p2.w, t);
+}
+
+float fieldAt(vec3 p, float lodW) {
+    float df = evalModelAt(p, 0u);
+    if (prm.p3.x < 0.5) return df;
+    float dc = evalModelAt(p, 1u);
+    return mix(df, dc, clamp(lodW, 0.0, 1.0));
+}
+
+bool intersectBounds(vec3 o, vec3 d, out float t0, out float t1) {
+    t0 = 0.0;
+    t1 = prm.boundsMax.w;
+    vec3 lo = prm.boundsMin.xyz;
+    vec3 hi = prm.boundsMax.xyz;
+    for (int a = 0; a < 3; ++a) {
+        if (abs(d[a]) < 1e-9) {
+            if (o[a] < lo[a] || o[a] > hi[a]) return false;
+        } else {
+            float ta = (lo[a] - o[a]) / d[a];
+            float tb = (hi[a] - o[a]) / d[a];
+            if (ta > tb) { float tmp = ta; ta = tb; tb = tmp; }
+            t0 = max(t0, ta);
+            t1 = min(t1, tb);
+        }
+    }
+    return t1 > t0;
+}
+
+bool insideBounds(vec3 p) {
+    // small tolerance avoids float32 rounding rejecting the exact AABB entry
+    // point (p = eye + dir * t0) computed on the previous iteration.
+    vec3 tol = vec3(1e-2);
+    return all(greaterThanEqual(p, prm.boundsMin.xyz - tol)) &&
+           all(lessThanEqual(p, prm.boundsMax.xyz + tol));
+}
+
+// --------------------------------- noise -----------------------------------
+float hash2(vec2 p) {
+    uint x = uint(int(floor(p.x))) * 374761393u + uint(int(floor(p.y))) * 668265263u;
+    x = (x ^ (x >> 13u)) * 1274126177u;
+    x ^= x >> 16u;
+    return float(x & 0x00ffffffu) / 16777216.0;
+}
+float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash2(i);
+    float b = hash2(i + vec2(1.0, 0.0));
+    float c = hash2(i + vec2(0.0, 1.0));
+    float d = hash2(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+float fbm2(vec2 p, int octaves) {
+    float sum = 0.0; float amp = 0.5; float norm = 0.0;
+    for (int i = 0; i < octaves; ++i) {
+        sum += amp * valueNoise(p);
+        norm += amp;
+        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+        p = rot * p * 2.03 + vec2(13.7, 7.3);
+        amp *= 0.5;
+    }
+    return sum / norm;
+}
+float hash3(vec3 p) {
+    return fract(sin(dot(p, vec3(12.9898, 78.233, 45.164))) * 43758.5453);
+}
+vec3 hash33(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.xxy + p.yxx) * p.zyx);
+}
+float noise3(vec3 p) {
+    vec3 i = floor(p); vec3 f = p - i;
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    float n000 = hash3(i);
+    float n100 = hash3(i + vec3(1,0,0));
+    float n010 = hash3(i + vec3(0,1,0));
+    float n110 = hash3(i + vec3(1,1,0));
+    float n001 = hash3(i + vec3(0,0,1));
+    float n101 = hash3(i + vec3(1,0,1));
+    float n011 = hash3(i + vec3(0,1,1));
+    float n111 = hash3(i + vec3(1,1,1));
+    return mix(mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+               mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z);
+}
+
+// --------------------------------- sky -------------------------------------
+vec3 skyBase(vec3 dir) {
+    float h = clamp(dir.y, 0.0, 1.0);
+    float mu = max(dot(dir, prm.sunDir.xyz), 0.0);
+    vec3 zenith = vec3(0.032, 0.115, 0.39);
+    vec3 horizon = vec3(0.40, 0.55, 0.78);
+    float k = pow(1.0 - h, 4.2);
+    vec3 col = mix(zenith, horizon, k);
+    col += vec3(1.0, 0.55, 0.22) * (pow(mu, 6.0) * 0.26 + pow(mu, 48.0) * 0.55);
+    float disc = smoothstep(0.99955, 0.99992, dot(dir, prm.sunDir.xyz));
+    col += vec3(1.0, 0.86, 0.62) * disc * 16.0;
+    return col;
+}
+vec3 skyFull(vec3 dir) {
+    vec3 col = skyBase(dir);
+    float amount = prm.sunDir.w;
+    if (amount <= 0.001 || dir.y <= 0.005) return col;
+    float cy = max(dir.y, 0.045);
+    float u = dir.x / cy * 0.62 + 4.1;
+    float v = dir.z / cy * 0.62 - 2.3;
+    float wx = fbm2(vec2(u * 0.45 + 1.3, v * 0.45 - 0.7), 3);
+    float wz = fbm2(vec2(u * 0.45 - 4.2, v * 0.45 + 2.9), 3);
+    float uu = u + (wx - 0.5) * 1.4;
+    float vv = v + (wz - 0.5) * 1.4;
+    float dens = fbm2(vec2(uu * 0.95, vv * 0.95), 5);
+    float thresh = 0.67 - 0.29 * amount;
+    float cov = smoothstep(thresh, thresh + 0.14, dens);
+    cov *= smoothstep(0.015, 0.16, dir.y);
+    cov *= 1.0 - 0.50 * smoothstep(0.55, 0.98, dir.y);
+    cov *= amount;
+    if (cov <= 0.001) return col;
+    float densSun = fbm2(vec2((uu + prm.sunDir.x * 0.22) * 0.95, (vv - prm.sunDir.z * 0.22) * 0.95), 5);
+    float lit = clamp(0.50 + (dens - densSun) * 6.5 + 0.35 * (1.0 - dir.y), 0.0, 1.0);
+    vec3 cloudCol = mix(vec3(0.24, 0.30, 0.44), vec3(1.28, 1.14, 0.97), lit);
+    vec3 horizon = vec3(0.40, 0.55, 0.78);
+    float haze = pow(1.0 - clamp(dir.y, 0.0, 1.0), 4.0) * 0.60;
+    return mix(col, mix(cloudCol, horizon, haze), cov * 0.92);
+}
+
+float acesChannel(float x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+vec3 applyAces(vec3 c) {
+    c *= prm.p1.w;
+    return vec3(acesChannel(c.x), acesChannel(c.y), acesChannel(c.z));
+}
+vec3 toGamma(vec3 c) {
+    vec3 a = clamp(c, 0.0, 1.0);
+    vec3 lo = a * 12.92;
+    vec3 hi = 1.055 * pow(a, vec3(1.0 / 2.4)) - 0.055;
+    return mix(hi, lo, step(a, vec3(0.0031308)));
+}
+
+// ---------------------------- shading --------------------------------------
+vec3 normalAt(vec3 p, float eps, float lodW) {
+    float dx = fieldAt(p + vec3(eps, 0, 0), lodW) - fieldAt(p - vec3(eps, 0, 0), lodW);
+    float dy = fieldAt(p + vec3(0, eps, 0), lodW) - fieldAt(p - vec3(0, eps, 0), lodW);
+    float dz = fieldAt(p + vec3(0, 0, eps), lodW) - fieldAt(p - vec3(0, 0, eps), lodW);
+    return normalize(vec3(dx, dy, dz));
+}
+float sunShadow(vec3 p, vec3 n, vec3 L, float lodW) {
+    vec3 start = p + n * 2.0 + L * 3.0;
+    float res = 1.0; float t = 0.0;
+    float tmax = 4200.0;
+    for (int i = 0; i < 64; ++i) {
+        vec3 q = start + L * t;
+        if (!insideBounds(q)) break;
+        float d = fieldAt(q, lodW);
+        if (!(d == d)) break;
+        if (d < 0.03) return 0.0;
+        res = min(res, 9.0 * d / max(t, 2.0));
+        t += clamp(d * 0.9, 1.0, 180.0);
+        if (t > tmax) break;
+    }
+    return clamp(res, 0.0, 1.0);
+}
+float sdfAO(vec3 p, vec3 n, float lodW) {
+    vec3 ext = prm.boundsMax.xyz - prm.boundsMin.xyz;
+    float scale = max(max(ext.x, ext.z), ext.y);
+    float occ = 0.0; float weight = 1.0; float total = 0.0;
+    float hs[4] = float[4](0.0012 * scale, 0.0030 * scale, 0.0075 * scale, 0.0175 * scale);
+    for (int i = 0; i < 4; ++i) {
+        float h = hs[i];
+        float d = fieldAt(p + n * h, lodW);
+        float cavity = clamp((h - d) / h, 0.0, 1.0);
+        occ += cavity * weight;
+        total += weight;
+        weight *= 0.55;
+    }
+    float o = clamp(occ / total, 0.0, 1.0);
+    return clamp(1.0 - 1.15 * o, 0.0, 1.0);
+}
+vec3 shadeHit(vec3 p, vec3 dir, float tHit, float lodW) {
+    vec3 ext = prm.boundsMax.xyz - prm.boundsMin.xyz;
+    float tanHalf = prm.up.w;
+    float H = max(prm.fwd.w, 1.0);
+    float footprint = 2.0 * max(tHit, 1e-3) * tanHalf / H;
+    float eps = clamp(prm.p0.z * footprint, prm.p0.x, prm.p0.y);
+    vec3 baseN = normalAt(p, eps, lodW);
+    vec3 L = normalize(prm.sunDir.xyz);
+    float slope = 1.0 - clamp(baseN.y, 0.0, 1.0);
+    float relH = clamp((p.y - prm.boundsMin.y) / max(ext.y, 1.0), 0.0, 1.0);
+    // material classes derived from geometry + secondary procedural variation
+    float nBroad = fbm2(vec2(p.x * 0.00065 + 3.1, p.z * 0.00065 - 1.7), 4);
+    float nMid = fbm2(vec2(p.x * 0.0032 + 11.3, p.z * 0.0032 + 5.9), 4);
+    float nFine = fbm2(vec2(p.x * 0.022 - 7.1, p.z * 0.022 + 2.3), 4);
+    vec3 greenDark = vec3(0.010, 0.038, 0.009);
+    vec3 greenMid = vec3(0.030, 0.085, 0.018);
+    vec3 olive = vec3(0.100, 0.125, 0.032);
+    vec3 dryGrass = vec3(0.200, 0.165, 0.060);
+    vec3 veg = mix(greenDark, greenMid, clamp(0.25 + 0.85 * nBroad - 0.25 * relH, 0.0, 1.0));
+    veg = mix(veg, olive, smoothstep(0.42, 0.72, nMid) * 0.55);
+    veg = mix(veg, dryGrass, smoothstep(0.55, 0.86, nFine + 0.18 * relH) * (0.22 + 0.35 * relH));
+    vec3 rockDark = vec3(0.032, 0.029, 0.026);
+    vec3 rockBrown = vec3(0.105, 0.068, 0.043);
+    vec3 rockGrey = vec3(0.170, 0.155, 0.135);
+    vec3 rock = mix(rockDark, rockBrown, clamp(0.25 + 0.9 * nMid, 0.0, 1.0));
+    rock = mix(rock, rockGrey, smoothstep(0.48, 0.82, nBroad) * 0.60);
+    rock *= 0.80 + 0.40 * nFine;
+    float rockMask = smoothstep(0.17, 0.39, slope + (nFine - 0.5) * 0.18 + (nMid - 0.5) * 0.12);
+    float highRock = smoothstep(0.56, 0.90, relH + (nBroad - 0.5) * 0.28);
+    rockMask = clamp(max(rockMask, highRock * 0.85) *
+                     (1.0 - 0.20 * (1.0 - smoothstep(0.05, 0.35, relH)) * smoothstep(0.2, 0.6, nBroad)), 0.0, 1.0);
+    vec3 albedo = mix(veg, rock, rockMask) * (0.78 + 0.44 * nFine);
+    // subtle material micro-shading normal kept separate from geometric normal
+    vec3 geomN = baseN;
+    vec3 shadeN = baseN;
+    float bump = 0.020;
+    if (bump > 0.0) {
+        float e = max(eps * 0.5, 1.0);
+        vec3 n = baseN;
+        n.x += (valueNoise(vec2(p.x + e, p.z) * 0.02) - valueNoise(vec2(p.x - e, p.z) * 0.02)) * bump * (0.5 + rockMask);
+        n.z += (valueNoise(vec2(p.x, p.z + e) * 0.02) - valueNoise(vec2(p.x, p.z - e) * 0.02)) * bump * (0.5 + rockMask);
+        shadeN = normalize(n);
+    }
+    vec3 n = shadeN;
+    float ndl = max(dot(n, L), 0.0);
+    float shadow = (ndl > 0.0 && dot(geomN, L) > -0.05) ? sunShadow(p, geomN, L, lodW) : 0.0;
+    float ao = sdfAO(p, geomN, lodW);
+    vec3 sunCol = vec3(1.0, 0.80, 0.56);
+    vec3 skyAmb = vec3(0.20, 0.31, 0.52);
+    vec3 groundAmb = vec3(0.030, 0.028, 0.022);
+    float sunIntensity = prm.p2.x;
+    vec3 col = albedo * sunCol * (ndl * shadow * sunIntensity);
+    vec3 amb = mix(groundAmb, skyAmb, 0.5 + 0.5 * geomN.y) * (0.46 * ao);
+    col += albedo * amb;
+    float spec = 0.012 + (0.055 - 0.012) * rockMask;
+    vec3 Hh = normalize(L - dir);
+    float ndh = max(dot(n, Hh), 0.0);
+    col += sunCol * (pow(ndh, 42.0) * spec * shadow * 0.55);
+    // aerial perspective
+    float heightFactor = exp(-max(p.y - prm.boundsMin.y, 0.0) / max(ext.y * 1.5, 100.0));
+    float fog = clamp((1.0 - exp(-tHit * prm.p1.z * (0.45 + 0.55 * heightFactor))) * 1.05, 0.0, 1.0);
+    vec3 horizonDir = normalize(vec3(dir.x, 0.020, dir.z));
+    vec3 fogCol = skyBase(horizonDir) * vec3(0.92, 0.97, 1.06);
+    col = mix(col, fogCol, fog);
+    return col;
+}
+
+void finishPixel(uint idx, vec4 color, int hits, int evalCount) {
+    atomicAdd(prm.stats[0], 1u);
+    atomicAdd(prm.stats[1], uint(hits));
+    atomicAdd(prm.stats[2], uint(gSteps));
+    atomicAdd(prm.stats[3], uint(evalCount));
+    outbuf.pixels[idx] = color;
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.count) return;
+    gEvals = 0; gSteps = 0;
+    int W = int(prm.eye.w + 0.5);
+    int H = int(prm.fwd.w + 0.5);
+    int px = int(idx % uint(W));
+    int py = int(idx / uint(W));
+    float sx = (float(px) + 0.5) / float(W) * 2.0 - 1.0;
+    float sy = 1.0 - (float(py) + 0.5) / float(H) * 2.0;
+    float aspect = prm.right.w;
+    float tanHalf = prm.up.w;
+    vec3 dir = normalize(prm.fwd.xyz + prm.right.xyz * (sx * aspect * tanHalf) + prm.up.xyz * (sy * tanHalf));
+    vec3 eye = prm.eye.xyz;
+    vec3 skyCol = skyFull(dir);
+    float t0; float t1;
+    if (!intersectBounds(eye, dir, t0, t1)) {
+        finishPixel(idx, vec4(toGamma(applyAces(skyCol)), -1.0), 0, gEvals);
+        return;
+    }
+    float eps = max(prm.boundsMin.w, 1e-4);
+    float t = t0;
+    float minStep = max(prm.p1.x, 1e-4);
+    float stepScale = prm.p0.w;
+    float maxStep = max(prm.p3.y, 1.0);
+    int maxSteps = int(prm.p1.y + 0.5);
+    bool hit = false;
+    float hitT = -1.0;
+    float prevT = t0;
+    float prevD = 0.0;
+    float d = 0.0;
+    for (int i = 0; i < 4096; ++i) {
+        if (i >= maxSteps) break;
+        gSteps += 1;
+        vec3 p = eye + dir * t;
+        if (!insideBounds(p)) break;
+        float lodW = lodWeightAtDistance(t);
+        d = fieldAt(p, lodW);
+        if (!(d == d)) break;
+        if (d <= eps) {
+            if (i == 0 || prevD <= 0.0) { hit = true; hitT = t; }
+            else {
+                float lo = prevT; float hi = t;
+                for (int b = 0; b < 18; ++b) {
+                    float mid = 0.5 * (lo + hi);
+                    float dm = fieldAt(eye + dir * mid, lodWeightAtDistance(mid));
+                    if (dm <= 0.0) hi = mid; else lo = mid;
+                }
+                hit = true; hitT = 0.5 * (lo + hi);
+            }
+            break;
+        }
+        if (i > 0 && prevD > 0.0 && d < 0.0) {
+            float lo = prevT; float hi = t;
+            for (int b = 0; b < 18; ++b) {
+                float mid = 0.5 * (lo + hi);
+                float dm = fieldAt(eye + dir * mid, lodWeightAtDistance(mid));
+                if (dm <= 0.0) hi = mid; else lo = mid;
+            }
+            hit = true; hitT = 0.5 * (lo + hi);
+            break;
+        }
+        prevT = t; prevD = d;
+        float stepLen = max(d * stepScale, minStep);
+        stepLen = min(stepLen, maxStep);
+        t += stepLen;
+        if (t > t1) break;
+    }
+    if (!hit) {
+        finishPixel(idx, vec4(toGamma(applyAces(skyCol)), -1.0), 0, gEvals);
+        return;
+    }
+    vec3 hp = eye + dir * hitT;
+    float lodW = lodWeightAtDistance(hitT);
+    vec3 col = shadeHit(hp, dir, hitT, lodW);
+    col = applyAces(col);
+    vec2 uv = vec2(sx, sy);
+    float vig = 1.0 - prm.p2.y * clamp((uv.x * uv.x + uv.y * uv.y) * 0.55, 0.0, 1.0);
+    col *= vig;
+    col = toGamma(col);
+    // gentle contrast/saturation grade matching CPU look
+    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = vec3(luma) + (col - vec3(luma)) * 1.12;
+    finishPixel(idx, vec4(clamp(col, 0.0, 1.0), hitT), 1, gEvals);
+}

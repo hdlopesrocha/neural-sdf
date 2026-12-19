@@ -1,0 +1,256 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1.9cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.4em}
+\setlist[enumerate]{leftmargin=1.7em}
+\title{Neural SDF --- Training, Hierarchical Architecture, Losses and Controlled Experiments}
+\author{neural-sdf project}
+\date{19 December 2026}
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Scope}
+This report documents Stage~E (neural architecture, hierarchical training and
+losses), the training-data improvements used by the controlled experiments,
+Stage~F LoD validation, and the actual results of experiments A--G.  All
+numbers were read from \fpath{results/realism_controlled/controlled_comparison.json}
+and the generated reports under that directory; the run is a controlled
+short-budget comparison on the real 30\,m Madeira heightfield, not a converged
+production training run.
+
+\section{Architecture before and after}
+\paragraph{Existing architecture retained.}
+The repository already provides \code{NeuralSdf} with Fourier, hash and
+combined encodings, optional bounded residual output
+$A\tanh(f(p)/A)$, exact forward-mode spatial derivatives in the NumPy
+autodiff graph, field-aware Eikonal/normal objectives, hybrid symbolic +
+bounded-residual models, deterministic Adam training with cosine schedules,
+checkpoints, active learning and neural-octree/LoD distillation.  These
+components were reused.
+
+\paragraph{Hierarchical model.}
+\code{models/hierarchical.py} adds \code{HierarchicalNeuralSdf} implementing
+\[
+  D(p) = D_{\mathrm{global}}(p) + R_{\mathrm{medium}}(p) + R_{\mathrm{fine}}(p),
+\]
+where:
+\begin{itemize}
+\item \code{global} is a low-frequency Fourier-encoded MLP (default 2--3
+  frequencies; configurable frequency ceiling) for mountain formations,
+  valleys and regional relief;
+\item \code{medium} is a Fourier-encoded MLP with bounded residual output
+  $R_{\mathrm{medium}} = A_m\tanh(f_m/A_m)$ (default $A_m=12$\,m) for ridges,
+  cliffs, slopes and local transitions;
+\item \code{fine} is a Fourier+multi-resolution hash-grid MLP with a smaller
+  bounded residual amplitude (default $A_f=3$\,m) for narrow ridges, ravines
+  and local detail.
+\end{itemize}
+Each branch has an explicit encoding/frequency/amplitude configuration;
+the global frequency ceiling is validated at construction.  Every branch
+output is bounded where configured, and the combined field (not each residual
+branch blindly) is evaluated for distance validity, Eikonal residual and
+Lipschitz behaviour.  \code{analytic\_lipschitz\_bound()} returns the
+validated triangle-inequality sum of the active branch bounds;
+\code{hierarchical\_terms()} exposes branch Tensors for multiscale
+regularisation.  \code{set\_stage()} switches between:
+\code{global} (train global only), \code{medium} (global+medium active,
+medium trainable), \code{fine} (all active, fine trainable) and \code{joint}
+(all active and jointly trainable).  \code{param\_state()} serialises all
+branches with branch prefixes for checkpoint recovery.
+
+\code{export/tslm.py} adds Python serialisation/evaluation for
+\code{kind=hierarchical\_neural\_mlp} (per-branch blocks, active branches,
+branch bounds and combined Lipschitz metadata).  The C++/Vulkan runtime
+continues to evaluate single-network TSLM models; hierarchical teachers are
+distilled to single networks for runtime use (experiment G).  This limitation
+is explicit rather than silently treating a hierarchical file as a single MLP.
+
+\paragraph{Progressive training.}
+\code{train\_hierarchical\_progressive()} runs the global stage, then adds the
+medium residual, then the fine residual, then joint fine-tuning, rebuilding
+Adam over the currently trainable branch(es) at each stage and supporting
+checkpoint save/restore.  In the controlled experiment the 350-step budget was
+split equally across the four stages (88/88/87/87 steps).  The model exposes a
+combined Lipschitz bound, branch value/amplitude diagnostics and a
+JSON-serialisable description.
+
+\section{Training losses and sampler}
+\code{training/losses.py} keeps backward-compatible defaults and adds
+configurable weights (default zero so existing configurations are unchanged):
+\begin{itemize}
+\item \code{lambda\_surface}: extra zero-surface/near-surface quadratic SDF
+  penalty within a physical band (or at normal-bearing samples);
+\item \code{lambda\_feature}: feature-weighted residual penalty using
+  per-sample feature importance derived from geomorphological categories;
+\item \code{lambda\_curvature}: finite-difference Laplacian of the model field
+  compared with the reference mean-curvature proxy stored per sample
+  (\code{SampleSet.curvature}), scaled with the signed-distance Laplacian
+  relation;
+\item \code{lambda\_multiscale}: hierarchical branch residual regularisation
+  scaled by branch amplitudes (with a generic Laplacian fallback for single
+  networks);
+\item \code{lambda\_gradient\_consistency}: vector gradient agreement with
+  reference normals where normal observations exist, using the calibrated
+  target gradient for approximate fields;
+\item \code{lambda\_topology}: sign-preservation hinge away from the zero
+  surface;
+\item existing Huber SDF regression, field-aware Eikonal modes
+  (\code{auto}/\code{unit}/\code{off}/\code{calibrated}) and residual
+  amplitude regularisation remain available.
+\end{itemize}
+Every loss component is recorded in the returned breakdown and history,
+with zeros emitted for inactive components; the trainer logs non-zero
+extended terms and all values are in the per-step history.  The sampler
+supports the original mixture strategies plus category-driven
+\code{ridge}, \code{valley}, \code{cliff}, \code{curvature}, \code{hydrology}
+and \code{spatial} strategies, consistent feature-importance weights in each
+batch's loss weights, and an optional coverage floor.  The dataset side of
+feature sampling and resolution-aware bands is documented in the dataset
+report; the controlled run used 2,974 feature-aware samples (including
+curvature-weighted surface and feature-targeted samples) versus 2,299 baseline
+samples.
+
+\paragraph{Controlled loss and sampler configurations.}
+A (baseline) used calibrated Eikonal with \code{lambda\_eikonal\_approx=1.0}
+and $\gamma=1.0$ on slope-scaled approximate fields (avoiding silently zero
+Eikonal weight).  B used exact triangulated closed-solid targets with the
+default field-aware mode.  C added surface/feature/gradient/topology losses
+and feature-aware mixture sampling.  D used a Fourier+hash multi-resolution
+encoding with a multiscale regulariser.  E used the hierarchical model with
+progressive training.  F used the same hierarchy with adaptive
+error/uncertainty sampler mixture and updated signals.  G distilled the
+hierarchical teacher E into a smaller single Fourier network (180 teacher/
+real-data steps) for runtime compatibility.  Seeds were fixed
+(experiment/sample/train seed 0/1/0; F seed offset +1; G +7).
+
+\section{Controlled experiments A--G: protocol}
+All experiments used the same region (\code{madeira\_central}), identical
+spatially held-out validation block (900\,m $\times$ 900\,m at 2550--3450\,m
+with a 100\,m training buffer), same validation sample set (806 samples) and
+the same held-out-block height/normal/curvature/feature evaluation.  The
+validation block was excluded from all training sets (including triangulated
+samples).  A--F used equal gradient-step budgets of 350 steps with batch size
+512; G used a separately reported 180-step distillation budget.  Preprocessing
+costs were measured and reported separately (including geomorphology and
+adaptive triangulation).  The run was executed on 19 December 2026 in
+\fpath{/home/hdlrocha/neural-sdf}; total wall time was 55.66\,s.
+
+\paragraph{Improved ground truth used by B.}
+Adaptive triangulation of the 30\,m heightfield at max depth 3 and 2\,m error
+tolerance produced 256 triangles / 145 vertices; closing to a watertight solid
+gave exact signed-distance targets for a 1,467-sample training set (held-out
+block excluded).  Comparing the slope-scaled approximate field with this exact
+closed-solid SDF over 120 near-surface queries gave MAE 59.96\,m and RMSE
+76.14\,m, confirming that the two target definitions are materially different
+and must not be conflated.
+
+\section{Actual results}
+\begin{table}[h]
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+Exp & Steps & Params & KiB & Val wMAE (m) & HF MAE (m) & HF RMSE (m) & Normal$^\circ$ & Curv. err & Inf. $\mu$s \\
+\midrule
+A baseline & 350 & 1793 & 13.3 & 126.56 & 333.08 & 388.18 & 36.3 & 0.00306 & 1.81 \\
+B exact GT & 350 & 1793 & 13.3 & 126.53 & 214.86 & 250.26 & 36.1 & 0.00313 & 1.09 \\
+C feature & 350 & 1793 & 13.3 & 128.32 & 291.81 & 328.58 & 31.9 & 0.00299 & 1.33 \\
+D multiscale & 350 & 2241 & 15.5 & 126.21 & 149.31 & 170.19 & 32.3 & 0.00309 & 9.19 \\
+E hierarch. & 350 & 2515 & 21.0 & 126.46 & 201.68 & 233.37 & 35.9 & 0.00265 & 5.05 \\
+F hier.+adapt. & 350 & 2515 & 21.0 & 126.36 & 148.15 & 167.86 & 32.7 & 0.00270 & 7.98 \\
+G distilled & 180 & 1153 & 10.9 & 126.18 & 149.17 & 170.10 & 33.6 & 0.00295 & 1.00 \\
+\bottomrule
+\end{tabular}
+\caption{Actual measurements from the controlled run
+(\fpath{results/realism_controlled/controlled_comparison.json}).  HF = heightfield
+held-out block; Normal is mean normal-angle error on the held-out heightfield;
+Curv.\ err is mean absolute curvature-proxy error ($1/\mathrm{m}$).}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/realism_comparison.png}
+\caption{Controlled A--G metrics from recorded artefacts: held-out height
+MAE/RMSE, validation weighted MAE and mean critical-feature preservation.}
+\end{figure}
+
+\paragraph{Interpretation (honest).}
+All models were deliberately short-budget and small; validation sample
+weighted MAE is dominated by far-field volume samples and none of the models
+reached the converged full-budget baseline reported in the audit report.  Under
+this budget, B (exact triangulated targets) improved held-out-block height MAE
+from 333\,m to 215\,m/RMSE 250\,m but did not improve validation sample wMAE;
+C (feature-aware losses/sampling) improved normal error and slightly reduced
+curvature error but regressed height MAE relative to A; D (multi-scale
+encoding) and E (progressive hierarchy) improved height RMSE relative to A;
+F (adaptive hierarchy) achieved the lowest held-out height MAE/RMSE in this
+run; G (distilled single network) matched D/F height error with a 1,153
+parameter model, but lost critical-feature preservation and had high
+validation sample normal error (40.0$^\circ$).  These results do not justify
+claiming uniform improvement over the baseline; they demonstrate the
+implemented mechanisms and show where budget and objective trade-offs matter.
+
+Feature preservation fractions (fraction of reference feature cells with
+height error within tolerance) were: A 0.14, B 0.14, C 0.13, D 0.18, E 0.23,
+F 0.21, G 0.10; peaks were missed in all short runs.  Per-feature reference
+cell counts on the evaluation grid were peaks 1, ridges 186, valleys 64,
+cliffs 684, channels 109.  Topology on the coarse 8$\times$4$\times$8 voxel
+grid remained one component, zero cavities/tunnels, Euler 1, 127--145 solid
+voxels for all candidates.  Model sizes ranged from 10.9\,KiB (G) to 21.0\,KiB
+(E/F); CPU inference costs are recorded in the table (D and F are slower
+because of hash-grid/three-branch evaluation).
+
+\subsection{LoD validation of the final model}
+The independent \code{validate\_lod\_hierarchy()} check (grid 18$\times$18)
+compared hierarchical teacher E (level 0) and distilled student G (level 1)
+against the real heightfield and derived geomorphological masks.  Level~0
+height MAE 93.46\,m/RMSE 129.39\,m, level~1 221.49\,m/286.73\,m; neither run
+had missing columns (hole fraction 0.0), missing peaks 0, no normal
+discontinuity above 60$^\circ$ fraction (0.9\% / 3.1\%), but both reported
+collapsed ridges, disconnected valleys/channels under the chosen tolerances
+because their short-budget predictions are far from converged.  The 0$\to$1
+transition had mean absolute height jump 169.86\,m, P95 425.87\,m, max 658.62\,m,
+popping fraction 0.963 above 15\,m and abrupt-geometry-change flag true.
+Full JSON/Markdown are in
+\fpath{results/realism_controlled/lod_validation_report.*}.  These are
+short-budget diagnostic results, not evidence of production LoD quality.
+
+\section{Limitations}
+\begin{itemize}
+\item The controlled experiment is short-budget (350 steps A--F, 180 steps G)
+  and models are small; it is not the converged full-budget configuration and
+  should not be presented as a final accuracy claim.  Training configs in
+  \fpath{configs/terrain_*.json} provide larger multi-region/hierarchical
+  settings for real runs.
+\item Exact triangulated ground truth adds preprocessing cost and is exact
+  only for its triangle discretisation; target-definition differences against
+  slope-scaled approximate fields are large (MAE 60\,m in the test band).
+\item Hierarchical TSLM files are supported by Python training/evaluation only
+  in this implementation; the native runtime consumes single-network
+  distillations (G).  Hierarchical runtime evaluation remains future work.
+\item Trained models are single-field coordinate MLPs/hierarchies without
+  material attributes; source LiDAR RGB/NIR/classification are preserved by
+  ingestion but not trained into the neural model.
+\item No real high-resolution DGT LiDAR data were available for training;
+  all reported real-data results use 30\,m regional DEMs.
+\end{itemize}
+
+\end{document}

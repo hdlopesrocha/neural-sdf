@@ -1,0 +1,343 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1.9cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.4em}
+\setlist[enumerate]{leftmargin=1.7em}
+\title{Neural SDF --- Realistic Terrain Reconstruction, High-Resolution Data and GPU Ray Marching\\\large Final technical report}
+\author{neural-sdf project}
+\date{19 December 2026}
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Executive summary and honest status}
+This implementation pass transforms the \fpath{~/neural-sdf} repository
+(remote \code{git@github.com:hdlopesrocha/neural-sdf.git}) into a more
+complete real-terrain reconstruction stack: corrected LAS/LAZ ingestion and
+adaptive gridding, explicit Portuguese DGT import workflow, multiscale
+geomorphology/hydrology, adaptive triangulated exact ground truth with BVH
+closest-point queries, feature-aware multiband sampling and quality reports,
+a hierarchical $D_{\mathrm{global}}+R_{\mathrm{medium}}+R_{\mathrm{fine}}$
+neural model with progressive training and extended losses, independent LoD
+validation, refined CPU ray marching, a complete single-dispatch Vulkan GPU
+ray-marching renderer with CPU/GPU parity tests, extended Studio
+visualizations and five technical reports.  The original
+\fpath{~/vulkan-engine} repository was never modified.
+
+The implementation is deliberately reported with its limits:
+\begin{itemize}
+\item \textbf{Real DGT high-resolution LiDAR data are not available locally.}
+  The DGT page and products were verified from the official page, but the
+  download portal \code{cdd.dgterritorio.pt} did not resolve here.  The DGT
+  catalog/planning/import workflow is implemented and tested with local
+  fixtures; no real LiDAR training result is claimed.
+\item \textbf{The controlled A--G training comparison uses 350 steps (180 for
+  distillation) on 30\,m real DEMs.}  It is a controlled short-budget run,
+  not converged production training; actual metrics are reported as measured
+  and mixed improvements are stated honestly.
+\item \textbf{Optional LAZ packages laspy/lazrs are not installed.}  Streaming
+  LAZ code is implemented and unit-tested with a fake backend; the missing
+  dependency path gives explicit diagnostics and never pretends to decode
+  compressed files.
+\item \textbf{Hierarchical TSLM is Python-only at runtime.}  The single-network
+  distillation experiment G provides the C++/Vulkan-compatible artifact; the
+  hierarchical TSLM kind is exported/evaluated in Python.
+\item \textbf{Fused GPU LoD is view-distance blending, not per-cell octree
+  texture LoD}; the C++ \code{SpatialLod} API and octree serialization remain
+  available, but external engine renderer integration is not part of this
+  repository.
+\end{itemize}
+
+\section{Architecture before and after}
+\paragraph{Before.}
+The repository had local 30\,m DEMs, slope-scaled approximate heightfield SDF
+targets, fixed near-surface sampling bands, Fourier/hash neural MLPs with
+bounded residuals and hybrid symbolic models, field-aware Eikonal/normal
+losses, evolution/active learning/topology/octree LoD, TSLM/TSLO formats with
+compact v2, a C++ CPU conservative marcher, fused two-model Vulkan inference
+blending and a CPU direct-SDF landscape renderer.  Verified bugs included the
+point-cloud elevation-axis swap, fixed 20\,m near band, missing LAS 1.4
+formats/streaming/CRS extraction, no triangulated exact ground truth,
+no multiscale geomorphology or DGT workflow, no hierarchical neural SDF, and
+no complete GPU ray-marching renderer.
+
+\paragraph{After.}
+New modules and revisions are integrated with the existing architecture:
+\begin{longtable}{L{3.3cm}L{11.4cm}}
+\toprule
+Area & Added/changed implementation \\
+\midrule
+Datasets & LAS 1.0--1.4 native streaming parser formats 0--10 (format sizes
+verified), RGB/NIR/intensity/GPS/scanner metadata, VLR/WKT/GeoTIFF CRS and
+vertical-reference extraction, optional streaming laspy+lazrs LAZ with
+diagnostics; fixed elevation-axis regression; explicit LAS-to-local mapping and
+CRS transform guard; ground DTM vs above-ground vs surface DSM semantics;
+adaptive robust per-cell plane gridding with outlier rejection, nodata
+preservation, confidence/uncertainty and tile merge; DGT catalog, request
+validation, tile planning, size-capped explicit download/copy with checksums
+and registry provenance; \fpath{scripts/import_dgt_lidar.py}. \\
+Geomorphology & \fpath{datasets/geomorphology.py}: multiscale (metres)
+slope, aspect, profile/plan/mean/Gaussian curvature, detrended roughness,
+TPI, positive/negative openness, ridge/valley/peak/channel likelihoods,
+elevation/normal variation; nodata-safe derivatives/windows and
+resolution-limited metadata; D8 flow direction/accumulation, channels,
+watersheds, sinks/lakes; independently stored geological feature masks with
+provenance; OSM water as context only. \\
+Ground truth & \fpath{datasets/geometry.py}: adaptive crack-free quadtree
+triangulation with 2:1 balance and hanging-midpoint fans, BVH closest-point
+queries, area-weighted/triangle normals, watertight terrain-solid closing with
+manifold/orientation validation, exact signed distance for validated closed
+solids (\code{EXACT_SDF}), explicit unsigned distance for open patches
+(never exact signed), triangulated ground-truth sample generator and
+approx-vs-exact error measurement. \\
+Sampling/data & Expanded \code{SampleSet} (category, curvature,
+backward-compatible NPZ); physical/resolution-aware distance bands; dense
+surface, curvature-weighted, ridge/valley/cliff/channel/peak, near
+very/medium/outer, adaptive error/uncertainty, interior/exterior and
+stratified uniform samples; dataset quality JSON/PNG reports; versioned
+fingerprint cache invalidation (source SHA-256, product ID, CRS/vertical/
+resolution metadata, algorithm versions, counts, seed, boxes, bands/features). \\
+Training & Hierarchical \code{HierarchicalNeuralSdf}
+$D_{\mathrm{global}}+R_{\mathrm{medium}}+R_{\mathrm{fine}}$ with bounded
+residuals, global frequency ceiling, branch/stage controls, progressive
+global$\to$medium$\to$fine$\to$joint training, checkpoints, Python hierarchical
+TSLM export/eval; configurable surface, feature, curvature, multiscale,
+gradient-consistency, topology losses with full logging; category/spatial/
+coverage-floor sampler strategies; five dedicated configs
+\fpath{configs/terrain_*.json}. \\
+LoD & Existing octree/LoD retained; independent
+\code{validate\_lod\_hierarchy()} checks missing peaks, collapsed ridges,
+disconnected valleys/channels, surface holes, normal discontinuities, LoD
+transition popping and abrupt geometry changes, with JSON/Markdown report;
+controlled run produced LoD validation artifacts for teacher/student. \\
+CPU marching & Local certified Lipschitz callback, uniform cell-boundary step
+clamping, adaptive geometric-normal epsilon and separate geometric/material
+normals; explicit flags for verification/uncertainty/empirical fallback remain. \\
+Vulkan rendering & Full \fpath{shaders/terrain_render.comp} single-dispatch
+compute pipeline: camera rays, bounds intersection, Fourier/plain neural
+inference, adaptive sphere tracing with bisection, optional fused fine+coarse
+view-distance LoD, geometric normals, SDF shadows/AO, geometry-derived
+materials, sky/clouds/fog, ACES tone mapping/gamma, output RGB+depth,
+per-pixel step/evaluation statistics; buffer reuse across frames; explicit
+CPU fallback for unsupported models; \fpath{tsl-render --backend cpu|vulkan|auto}. \\
+Studio/tools & Extended synchronized comparison views: triangulated reference
+mesh, normal/curvature error heatmaps, feature-preservation classes, sample
+density/uncertainty, LoD boundaries, ray-step diagnostics, CPU/Vulkan
+ray-marched view; DGT CLI, realism experiment driver, ray-march benchmark and
+figure/report generators. \\
+\bottomrule
+\end{longtable}
+
+\section{Dataset sources, coverage and limitations}
+Local real data comprise Madeira Copernicus DEM GLO-30 tiles (3 tiles, 30\,m
+DSM, geoid heights), Lisbon EU-DEM v1.1 tiles (16 zipped 25\,m tiles) and OSM
+water/forest extracts; five prepared 6\,km$\times$6\,km regions (Madeira
+central/west/east, Porto Santo, Lisbon NW) at 30\,m.  These are regional DEMs,
+not measured high-resolution LiDAR; their DTM/MDS distinction and
+heightfield limits are preserved in metadata.  The DGT mainland LiDAR product
+catalogue was verified from the official page (mainland only, classified LAZ
+$\sim10$ points/$\mathrm{m}^2$, MDT/MDS 0.5\,m/2\,m GeoTIFF, open data, about
+200\,km$^2$ per access, about 90\% coverage with the north-west in production;
+page updated 23/06/2026), but no real DGT tiles were downloaded due to the
+unresolved portal host.  Acquisition dates, per-tile CRS/vertical reference
+and checksums remain explicitly unverified until imported; no automatic
+download happens at startup.  Full details are in
+\fpath{docs/neural_terrain_dataset_report.tex}.
+
+\section{Ground-truth mathematical definitions}
+\paragraph{Heightfield approximate field.}
+The existing slope-scaled target
+$D_{\mathrm{approx}}(p) = (y-h(x,z))/\sqrt{1+|\nabla h|^2}$ remains explicitly
+classified \code{APPROXIMATE\_SDF} (exact only for planar slopes; not used for
+unit Eikonal unless calibrated weighting is selected).
+
+\paragraph{Triangulated exact reference.}
+For a triangle mesh $M$, closest-point queries return
+$d_{\mathrm{unsigned}}(p)=\min_{\tau\in M}\|p-q_\tau(p)\|$ exactly for the
+discrete triangles.  For closed, consistently oriented, validated watertight
+solids (terrain top + extruded side walls + bottom cap, positive signed
+volume), inside/outside is determined by ray parity and
+$d_{\mathrm{signed}}(p)=d_{\mathrm{unsigned}}(p)$ outside,
+$-d_{\mathrm{unsigned}}(p)$ inside, classified \code{EXACT\_SDF} with respect
+to the discretised solid.  Open patches return only unsigned distances
+(\code{UNKNOWN\_DISTANCE\_FIELD}), never exact signed SDFs.  On the 30\,m
+Madeira heightfield (adaptive mesh max depth 3, tolerance 2\,m: 256 triangles,
+145 vertices), the approximate heightfield field differs from the exact
+closed triangulated solid by MAE 59.96\,m/RMSE 76.14\,m in a 120\,m
+near-surface band.
+
+\section{Neural architecture and training configurations}
+The hierarchical model evaluates
+$D(p)=D_{\mathrm{global}}(p)+R_{\mathrm{medium}}(p)+R_{\mathrm{fine}}(p)$ with
+low-frequency Fourier global branch, bounded Fourier medium residual (default
+12\,m amplitude) and bounded Fourier+hash fine residual (default 3\,m), each
+configurable.  Progressive stages freeze/unfreeze branches; the combined
+field is evaluated for Eikonal/Lipschitz/distance validity independently.
+Configurations in \fpath{configs/}: \code{terrain_highres_neural.json},
+\code{terrain_multiscale_neural.json}, \code{terrain_feature_aware.json},
+\code{terrain_multiregion.json} (explicit local-frame/CRS/vertical strategy
+and disjoint region lists) and \code{terrain_hierarchical_lod.json}.  All
+training uses deterministic seeds and checkpoints; CUDA/PyTorch are not
+required.  Extended losses (surface/feature/curvature/multiscale/gradient
+consistency/topology) are configurable and logged independently; calibrated
+Eikonal mode is used for approximate-field experiments.
+
+\paragraph{Controlled experiments A--G (actual recorded results).}
+The run used real Madeira central 30\,m data, identical held-out 900\,m
+validation block, 350 gradient steps at batch 512 for A--F and 180
+distillation steps for G; 55.66\,s wall time.  Actual results from
+\fpath{results/realism_controlled/controlled_comparison.json}:
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lrrrrrrr}
+\toprule
+Exp & Steps & Params & KiB & Val wMAE (m) & Height MAE (m) & Height RMSE (m) & Feat.\ pres. \\
+\midrule
+A baseline & 350 & 1793 & 13.3 & 126.56 & 333.08 & 388.18 & 0.14 \\
+B exact triang. GT & 350 & 1793 & 13.3 & 126.53 & 214.86 & 250.26 & 0.14 \\
+C feature-aware & 350 & 1793 & 13.3 & 128.32 & 291.81 & 328.58 & 0.13 \\
+D multi-scale & 350 & 2241 & 15.5 & 126.21 & 149.31 & 170.19 & 0.18 \\
+E hierarchical & 350 & 2515 & 21.0 & 126.46 & 201.68 & 233.37 & 0.23 \\
+F hierarchical+adaptive & 350 & 2515 & 21.0 & 126.36 & 148.15 & 167.86 & 0.21 \\
+G distilled final & 180 & 1153 & 10.9 & 126.18 & 149.17 & 170.10 & 0.10 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+These are short-budget runs on regretfully small models: none is converged;
+B improved held-out height MAE but not validation-sample wMAE, C regressed held-out
+height while improving normal error, D--G improved held-out height error, and
+G lost critical-feature preservation.  Peaks were missed in all short runs;
+topology remained one component with zero cavities/tunnels on the coarse
+validation grid.  The independent LoD validation for teacher E / student G
+reported level height MAE 93.46\,m / 221.49\,m, zero missing columns/peaks,
+normal-discontinuity fractions 0.9\%/3.1\%, but collapsed-ridge and
+disconnected-valley/channel flags under the chosen tolerances and a
+0$\to$1 transition P95 jump 425.87\,m (popping true) -- honest evidence that
+LoD quality is not production-ready at this budget.  Detailed analysis and
+limitations are in \fpath{docs/neural_terrain_training_report.tex}.
+
+\section{LoD integration and validation}
+The existing adaptive neural octree (error/gradient/curvature/uncertainty/
+feature importance, safe deduplication, compact TSLO v2, C++ runtime
+spatial LoD selection) is retained.  New independent LoD validation measures
+per-level missing peaks, collapsed ridges, disconnected valleys/channels,
+surface-hole fraction, normal discontinuities and adjacent-level transition
+jumps/popping/abrupt changes against the real heightfield and derived
+geomorphology.  It writes JSON/Markdown reports, and was exercised by the
+controlled run.  Full-convergence LoD quality remains future work; the
+view-distance GPU fused blend is distinct from per-cell octree spatial LoD.
+
+\section{CPU ray marching and complete Vulkan renderer}
+CPU conservative marching keeps validated analytic bounds, optional certified
+local Lipschitz callback, cell-boundary clamping, sign-change bisection,
+explicit hit/verified/uncertain/empirical/invalid flags and opt-in empirical
+fallback; adaptive geometric normals and material bump separation are
+implemented.  The new Vulkan compute shader renders the complete image in one
+dispatch (camera rays, bounds, Fourier/plain neural inference, adaptive
+marching, fused fine+coarse view-distance LoD, normals, shadows, AO,
+geometry-derived materials, sky/clouds/fog, ACES tone mapping, RGB+depth
+output), reuses buffers across frames, rejects unsupported models explicitly
+and falls back to CPU when requested.  Tests include CPU/GPU hit-fraction and
+mean-depth parity on a trained planar fixture, deterministic rendering, hit
+positions near the zero surface, fused-LoD difference, unsupported-model
+rejection and adaptive-normal/cell-local march checks.
+
+\paragraph{Measured benchmark (planar neural fixture, actual).}
+CPU single/16-thread mean frame times: 18.68\,s/2.41\,s at 1280$\times$720
+and 44.34\,s/4.83\,s at 1920$\times$1080.  Full Vulkan GPU single-dispatch
+mean: 0.466\,s at 1280$\times$720 (2.14\,FPS, 1.98M rays/s) and 0.751\,s at
+1920$\times$1080 (1.33\,FPS, 2.76M rays/s); fused LoD configurations measured
+0.608\,s at 720p and 1.088\,s at 1080p.  Vulkan neural inference measured
+0.094\,$\mu$s/point vs 0.588\,$\mu$s/point native CPU (max diff
+$5.7\times10^{-6}$\,m).  Renderer buffer allocations were 14.75\,MB at 720p
+and 33.18\,MB at 1080p (host-visible shared memory on the integrated GPU).
+Full methodology, parity checks, caveats and limitations are in
+\fpath{docs/neural_terrain_raymarch_report.tex}.
+
+\section{Generated visual comparisons}
+Extended Studio outputs under \fpath{renders/realism_terrain/} include the
+synchronized comparison with reference triangulated terrain, model surfaces,
+height/normal/curvature error heatmaps, feature-preservation classes, LoD
+importance boundaries, sample density/uncertainty, ray-step diagnostics and
+CPU/Vulkan ray-marched views, plus a 1280$\times$720 complete Vulkan GPU
+render of the previously trained baseline model
+(\fpath{vulkan_gpu_baseline_landscape.png}).  Studio supports model/dataset/
+region/LoD/backend selection through the existing CLI and `--backend`,
+`--coarse`, `--extended`, `--samples`, `--ray-steps` and LoD-boundary options;
+the optional PyQt6 shell remains available.  Report figures are in
+\fpath{docs/figures/}.  Visuals document the implementation and short-budget
+errors, not a claim of photorealistic terrain accuracy.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.9\linewidth]{figures/realism_comparison.png}
+\caption{Controlled A--G training comparison actual metrics.}
+\end{figure}
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\linewidth]{figures/raymarch_benchmark.png}
+\caption{Measured CPU vs full-Vulkan ray-march timings.}
+\end{figure}
+
+\section{Tests and actual results}
+The automated suites pass: \textbf{430 C++ checks (0 failures, 0 skipped)} and
+\textbf{119 Python tests (0 failures, 0 skipped)} (final counts serialized to
+\fpath{results/test_summary.json}).  New tests cover LAS formats 0--10,
+streaming/CRS/VLR/optional LAZ, axis regression, robust gridding, semantic
+ground/surface separation, tile merge, DGT validation/planning/dry-run/local
+import, geomorphology/hydrology/nodata, triangulated closed/open SDFs
+(plane/cube/sphere/inclined/curved/ridge/valley/cliff), BVH parity, adaptive
+bands/categories/quality reports/cache fingerprints, hierarchical
+model/gradients/stages/progressive checkpoints/export, extended losses,
+LoD validation, Studio extended comparisons and real-data A--G smoke; C++
+tests cover conservative/local/cell marching, adaptive normals, full Vulkan
+renderer parity/statistics/fused LoD/unsupported rejection, existing Vulkan
+inference/LoD/octree/format tests.  Existing tests were not removed and older
+formats/configs remain compatible.
+
+\section{Remaining limitations and blocked work}
+\begin{itemize}
+\item Real DGT LiDAR acquisition/training and real high-resolution
+(LiDAR/MDT/MDS 0.5--2\,m) experiments are blocked by unresolved portal access
+and absence of local products; no real LiDAR quality claim is made.
+Acquisition dates/per-tile CRS/vertical references/checksums require
+verification from downloaded files.
+\item Controlled A--G results are short-budget and not converged; full-budget
+multi-region/hierarchical training remains to be run when compute/time and
+high-resolution data allow.  No uniform improvement over the baseline is
+claimed for every objective at this budget.
+\item Hierarchical TSLM evaluation is Python-only; runtime C++/Vulkan
+integration of hierarchical branches, trained heteroscedastic uncertainty
+heads, non-rigid/geoid coordinate alignment, vertical datum conversion and
+cross-region learned transfer remain open.
+\item LAZ real decompression depends on optional laspy+lazrs not installed
+here; only the fake-backend streaming test and explicit fallback are verified.
+\item CPU conservative marching still lacks automatic interval-Jacobian/
+certified local Lipschitz bounds for arbitrary neural MLPs; the local
+callback/cell clamp mechanism is implemented for future certified bounds.
+\item GPU rendering supports Fourier/plain MLP models, uses view-distance
+fused LoD (not per-cell octree texture LoD), geometry/procedural materials
+without source LiDAR attributes, and does not use hardware ray tracing or
+external engine renderer integration.  LoD validation on short-budget models
+still flags collapsed/disconnected features and popping.
+\end{itemize}
+
+\end{document}

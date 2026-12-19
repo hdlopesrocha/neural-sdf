@@ -806,3 +806,216 @@ def build_lod_hierarchy(teacher, train, val, region_id: str, run_dir: str | Path
                      f"{e['topology_violations']} | {e['critical_features_within_tolerance']} | {e['inference_us_per_point']:.2f} |")
     (rd / "lod_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return report
+
+
+# ---------------------------------------------------------------------------
+# Independent LoD hierarchy validation report
+# ---------------------------------------------------------------------------
+
+def validate_lod_hierarchy(level_models: dict[int, Any], hf, bounds_min, bounds_max, *,
+                           grid_size: int = 28, seed: int = 0,
+                           ridge_tol_m: float = 60.0, valley_tol_m: float = 60.0,
+                           peak_tol_m: float = 80.0, channel_tol_m: float = 45.0,
+                           cliff_tol_m: float = 40.0, normal_discontinuity_deg: float = 60.0,
+                           popping_tolerance_m: float = 15.0,
+                           region_id: str | None = None) -> dict[str, Any]:
+    """Validate every LoD level and adjacent transitions against the real
+    heightfield and derived geomorphological masks.
+
+    Checks: missing peaks, collapsed ridges, disconnected valleys, disappearing
+    channels, surface holes, normal discontinuities, LoD transition popping
+    and abrupt geometry changes.  Returns a JSON-serialisable report.
+    """
+    from ..datasets.geomorphology import extract_geomorphology
+    bmin = np.asarray(bounds_min, dtype=np.float64)
+    bmax = np.asarray(bounds_max, dtype=np.float64)
+    n = max(8, int(grid_size))
+    xs_1d = bmin[0] + (np.arange(n) + 0.5) / n * (bmax[0] - bmin[0])
+    zs_1d = bmin[2] + (np.arange(n) + 0.5) / n * (bmax[2] - bmin[2])
+    gx, gz = np.meshgrid(xs_1d, zs_1d)
+    xs = gx.ravel(); zs = gz.ravel()
+    href = np.asarray(hf.sample(xs, zs), dtype=np.float64)
+    valid_ref = np.isfinite(href)
+    px = float(hf.pixel_size)
+    scales = [max(2.0 * px, 25.0), max(4.0 * px, 50.0)]
+    geo = extract_geomorphology(hf, scales_m=scales, primary_scale_m=max(2.0 * px, 25.0))
+    masks = geo["masks"]
+
+    def mask_at(name: str) -> np.ndarray:
+        arr = masks.get(name)
+        if arr is None:
+            return np.zeros(len(xs), dtype=bool)
+        ii = np.clip(np.floor(xs / px).astype(int), 0, hf.width - 1)
+        jj = np.clip(np.floor(zs / px).astype(int), 0, hf.height - 1)
+        return np.asarray(arr, dtype=bool)[jj, ii] & valid_ref
+
+    ref_masks = {
+        "peak": mask_at("mountain_peaks"), "ridge": mask_at("mountain_ridges"),
+        "valley": mask_at("valleys"), "channel": mask_at("water_channels") | mask_at("erosion_channels"),
+        "cliff": mask_at("cliffs"),
+    }
+    _, rgx, rgz = hf.sample_with_gradient(xs, zs)
+    nref = np.stack([-rgx, np.ones_like(rgx), -rgz], axis=1)
+    nref /= np.maximum(np.linalg.norm(nref, axis=1, keepdims=True), 1e-12)
+
+    level_reports: dict[str, Any] = {}
+    model_heights: dict[int, np.ndarray] = {}
+    for lvl in sorted(level_models.keys()):
+        model = level_models[lvl]
+        eval_fn = lambda p, m=model: eval_model(m, p)
+        hpred = extract_surface_height(eval_fn, xs, zs, float(bmin[1]), float(bmax[1]),
+                                       levels=96, iters=20).reshape(n, n)
+        ht = hpred.ravel()
+        have = np.isfinite(ht) & valid_ref
+        missing = valid_ref & ~np.isfinite(ht)
+        err = np.abs(ht - href)
+        model_heights[int(lvl)] = hpred
+        feats: dict[str, Any] = {}
+        for name, tol in (("peak", peak_tol_m), ("ridge", ridge_tol_m), ("valley", valley_tol_m),
+                          ("channel", channel_tol_m), ("cliff", cliff_tol_m)):
+            rm = ref_masks[name]
+            if not rm.any():
+                feats[name] = {"reference_cells": 0, "preserved_fraction": None,
+                               "missing_count": 0, "preserved_mask": None}
+                continue
+            preserved = rm & have & (err <= tol)
+            feats[name] = {
+                "reference_cells": int(rm.sum()),
+                "preserved_cells": int(preserved.sum()),
+                "preserved_fraction": float(preserved.sum() / max(int(rm.sum()), 1)),
+                "missing_count": int((rm & ~preserved).sum()),
+            }
+            # connectivity of reference vs preserved mask on the 2D grid
+            from ..topology.metrics import components_2d
+            ref_grid = rm.reshape(n, n)
+            pred_grid = preserved.reshape(n, n)
+            _, ref_comp = components_2d(ref_grid)
+            _, pred_comp = components_2d(pred_grid)
+            feats[name]["reference_components"] = int(ref_comp)
+            feats[name]["preserved_components"] = int(pred_comp)
+            feats[name]["disconnected"] = bool(pred_comp > ref_comp or (ref_comp > 0 and pred_comp == 0))
+        missing_peaks = int(feats["peak"]["missing_count"])
+        collapsed_ridges = bool((feats["ridge"]["preserved_fraction"] is not None) and
+                                feats["ridge"]["preserved_fraction"] < 0.85)
+        disconnected_valleys = bool(feats["valley"].get("disconnected", False) or
+                                    ((feats["valley"]["preserved_fraction"] is not None) and
+                                     feats["valley"]["preserved_fraction"] < 0.70))
+        disappearing_channels = bool(feats["channel"].get("disconnected", False) or
+                                     ((feats["channel"]["preserved_fraction"] is not None) and
+                                      feats["channel"]["preserved_fraction"] < 0.70))
+        # normal discontinuity at predicted surface
+        normal_stats = {"mean_deg": None, "p95_deg": None, "discontinuity_fraction": None}
+        if have.any():
+            gp = np.stack([xs[have], ht[have], zs[have]], axis=1)
+            eps = max(px * 0.25, 1e-3)
+            gmod = finite_difference_gradient(model, gp, eps)
+            gn = np.linalg.norm(gmod, axis=1)
+            good = gn > 1e-9
+            if good.any():
+                cos = np.sum(gmod[good] * nref[have][good], axis=1) / np.maximum(gn[good], 1e-12)
+                ang = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+                normal_stats = {
+                    "mean_deg": float(ang.mean()),
+                    "p95_deg": float(np.percentile(ang, 95)),
+                    "discontinuity_fraction": float(np.mean(ang > normal_discontinuity_deg)),
+                    "samples": int(good.sum()),
+                }
+        surface_holes = {
+            "columns_reference_valid": int(valid_ref.sum()),
+            "columns_model_missing": int(missing.sum()),
+            "hole_fraction": float(missing.sum() / max(int(valid_ref.sum()), 1)),
+            "surface_present": bool(missing.sum() / max(int(valid_ref.sum()), 1) < 0.02),
+        }
+        level_reports[str(int(lvl))] = {
+            "level": int(lvl),
+            "columns_compared": int(have.sum()),
+            "height_mae_m": float(np.mean(err[have])) if have.any() else float("nan"),
+            "height_rmse_m": float(math.sqrt(np.mean(err[have] ** 2))) if have.any() else float("nan"),
+            "height_p95_abs_m": float(np.percentile(err[have], 95)) if have.any() else float("nan"),
+            "height_max_abs_m": float(np.max(err[have])) if have.any() else float("nan"),
+            "missing_peaks": missing_peaks,
+            "collapsed_ridges": collapsed_ridges,
+            "disconnected_valleys": disconnected_valleys,
+            "disappearing_channels": disappearing_channels,
+            "surface_holes": surface_holes,
+            "normal_discontinuities": normal_stats,
+            "features": {k: {kk: vv for kk, vv in v.items() if kk != "preserved_mask"}
+                         for k, v in feats.items()},
+            "checks": {
+                "peaks_present": bool(missing_peaks == 0),
+                "ridges_continuous": not collapsed_ridges,
+                "valleys_connected": not disconnected_valleys,
+                "channels_connected": not disappearing_channels,
+                "no_surface_holes": surface_holes["surface_present"],
+                "normals_acceptable": bool(normal_stats["p95_deg"] is not None and
+                                           normal_stats["p95_deg"] < 75.0),
+            },
+        }
+    # adjacent transitions: popping / abrupt geometry change
+    transitions: dict[str, Any] = {}
+    levels = sorted(level_models.keys())
+    for i in range(1, len(levels)):
+        fine_lvl, coarse_lvl = levels[i - 1], levels[i]
+        hf_ = model_heights[fine_lvl]
+        hc_ = model_heights[coarse_lvl]
+        both = np.isfinite(hf_) & np.isfinite(hc_)
+        if not both.any():
+            transitions[f"{fine_lvl}->{coarse_lvl}"] = {"available": False}
+            continue
+        jump = np.abs(hf_[both] - hc_[both])
+        relief = max(float(np.nanmax(href) - np.nanmin(href)), 1.0)
+        transitions[f"{fine_lvl}->{coarse_lvl}"] = {
+            "available": True,
+            "mean_abs_height_jump_m": float(jump.mean()),
+            "p95_abs_height_jump_m": float(np.percentile(jump, 95)),
+            "max_abs_height_jump_m": float(jump.max()),
+            "popping_fraction_above_tol": float(np.mean(jump > popping_tolerance_m)),
+            "normalized_p95_jump": float(np.percentile(jump, 95) / relief),
+            "transition_popping": bool(np.percentile(jump, 95) > popping_tolerance_m),
+            "abrupt_geometry_change": bool(np.percentile(jump, 95) > max(2.0 * popping_tolerance_m, 0.08 * relief)),
+            "tolerance_m": float(popping_tolerance_m),
+        }
+    report = {
+        "schema_version": 1,
+        "region": region_id, "grid_size": n,
+        "bounds_min": bmin.tolist(), "bounds_max": bmax.tolist(),
+        "levels": level_reports, "transitions": transitions,
+        "thresholds": {"ridge_tol_m": ridge_tol_m, "valley_tol_m": valley_tol_m,
+                       "peak_tol_m": peak_tol_m, "channel_tol_m": channel_tol_m,
+                       "cliff_tol_m": cliff_tol_m, "normal_discontinuity_deg": normal_discontinuity_deg,
+                       "popping_tolerance_m": popping_tolerance_m},
+        "reference_source": "real heightfield surface + derived geomorphological masks (masks are derived context, not observed geometry)",
+        "note": ("Independent per-level validation and adjacent-level transition checks; "
+                 "runtime LoD blending support does not by itself guarantee zero visual popping."),
+    }
+    return report
+
+
+def write_lod_validation_report(report: dict[str, Any], run_dir: str | Path) -> dict[str, Any]:
+    """Write lod_validation_report.json and a Markdown summary table."""
+    rd = Path(run_dir)
+    rd.mkdir(parents=True, exist_ok=True)
+    write_json(rd / "lod_validation_report.json", report)
+    lines = ["# LoD hierarchy validation report", "",
+             f"Region: {report.get('region')}  grid: {report.get('grid_size')}",
+             "", "| level | height MAE (m) | p95 (m) | missing peaks | collapsed ridges | disconnected valleys | disappearing channels | holes | normal p95 (deg) |",
+             "|---:|---:|---:|---:|---|---|---|---:|---:|"]
+    for k in sorted(report["levels"].keys(), key=lambda z: int(z)):
+        r = report["levels"][k]
+        ns = r["normal_discontinuities"]
+        lines.append(
+            f"| {k} | {r['height_mae_m']:.2f} | {r['height_p95_abs_m']:.2f} | {r['missing_peaks']} | "
+            f"{r['collapsed_ridges']} | {r['disconnected_valleys']} | {r['disappearing_channels']} | "
+            f"{r['surface_holes']['hole_fraction']:.3f} | "
+            f"{(ns['p95_deg'] if ns['p95_deg'] is not None else float('nan')):.1f} |")
+    lines += ["", "## Transitions", "", "| transition | mean jump (m) | p95 jump (m) | max jump (m) | popping fraction | popping | abrupt |",
+              "|---|---:|---:|---:|---:|---|---|"]
+    for k, t in report.get("transitions", {}).items():
+        if not t.get("available", True):
+            continue
+        lines.append(f"| {k} | {t['mean_abs_height_jump_m']:.2f} | {t['p95_abs_height_jump_m']:.2f} | "
+                     f"{t['max_abs_height_jump_m']:.2f} | {t['popping_fraction_above_tol']:.3f} | "
+                     f"{t['transition_popping']} | {t['abrupt_geometry_change']} |")
+    (rd / "lod_validation_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"json": str(rd / "lod_validation_report.json"),
+            "markdown": str(rd / "lod_validation_report.md")}

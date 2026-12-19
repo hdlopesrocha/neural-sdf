@@ -57,7 +57,29 @@ PYTHONPATH=python python3 scripts/render_landscape.py \
   --model results/benchmark_full/baseline/model.tslm --preset hero \
   --out renders/landscape_neural_sdf.png
 
-# 8. Build the LaTeX reports
+# 8. Terrain-realism workflows:
+#    Explicit DGT LiDAR import plan (planning only; requires a local tile
+#    catalogue; never downloads at startup) and high-resolution configs
+PYTHONPATH=python python3 scripts/import_dgt_lidar.py --catalog dgt_catalog.json \
+  --bounds-wgs84 -9.2 38.6 -9.0 38.8 --products MDT MDS --resolution 2.0 \
+  --max-download-mb 250 --plan-out results/dgt_plan.json
+PYTHONPATH=python python3 -m terrain_learning benchmark run --config configs/terrain_feature_aware.json
+
+#    Controlled real-data comparison A-G and ray-march benchmark
+PYTHONPATH=python python3 scripts/run_realism_experiments.py --steps 350 --batch-size 512
+PYTHONPATH=python python3 scripts/benchmark_raymarch.py
+
+#    Complete Vulkan GPU ray-marcher (explicit CPU fallback for unsupported models)
+./bin/tsl-render results/realism_controlled/model_G_lod_distilled.tslm \
+  --backend vulkan --coarse results/realism_controlled/model_A_baseline.tslm \
+  --width 640 --height 360 --out renders/realism_terrain/gpu.ppm
+
+#    Extended synchronized Studio comparison (reference/heatmaps/LoD/steps/render)
+PYTHONPATH=python python3 -m terrain_learning studio compare --region madeira_central \
+  --models final=results/realism_controlled/model_G_lod_distilled.tslm \
+  --extended --lod-boundaries --ray-steps --raymarch-backend vulkan --out-dir renders/studio_ext
+
+# 9. Build the LaTeX reports (includes the five neural_terrain_* reports)
 make docs
 ```
 
@@ -84,10 +106,12 @@ docs/                        LaTeX research/architecture/plan/dataset/final repo
 python/terrain_learning/
   autodiff/                  NumPy reverse-mode AD (Tensor, MLP, Fourier/hash encoders, Adam)
   datasets/                  registry, TSLH raster + GDAL CLI warp, OSM vectors,
-                             LAS/LAZ, OBJ/PLY meshes, ground truth, simulated cave, splits
+                             LAS 1.0-1.4/LAZ, DGT import workflow, adaptive gridding,
+                             geomorphology/hydrology, adaptive triangulation + BVH
+                             exact ground truth, OBJ/PLY meshes, ground truth, cave, splits
   grammar/                   typed SDF graph, primitives/operators, evaluator, fit,
                              macro discovery, versioned primitive library
-  models/                    NeuralSdf, HybridModel, SymbolicModel
+  models/                    NeuralSdf, HierarchicalNeuralSdf, HybridModel, SymbolicModel
   training/                  losses, trainer, samplers, active learning, metrics
   evolution/                 genome, NSGA-II/Pareto archive, genetic operators, engine, CLI
   topology/                  voxel metrics, river connectivity, cubical persistent homology
@@ -105,9 +129,12 @@ src/
   runtime/                   TSLM loader/validator, Model facade, conservative march,
                              engine-compatible octree raymarch table bridge
   octree/                    NeuralOctree builder, safe dedup, .tslo serialization
-  vulkan/                    headless Vulkan 1.3 compute inference (Fourier MLP)
-  tools/                     tsl-data, tsl-inspect, tsl-run, tsl-render (SDF ray-marched landscapes)
-shaders/neural_sdf.comp      Vulkan compute shader (Fourier MLP + bounded residual)
+  vulkan/                    headless Vulkan 1.3 compute inference, fused two-model
+                             LoD blend and complete GPU ray-marching renderer
+  tools/                     tsl-data, tsl-inspect, tsl-run, tsl-render (CPU/Vulkan SDF landscapes)
+shaders/neural_sdf.comp      Vulkan compute inference (Fourier MLP + bounded residual)
+shaders/lod_blend.comp       fused two-model Vulkan LoD blend compute shader
+shaders/terrain_render.comp  complete single-dispatch Vulkan GPU terrain renderer
 tests/python/, tests/cpp/    Python unittest suite + native C++20 test suite
 benchmarks/                  benchmark notes; generated results live under results/
 ```
@@ -176,6 +203,55 @@ benchmarks/                  benchmark notes; generated results live under resul
   rendering (reference, learned models, error heatmaps, octree lattice), LoD
   inspection, primitive discovery viewer and benchmark dashboard; optional
   PyQt6 shell.
+- **Terrain realism implementation (see the five
+  `docs/neural_terrain_*.tex` reports).**
+  - *Datasets:* native streaming LAS 1.0-1.4 formats 0-10 (RGB/NIR, GPS,
+    scanner metadata, VLR/WKT/GeoTIFF CRS and vertical reference), optional
+    streaming `laspy`+`lazrs` LAZ with explicit diagnostics when unavailable;
+    fixed elevation-axis bug; explicit source-to-local axis contract;
+    separate ground DTM / above-ground / surface DSM gridding; adaptive
+    per-cell robust plane gridding with outlier rejection, nodata preservation,
+    confidence/uncertainty and confidence-weighted tile merge; DGT mainland
+    catalog with explicit bounds/products/resolution/max-download-size
+    planning and checksum-verified local/file/HTTP import (`datasets/dgt_lidar.py`,
+    `scripts/import_dgt_lidar.py`; no automatic startup downloads).
+  - *Geomorphology and ground truth:* multiscale physical-metre slope, aspect,
+    profile/plan/mean/Gaussian curvature, roughness, TPI, openness,
+    ridge/valley/peak/channel likelihoods and normal/elevation variation with
+    nodata exclusion and resolution-limit metadata; D8 flow direction/
+    accumulation/channels/watersheds/lakes; independently stored feature
+    masks with provenance; adaptive crack-free quadtree triangulation, BVH
+    closest-point queries, watertight solid closing and exact signed distance
+    for validated closed solids vs explicit unsigned distance for open patches;
+    approx-vs-triangulated error measurement.
+  - *Sampling and caches:* per-sample categories (surface/curvature/ridge/
+    valley/cliff/channel/peak, resolution-aware near bands, adaptive
+    error/uncertainty, stratified volume), dataset quality JSON/PNG reports,
+    and fingerprinted sample-cache invalidation over source checksum, product
+    ID, processing/ground-truth/sampling/feature versions, CRS/vertical/
+    resolution metadata, counts, seed, boxes and feature/band config.
+  - *Training:* `HierarchicalNeuralSdf` (`D_global + R_medium + R_fine`,
+    bounded residuals, progressive global->medium->fine->joint stages,
+    checkpoints, Python TSLM export/eval), extended configurable surface/
+    feature/curvature/multiscale/gradient-consistency/topology losses with
+    independent logging, sampler category/spatial/coverage strategies, and
+    dedicated `configs/terrain_*.json` configurations.
+  - *LoD validation:* independent per-level checks for missing peaks,
+    collapsed ridges, disconnected valleys/channels, surface holes, normal
+    discontinuities, transition popping and abrupt geometry changes with
+    JSON/Markdown reports.
+  - *Rendering:* CPU marcher gains optional certified local Lipschitz callback,
+    cell-boundary step clamping, adaptive geometric-normal epsilon and
+    geometric/material normal separation; complete Vulkan GPU renderer
+    `terrain_render.comp` performs camera rays, bounds intersection, neural
+    inference, adaptive marching/bisection, fused fine+coarse view-distance
+    LoD blend, normals, shadows, AO, geometry-derived materials, sky/clouds/
+    fog, ACES tone mapping and output readback in one dispatch with buffer
+    reuse; unsupported models fall back explicitly to CPU.
+  - *Studio:* extended synchronized views (triangulated reference, normal/
+    curvature error heatmaps, feature-preservation classes, sample density/
+    uncertainty, LoD boundaries, ray-step diagnostics, CPU/Vulkan raymarched
+    view) and recorded visual outputs under `renders/realism_terrain/`.
 - **Audit hardening (Stages A--F plus deferred-work pass, see
   `docs/neural_sdf_deep_audit.tex` and
   `docs/neural_sdf_audit_implementation_report.tex`).**
@@ -247,6 +323,8 @@ omit `checksums`/field-classification metadata is preserved.
 | Shared SDF components | yes (TSLO v2 writer + loader) | n/a (octree runtime CPU) | Compact TSLO v2 stores one normalized corner table + shared-leaf references/overrides; Python/C++ write and load it (`save`/`saveCompact`, `tsl-run octree-build --compact`), and evaluate via `evalTrilinear` / `tsl-run eval-octree` |
 | Hierarchical/spatial LoD | C++ `SpatialLod` API | fused `lod_blend.comp` shader + batched grouping | `BlendedLodModel` smoothstep transition uses one fused Vulkan two-model dispatch for supported neural models (sequential Vulkan/CPU fallback otherwise); `BatchedLodRuntime` selects per-point levels with feature/topology importance and groups Vulkan evaluation; not yet wired into an external engine renderer |
 | LoD ladder models | yes | per-model | Each level is a separate TSLM; no batched GPU LoD transition |
+| Hierarchical model (`hierarchical_neural_mlp`) | Python training/eval only | no | Exported/evaluated in Python TSLM; native runtime consumes single-network distilled students (experiment G) |
+| Complete GPU ray-marcher (`terrain_render.comp`) | CPU reference `tsl-render` | yes (Fourier/plain MLP) | Single-dispatch GPU pipeline with optional fused fine+coarse view-distance LoD; `--backend cpu|vulkan|auto`; unsupported models fail explicitly and fall back to CPU unless `--require-gpu` |
 
 ## Data licensing
 
@@ -273,20 +351,31 @@ present locally).  See `docs/terrain_sdf_learning_dataset_strategy.tex` and
 - Zero-shot transfer of an unconditional coordinate neural field to another
   geographic region is poor by construction; transfer requires region-specific
   training/adaptation, and the benchmark reports this explicitly.
-- Vulkan inference supports Fourier/plain MLPs only (hash grids and symbolic
-  graphs are rejected explicitly; hybrid models evaluate only the neural
-  residual on Vulkan and the symbolic base on CPU).  Spatial LoD blending and
-  batched per-point LoD selection are C++ runtime APIs with Vulkan grouping/
-  CPU fallback, not yet wired into an external engine renderer; GPU blending
-  is host-blended after per-model Vulkan/CPU evaluation rather than a single
-  fused shader.  The neural analytic Lipschitz bound remains valid but loose
-  even after tightening the Fourier term, so validated conservative marching
-  on the neural baseline exhausts modest step budgets; the opt-in empirical
-  fallback reaches surfaces but is explicitly flagged uncertain.
+- Vulkan inference and the new full GPU renderer support Fourier/plain MLPs
+  only (hash grids and symbolic graphs are rejected explicitly; hybrid models
+  evaluate only the neural residual on Vulkan and the symbolic base on CPU).
+  `BlendedLodModel` uses a single fused Vulkan two-model LoD shader for
+  supported models (sequential Vulkan/CPU fallback otherwise); the complete
+  GPU renderer blends fine+coarse models by view-distance, not per-cell octree
+  texture LoD, and is not wired into an external engine renderer.  The neural
+  analytic Lipschitz bound remains valid but loose even after tightening the
+  Fourier term, so validated conservative marching on the neural baseline
+  exhausts modest step budgets; an optional local-certified-Lipschitz callback
+  and cell clamping are implemented but automatic interval-Jacobian local
+  certification for arbitrary MLPs is not.  Opt-in empirical fallback reaches
+  surfaces but is explicitly flagged uncertain.
 - Persistent homology is an optional bounded-resolution utility, not a
   differentiable loss.
 - No engine-side loader for the bridge table is included; the original
   `vulkan-engine` is untouched.
+- Real DGT LiDAR tiles are not present locally (portal unresolved); the DGT
+  workflow and LAZ optional path are tested with synthetic/fake fixtures, not
+  real DGT downloads.  Hierarchical TSLM is Python-only at runtime; trained
+  heteroscedastic uncertainty heads and non-rigid/geoid alignment remain open.
+- Controlled A--G training results (350 steps, 30 m DEMs) are short-budget and
+  not converged; LoD validation at that budget still flags collapsed/
+  disconnected features and transition popping.  No real high-resolution
+  LiDAR accuracy claim is made.
 
 ## Recorded results and tests
 
@@ -295,7 +384,7 @@ The benchmark artefacts for the recorded run live under
 `docs/terrain_sdf_learning_final_report.tex` / `.pdf` (regenerate with
 `PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 && make docs`).  The automated suites pass with
-**403 C++ checks (0 failures, 0 skipped)** and **98 Python tests (0 failures,
+**430 C++ checks (0 failures, 0 skipped)** and **119 Python tests (0 failures,
 0 skipped)**; logs and parsed counts are written by
 `python3 scripts/run_tests.py` to `results/test_summary.json`.
 
@@ -314,7 +403,15 @@ ladder and Vulkan/CPU/C++ parity results are tabulated in the report
 
 The audit and post-audit implementation are documented in
 `docs/neural_sdf_deep_audit.tex` and
-`docs/neural_sdf_audit_implementation_report.tex` (with compiled PDFs).
+`docs/neural_sdf_audit_implementation_report.tex` (with compiled PDFs).  The
+terrain-realism implementation is documented in
+`docs/neural_terrain_realism_plan.tex`,
+`docs/neural_terrain_dataset_report.tex`,
+`docs/neural_terrain_training_report.tex`,
+`docs/neural_terrain_raymarch_report.tex` and
+`docs/neural_terrain_final_report.tex`.  Recorded control/benchmark artefacts
+and visual comparisons live under `results/realism_controlled/`,
+`results/raymarch_benchmark.*` and `renders/realism_terrain/`.
 Reproducible benchmarks live in `scripts/benchmark_suite.py` and
 `scripts/run_audit_comparison.py` (artefacts under `results/audit_benchmarks/`
 and `results/audit_compare/`).

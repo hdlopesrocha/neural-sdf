@@ -1,0 +1,284 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1.9cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.4em}
+\setlist[enumerate]{leftmargin=1.7em}
+\title{Neural SDF --- High-Resolution Terrain Dataset, Geomorphology and Ground-Truth Report}
+\author{neural-sdf project}
+\date{19 December 2026}
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Scope and status}
+This report documents Stage~B (dataset correctness), Stage~C (geomorphology
+and ground truth) and Stage~D (training samples, quality reports and cache
+reproducibility) of the terrain-realism implementation.  All code changes,
+fixtures, tests and measured numbers are in the consolidated repository
+\fpath{/home/hdlrocha/neural-sdf}.  Real high-resolution DGT LiDAR data could
+not be downloaded in this environment and no synthetic geometry is presented
+as observed data.
+
+\paragraph{Verified data availability.}
+The repository contains locally imported, checksum-verified Madeira Copernicus
+DEM GLO-30 tiles (3 tiles, 30\,m DSM, geoid heights), Lisbon EU-DEM v1.1 tiles
+(16 zipped 25\,m tiles) and OSM water/forest extracts.  The five prepared
+regions (Madeira central/west/east, Porto Santo, Lisbon NW) are $6\,\mathrm{km}
+\times 6\,\mathrm{km}$ at 30\,m ($200\times200$ cells).  No measured
+sub-metre/2\,m terrain product is present in the cache.
+
+The official DGT page
+\url{https://www.dgterritorio.gov.pt/descarregamento-de-dados-lidar-de-portugal-continental}
+was inspected on 19 December 2026 (page updated 23/06/2026).  It states that
+the survey covers \textbf{mainland Portugal only}, provides classified LAZ
+point clouds with average density about 10 points/$\mathrm{m}^2$ and MDT
+(bare-earth DTM) and MDS (surface DSM) GeoTIFFs at 50\,cm and 2\,m, under an
+open-data policy without use restrictions, with downloads capped at about
+$200\,\mathrm{km}^2$ per access; about 90\% of the mainland is available while
+the north-west is still in production.  The download portal
+\code{cdd.dgterritorio.pt} did not resolve from this environment, so no real
+DGT product was downloaded, and acquisition dates, per-tile CRS/vertical
+reference and checksums are deliberately marked as unverified until read from
+imported product metadata.  Madeira and the Azores are not assumed to be in
+the continental product.
+
+\section{Dataset acquisition and processing architecture}
+\subsection{DGT explicit import workflow}
+\code{python/terrain_learning/datasets/dgt_lidar.py} registers the catalogued
+product (\code{dgt_lidar_mainland}, status \code{catalogued}) and provides a
+user-driven workflow; nothing is downloaded at import or application startup.
+\begin{itemize}
+\item \code{DgtImportRequest} requires explicit bounds (WGS84 or projected
+  UTM), one or more products from \code{LAZ}/\code{MDT}/\code{MDS}, an
+  explicit raster resolution (0.5 or 2.0\,m for MDT/MDS) and an explicit
+  \code{max_download_bytes}.  The requested area is checked against the
+  verified $\sim200\,\mathrm{km}^2$ per-access limit; larger areas must be
+  tiled.
+\item \code{plan_dgt_import()} intersects a tile catalogue, selects only
+  requested products/resolutions inside the bounds, reports missing products
+  and raises if the planned byte count exceeds the cap.
+\item \code{execute_dgt_import()} is the only network-touching function; it
+  streams selected files to temporary \code{.part} files, enforces the cap,
+  verifies declared size and SHA-256, writes
+  \code{import_provenance.json} and records files/checksums/licence/attribution
+  in the dataset registry.  It supports local \code{file://} or filesystem
+  sources for reproducible offline tests.
+\item \code{scripts/import_dgt_lidar.py} exposes the same explicit plan/execute
+  workflow from the command line.
+\item MDT and MDS remain semantically separate:
+  \code{process_dgt_raster()} labels MDT as bare-earth DTM and MDS as surface
+  DSM with explicit ``not bare-earth'' metadata; DGT LAZ input is split by
+  ASPRS class into ground DTM, above-ground and non-noise surface DSM fields.
+\end{itemize}
+The path is tested with synthetic local catalogues/files, budget rejection,
+dry-run, checksum manifest update and corruption/error handling; no real DGT
+tile download is claimed.
+
+\subsection{LAS/LAZ ingestion and coordinate correctness}
+\code{python/terrain_learning/datasets/pointcloud.py} was rebuilt around the
+actual LAS 1.0--1.4 record layouts:
+\begin{itemize}
+\item Native streaming parser for point formats 0--10 (record sizes verified
+  exactly: 20, 28, 26, 34, 57, 63, 30, 36, 38, 59, 67 bytes), including LAS
+  1.4 extended formats 6--10 with 4-bit return counts, scanner channel,
+  classification flags, GPS time, RGB and NIR (format 8 and 10).  \code{iter\_las\_chunks()} yields
+  bounded chunks; \code{read\_las()} stops at \code{max\_points} without reading
+  the remainder.
+\item LAS 1.4 extended point counts, header sizes (227/375 bytes), VLR
+  parsing, OGC WKT CRS record 2112, GeoTIFF key records 34735/34736/34737,
+  EPSG extraction and vertical-reference extraction are implemented.  RGB,
+  NIR, intensity, GPS time, point source ID, user data and scan angle are
+  retained as per-point arrays.
+\item LAZ decompression is delegated to the maintained optional
+  \code{laspy}+\code{lazrs} stack through a streaming \code{laspy.open} /
+  \code{chunk\_iterator} path.  When either optional package is missing,
+  \code{laz\_backend\_status()} reports explicit diagnostics and
+  \code{read\_las()} raises \code{NotImplementedError} with the install
+  instruction instead of pretending to decode LAZ.  The optional streaming
+  path is exercised in tests with an injected fake laspy backend because the
+  real packages are not installed in this environment.
+\item Point-cloud coordinate bug fixed: \code{grid\_points\_to\_heightfield()}
+  now takes elevation from column~1 ($y$ up), never column~2 ($z$ south), and
+  supports an explicit \code{origin\_z}.  \code{las\_to\_local\_points()}
+  documents and performs the only source-to-local mapping:
+  $x=E-\text{origin}_E$, $y=\text{elevation}$, $z=\text{origin}_N-N$.
+  CRS changes require an explicit \code{reproject\_xyz()} (pyproj); differing
+  source/target CRS raises unless explicitly reprojected, and vertical datum
+  conversion is never hidden.
+\end{itemize}
+
+\subsection{Ground terrain, surface observations and adaptive gridding}
+\code{PointCloud} preserves semantic classes and provides \code{ground()}
+(ASPRS class~2 only), \code{above\_ground()}, \code{surface()} (non-noise),
+\code{vegetation()}, \code{buildings()} and \code{water()}.
+\code{grid\_lidar\_semantics()} builds separate ground DTM, above-ground and
+surface DSM heightfields with their own confidence/diagnostics; above-ground
+returns are never merged silently into the bare-earth ground field.
+
+\code{adaptive\_grid\_points\_to\_heightfield()} provides high-resolution
+processing without Gaussian smoothing:
+\begin{itemize}
+\item isolated spikes and within-cell outliers are rejected with median/MAD
+  robust tests (with a coherent-steep-step guard) so cliffs are not removed;
+\item per-cell local planes are fitted only inside the cell when at least four
+  points exist (Huber-reweighted least squares, evaluated at the cell centre),
+  preserving steep slopes and ridges; otherwise the robust median is used;
+\item cells with fewer than \code{min\_points} remain NaN---nodata is never
+  interpolated across gaps or cliff discontinuities;
+\item confidence combines point density and residual uncertainty;
+  diagnostics record residual uncertainty per cell and every filtering/
+  resampling operation;
+\item \code{merge\_heightfield\_tiles()} merges overlapping tiles on a common
+  grid with confidence/feather weighting and preserves nodata.
+\end{itemize}
+
+\section{Geomorphology and hydrology}
+\code{python/terrain\_learning/datasets/geomorphology.py} extracts features at
+user-selected physical scales in metres (default $1,2,5,10,25,50,100,250$\,m),
+converting to grid radii from the source pixel size and recording when a
+requested scale is resolution-limited (for example a 1\,m request on 30\,m
+DEMs has an effective 30\,m scale).  At each scale the module computes slope,
+aspect (compass bearing of downslope), profile/plan/mean/Gaussian curvature,
+local detrended roughness, TPI, positive/negative topographic openness,
+ridge/valley/peak/channel likelihoods, local elevation variation and normal
+variation.  Central differences exclude nodata stencils; window statistics
+require sufficient valid support; cells without support become NaN.
+On an inclined plane ($dh/dx=0.2$, $dh/dz=0.1$) the measured slope is
+$12.604^\circ$ (analytic $12.604^\circ$), aspect $296.57^\circ$ and all
+curvatures are numerically zero ($<3\times10^{-7}\,\mathrm{m}^{-1}$).
+
+Hydrology uses D8 steepest descent with nodata barriers, topological flow
+accumulation (cells and area), a configurable channel-initiation threshold,
+sink/lake-candidate detection, watershed labels, stream strength and channel
+confidence.  On the inclined plane accumulation reaches all $W H$ cells with
+one sink.  OSM water vectors are treated as contextual 2D supervision only; no
+water depth or measured 3D water geometry is invented.
+
+Geological feature masks are stored independently with provenance and counts:
+mountain peaks/ridges, cliffs, escarpments, valleys, ravines, erosion channels,
+rolling hills, flat plains, depressions, rocky terrain, coastal cliffs, water
+channels and lakes.  Masks are derived evidence to guide sampling/evaluation
+and are explicitly not observed geometry and never fabricate terrain.
+
+\section{Ground truth: adaptive triangulation, BVH and exact SDF}
+\subsection{Triangulation and closest-point queries}
+\code{python/terrain\_learning/datasets/geometry.py} implements:
+\begin{itemize}
+\item an adaptive quadtree triangulation with error/curvature/feature-mask
+  refinement, 2:1 neighbour balancing, hanging-midpoint fan triangulation for
+  crack-free conforming edges, height sampling without smoothing and metadata
+  recording;
+\item a BVH with batched closest-point-on-triangle queries (segment/vertex
+  fallback for degenerate triangles), verified against brute force in tests;
+\item area-weighted geometric normals and triangle face normals;
+\item \code{close\_terrain\_solid()} to extrude boundary loops to a bottom cap
+  and close the surface into a consistently oriented watertight solid, with
+  positive signed volume and manifold validation (boundary/non-manifold/
+  orientation checks);
+\item ray-parity inside testing for closed solids.
+\end{itemize}
+\code{TriangulatedField} labels a validated closed solid as
+\code{EXACT\_SDF}/\code{exact\_sdf} (exact Euclidean distance to the
+discretised triangle solid, negative inside), and labels an open patch as
+unsigned distance (\code{target\_type=unsigned\_distance},
+\code{UNKNOWN\_DISTANCE\_FIELD}, never exact signed).  Tests cover cube, a
+watertight lat/long sphere (max signed-distance difference $<0.06$ radius at
+12$\times$20 resolution), inclined/curved terrain, ridge, valley and cliff
+sign correctness, open-mesh unsigned semantics and watertight validation.
+\code{triangulated\_terrain\_ground\_truth()} generates surface/near/volume
+samples with exact closed-solid targets or explicit unsigned open-patch
+targets plus provenance and mesh/solid metadata.
+
+\paragraph{Approximate vs triangulated reference error.}
+On the 30\,m Madeira central heightfield the adaptive triangulation
+(max depth 3, error tolerance 2\,m) has 256 triangles and 145 vertices.
+Comparing the slope-scaled heightfield approximate SDF with the exact signed
+distance to the closed triangulated solid over 120 near-surface queries in a
+120\,m band gives MAE 59.96\,m, RMSE 76.14\,m, max absolute error 253.93\,m
+and mean signed error 0.01\,m.  Both fields are derived: the exact reference
+is exact for its discretised mesh, not for the continuous terrain.  This
+quantifies why approximate heightfield targets are kept explicitly classified
+as \code{APPROXIMATE\_SDF} rather than exact.
+
+\section{Training sample generation, quality reports and cache keys}
+\code{heightfield\_ground\_truth()} now produces per-sample categories:
+dense surface, curvature-weighted surface, ridge/valley/cliff/channel/peak
+feature-targeted samples, near-surface samples across resolution-aware physical
+distance bands (e.g.\ 0--1, 1--3, 3--10, 10--30, 30--100\,m; on 30\,m DEMs the
+default adapts to pixel-scaled bands 0--30--60--120--240\,m), adaptive
+error/uncertainty samples from supplied maps (or deterministic local-gradient
+proxies), interior, exterior and spatially stratified uniform volume samples.
+\code{SampleSet} stores category and reference curvature alongside field class
+and serialises them backward-compatibly.
+
+\code{dataset\_quality\_report()} records source information (source ID,
+checksum, CRS, vertical reference, resolution, bounds), field classification,
+per-category/target/provenance counts, invalid/missing counts, confidence,
+distance, normal-quality, feature and sampling-configuration distributions;
+\code{save\_dataset\_quality\_report()} writes JSON plus sample-density and
+distance-distribution PNG heatmaps.  The feature-aware training set in the
+controlled experiment run has 2,974 samples (baseline 2,299; triangulated
+1,467; held-out validation 806) with feature categories and zero invalid
+points; its quality artefacts are generated under the experiment directory
+(e.g.\ \fpath{results/realism_controlled/dataset_quality/}).
+
+Cache invalidation in \code{evaluation/data.py} now computes a fingerprint over
+source SHA-256, source product ID, heightfield resolution/EPSG/vertical
+reference, raster/ground-truth/sampling/feature-extraction algorithm versions,
+split, requested counts, seed, spatial boxes and feature/distance-band
+configuration.  Legacy cache files are preserved; on mismatch a new
+fingerprinted cache filename is written instead of reusing stale samples.
+Raster sidecars record processing/ground-truth algorithm versions.
+
+\section{Tests and actual results}
+The new regression suite \fpath{tests/python/test_terrain_realism.py} covers
+LAS formats 0--10, streaming, VLR/WKT/vertical metadata, optional LAZ fallback
+and fake-laspy streaming, the axis bug, adaptive outlier/gridding, tile
+merging, ground/surface separation, DGT validation/planning/dry-run/local
+import, D8 hydrology, multiscale features/plane/hill/ridge/valley/cliff,
+Gaussian/nodata behaviour, closed/open ground truth, BVH parity, adaptive
+triangulation, bands/categories/quality reports, cache fingerprints, loss
+terms, hierarchical model/progressive checkpoints, LoD validation and Studio
+visualizations.
+
+The full automated suites pass with \textbf{430 C++ checks (0 failures, 0
+skipped)} and \textbf{119 Python tests (0 failures, 0 skipped)}; counts are
+serialized to \fpath{results/test_summary.json}.
+
+\section{Limitations and blocked real-world work}
+\begin{itemize}
+\item Real DGT mainland LiDAR products could not be downloaded (portal
+  unresolved); no real high-resolution LiDAR experiment is reported.  The DGT
+  workflow is implemented and tested with synthetic/local catalogues only.
+  Acquisition dates, per-tile CRS/vertical reference and checksums remain to be
+  verified from actual downloaded metadata.
+\item \code{laspy} and \code{lazrs} are not installed in this environment;
+  their streaming LAZ path is implemented and exercised with a fake backend
+  test, while the fallback diagnostic is tested directly.
+\item Vertical datum conversion/geoid modelling and non-rigid coordinate
+  alignment are not implemented; incompatible vertical references require
+  explicit external conversion or uncertainty handling.
+\item Adaptive gridding preserves discontinuities but does not perform
+  vector breakline extraction or full surface-reconstruction from classified
+  point clouds; planes are fitted per cell only.
+\item Feature masks are derived 2D evidence from the DEM/OSM context, not
+  measured geological truth; OSM water has no measured width/depth.
+\end{itemize}
+
+\end{document}

@@ -14,17 +14,20 @@ from typing import Any
 import numpy as np
 
 from ..config import ProjectPaths, load_config, read_json, write_json
-from ..datasets.groundtruth import domain_box_for_heightfield
+from ..datasets.groundtruth import SampleSet, domain_box_for_heightfield
 from ..datasets.prepare import load_region, prepare_region
 from ..datasets.registry import load_registry, verify_checksums
 from ..datasets.splits import get_region
-from ..export.tslm import eval_tslm, read_manifest
+from ..export.tslm import eval_tslm, read_manifest, read_tslm_raw
 from ..grammar.graph import SdfGraph
 from ..grammar.library import MacroLibrary
 from ..logging_util import get_logger
 from ..training.metrics import extract_surface_height
 from .render import (
-    Camera, composite, grid_to_image, heightfield_grid, render_height_grid, sample_height_grid, save_png,
+    Camera, composite, curvature_error_grid, feature_preservation_colors, grid_to_image,
+    heightfield_grid, normal_error_grid, render_height_grid, render_ray_step_visualization,
+    render_triangle_mesh, sample_distribution_map, sample_height_grid, save_png,
+    uncertainty_grid_from_samples, visualize_lod_policy,
 )
 
 log = get_logger("studio")
@@ -217,6 +220,55 @@ def cmd_compare(args) -> int:
     save_png(out_dir / "view_reference.png", ref_img)
     views["reference"] = {"kind": "observed_heightfield", "region": region_id}
     error_by_model: dict[str, float] = {}
+    extended = bool(getattr(args, "extended", False))
+    geo_masks = None
+    if extended:
+        try:
+            from ..datasets.geometry import adaptive_terrain_mesh
+            from ..datasets.geomorphology import extract_geomorphology
+            mesh_ref, mesh_info = adaptive_terrain_mesh(hf, max_depth=3, error_tolerance_m=2.0)
+            tri_img = render_triangle_mesh(mesh_ref, cam)
+            images.append(tri_img); labels.append(
+                f"Reference: triangulated terrain ({mesh_info['triangles']} triangles)")
+            save_png(out_dir / "view_reference_triangulated.png", tri_img)
+            views["reference_triangulated"] = {"kind": "adaptive_triangulated_surface",
+                                               "mesh": mesh_info, "file": str(out_dir / "view_reference_triangulated.png")}
+            scales = [max(2.0 * float(hf.pixel_size), 25.0), max(4.0 * float(hf.pixel_size), 50.0)]
+            geo = extract_geomorphology(hf, scales_m=scales, primary_scale_m=scales[0])
+            geo_masks = geo["masks"]
+            views["reference_geomorphology"] = {"mask_counts": geo["mask_counts"],
+                                                "provenance": geo["provenance"]}
+        except Exception as exc:
+            views["extended_reference_error"] = str(exc)
+    if getattr(args, "lod_boundaries", False) or extended:
+        try:
+            from ..lod.hierarchy import compute_spatial_importance
+            policy = compute_spatial_importance(region_id, grid_size=6)
+            lod_info = visualize_lod_policy(policy, out_dir / "lod_boundaries.png")
+            views["lod_boundaries"] = lod_info
+            from PIL import Image
+            lod_img = np.asarray(Image.open(lod_info["image"]).convert("RGB"))
+            lod_img = np.asarray(Image.fromarray(lod_img).resize((cam.width, cam.height)))
+            images.append(lod_img); labels.append("Spatial LoD importance boundaries (derived features)")
+        except Exception as exc:
+            views["lod_boundaries_error"] = str(exc)
+    if getattr(args, "samples", None):
+        try:
+            sample_path = Path(args.samples)
+            ss = SampleSet.load(sample_path)
+            dens = sample_distribution_map(ss, dmin, dmax, nx=int(args.grid), nz=int(args.grid))
+            dens_img = grid_to_image(dens, colormap="viridis", value_range=(0.0, max(float(np.nanmax(dens)), 1.0)))
+            save_png(out_dir / "sample_density.png", dens_img)
+            unc = uncertainty_grid_from_samples(ss, dmin, dmax, nx=int(args.grid), nz=int(args.grid))
+            unc_img = grid_to_image(np.nan_to_num(unc, nan=0.0), colormap="error", value_range=(0.0, 1.0))
+            save_png(out_dir / "sample_uncertainty.png", unc_img)
+            views["samples"] = {"file": str(sample_path), "total": len(ss),
+                                "categories": ss.metadata.get("category_counts"),
+                                "density_image": str(out_dir / "sample_density.png"),
+                                "uncertainty_image": str(out_dir / "sample_uncertainty.png"),
+                                "source_sha256": ss.metadata.get("source_sha256")}
+        except Exception as exc:
+            views["samples_error"] = str(exc)
     for spec in args.models or []:
         if "=" not in spec:
             print(f"invalid model spec (expected name=path.tslm): {spec}", file=sys.stderr)
@@ -251,6 +303,86 @@ def cmd_compare(args) -> int:
                        "lod_levels": len(manifest.get("lod_levels", [])),
                        "height_mae_m": mae, "height_rmse_m": rmse, "height_max_abs_m": mx,
                        "camera": cam.to_dict()}
+        if extended:
+            try:
+                from ..training.metrics import eval_model as _eval_m
+                class _LoadModel:
+                    kind = manifest.get("kind")
+                    def __init__(self, p):
+                        self.p = p
+                        self.manifest, self.blocks = read_tslm_raw(p, verify=True)
+                    def eval_numpy(self, pts):
+                        return eval_tslm(self.manifest, np.asarray(pts, dtype=np.float64), self.blocks)
+                lm = _LoadModel(path)
+                bmin = np.asarray(dmin, dtype=np.float64); bmax = np.asarray(dmax, dtype=np.float64)
+                hpred, nerr = normal_error_grid(lm, hf, bmin, bmax, nx=int(args.grid), nz=int(args.grid))
+                nmask = np.isfinite(nerr)
+                n_mae = float(np.mean(nerr[nmask])) if nmask.any() else float("nan")
+                n_p95 = float(np.percentile(nerr[nmask], 95)) if nmask.any() else float("nan")
+                nerr_vr = (0.0, max(float(np.percentile(nerr[nmask], 95)) if nmask.any() else 1.0, 1e-6))
+                nimg = render_height_grid(hpred, xs2, zs2, cam, colormap="error", value_range=nerr_vr)
+                save_png(out_dir / f"view_{name}_normal_error.png", nimg)
+                images.append(nimg); labels.append(f"{name}: normal angle error (mean {n_mae:.1f} deg)")
+                # reference sampled on same grid (meshgrid returns (x,z))
+                gx2, gz2 = np.meshgrid(xs2, zs2)
+                hfref = hf.sample(gx2, gz2)
+                cerr = curvature_error_grid(hpred, hfref, xs2, zs2, hf)
+                cmask = np.isfinite(cerr)
+                c_mae = float(np.mean(cerr[cmask])) if cmask.any() else float("nan")
+                cimg = render_height_grid(hpred, xs2, zs2, cam, colormap="error",
+                                          value_range=(0.0, max(float(np.percentile(cerr[cmask], 95)) if cmask.any() else 1.0, 1e-6)))
+                save_png(out_dir / f"view_{name}_curvature_error.png", cimg)
+                images.append(cimg); labels.append(f"{name}: curvature proxy error (mean {c_mae:.3f} 1/m)")
+                views[name]["normal_error"] = {"mean_deg": n_mae, "p95_deg": n_p95,
+                                               "image": str(out_dir / f"view_{name}_normal_error.png")}
+                views[name]["curvature_error"] = {"mean_abs_1_per_m": c_mae,
+                                                  "image": str(out_dir / f"view_{name}_curvature_error.png")}
+                if geo_masks:
+                    colors = feature_preservation_colors(hpred, hfref, geo_masks, xs2, zs2, hf)
+                    fimg = render_height_grid(hpred, xs2, zs2, cam, cell_colors=colors)
+                    save_png(out_dir / f"view_{name}_features.png", fimg)
+                    images.append(fimg); labels.append(f"{name}: derived feature preservation (colored classes)")
+                    views[name]["feature_preservation_image"] = str(out_dir / f"view_{name}_features.png")
+                if getattr(args, "ray_steps", False) and name == (args.models[0].split("=")[0]):
+                    small_cam = Camera(eye=cam.eye, target=cam.target, fov_deg=cam.fov_deg,
+                                       width=min(cam.width, 140), height=min(cam.height, 96), up=cam.up)
+                    rs = render_ray_step_visualization(lm, bmin, bmax, small_cam,
+                                                       max_steps=int(getattr(args, "ray_steps_max", 160)))
+                    save_png(out_dir / f"view_{name}_ray_steps.png", rs["image"])
+                    views[name]["ray_steps"] = {
+                        k: v for k, v in rs.items()
+                        if k not in ("image", "steps", "hit") and np.isscalar(v)}
+                    views[name]["ray_steps"]["image"] = str(out_dir / f"view_{name}_ray_steps.png")
+                    images.append(rs["image"]); labels.append(
+                        f"{name}: primary ray steps (hit {100*rs['hit_fraction']:.0f}%, mean {rs['mean_steps_per_ray']:.0f})")
+                if getattr(args, "raymarch_backend", None):
+                    import subprocess
+                    tool = ProjectPaths().root / "bin" / "tsl-render"
+                    if tool.exists():
+                        rdir = out_dir / f"raymarch_{name}"
+                        rdir.mkdir(parents=True, exist_ok=True)
+                        ppm = rdir / "image.ppm"
+                        rw = int(getattr(args, "raymarch_width", 320)); rh = int(getattr(args, "raymarch_height", 180))
+                        cmd = [str(tool), str(path), "--out", str(ppm), "--width", str(rw), "--height", str(rh),
+                               "--fov", str(cam.fov_deg),
+                               "--eye", ",".join(f"{float(v):.6g}" for v in cam.eye),
+                               "--target", ",".join(f"{float(v):.6g}" for v in cam.target),
+                               "--backend", str(args.raymarch_backend)]
+                        if getattr(args, "raymarch_coarse", None):
+                            cmd += ["--coarse", str(args.raymarch_coarse)]
+                        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                        if proc.returncode == 0 and ppm.exists():
+                            from PIL import Image
+                            arr = np.asarray(Image.open(ppm).convert("RGB"))
+                            save_png(out_dir / f"view_{name}_raymarch.png", arr)
+                            views[name]["raymarch"] = {"backend_requested": args.raymarch_backend,
+                                                       "image": str(out_dir / f"view_{name}_raymarch.png"),
+                                                       "log": proc.stderr[-1200:]}
+                            images.append(arr); labels.append(f"{name}: ray-marched output ({args.raymarch_backend})")
+                        else:
+                            views[name]["raymarch"] = {"error": proc.stderr[-800:], "returncode": proc.returncode}
+            except Exception as exc:
+                views[name]["extended_error"] = str(exc)
     if args.model_octree:
         for spec in args.model_octree:
             name, path_s = spec.split("=", 1)
@@ -500,6 +632,17 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--width", type=int, default=520)
     c.add_argument("--height", type=int, default=360)
     c.add_argument("--cols", type=int, default=3)
+    c.add_argument("--extended", action="store_true",
+                   help="add triangulated reference, normal/curvature error and feature preservation views")
+    c.add_argument("--samples", default=None, help="NPZ sample set for sample density/uncertainty visualizations")
+    c.add_argument("--lod-boundaries", action="store_true", help="visualize spatial LoD importance boundaries")
+    c.add_argument("--ray-steps", action="store_true", help="render primary ray-step diagnostic for the first model")
+    c.add_argument("--ray-steps-max", type=int, default=160)
+    c.add_argument("--raymarch-backend", choices=["cpu", "vulkan", "auto"], default=None,
+                   help="render a ray-marched view of each model with tsl-render (CPU reference or Vulkan GPU)")
+    c.add_argument("--raymarch-coarse", default=None, help="coarse LoD TSLM for Vulkan view-distance blend")
+    c.add_argument("--raymarch-width", type=int, default=320)
+    c.add_argument("--raymarch-height", type=int, default=180)
     c.set_defaults(func=cmd_compare)
     v = sub.add_parser("discovery")
     v.add_argument("--library", default=None)

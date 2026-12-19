@@ -26,6 +26,7 @@
 
 #include "src/core/Math.hpp"
 #include "src/runtime/Model.hpp"
+#include "src/vulkan/VulkanInference.hpp"
 
 using namespace tsl;
 
@@ -37,7 +38,14 @@ namespace {
 
 struct Options {
     std::string model;
+    std::string coarseModel;  // optional coarse LoD partner for GPU view-distance blend
     std::string out = "landscape.ppm";
+    std::string backend = "cpu";  // cpu | vulkan | auto (auto tries Vulkan, explicit CPU fallback)
+    bool requireGpu = false;
+    int benchFrames = 0;
+    std::string benchJson;
+    float lodNear = 0.0f;
+    float lodFar = 0.0f;
     int width = 1280;
     int height = 720;
     int ss = 1;             // supersampling factor per axis
@@ -58,7 +66,12 @@ struct Options {
     float exposure = 0.88f;
     float cloudAmount = 0.55f;
     float vignette = 0.14f;
-    float normalEps = 2.5f;
+    float normalEps = 2.5f;  // legacy fallback / fixed mode
+    float normalEpsMin = 0.25f;
+    float normalEpsMax = 25.0f;
+    float footprintScale = 0.75f;
+    float bumpStrength = 0.12f;  // subtle material micro-shading only; geometry uses SDF normals
+    bool adaptiveNormal = true;
     bool verbose = true;
 };
 
@@ -380,15 +393,29 @@ struct Renderer {
         const float k1 = 20.0f + 26.0f * mat.rockMask;
         const float k2 = 5.0f + 8.0f * mat.rockMask;
         Vec3f n = baseN;
-        n.x -= (g1x * k1 + g2x * k2) / (2.0f * e) * 0.35f;
-        n.z -= (g1z * k1 + g2z * k2) / (2.0f * e) * 0.35f;
+        const float bs = opt.bumpStrength;
+        if (bs > 0.0f) {
+            // secondary material micro-shading; never substitutes for missing
+            // geometric detail and kept separate from the geometric normal.
+            n.x -= (g1x * k1 + g2x * k2) / (2.0f * e) * bs;
+            n.z -= (g1z * k1 + g2z * k2) / (2.0f * e) * bs;
+        }
         outN = normalize(n);
         slopeOut = 1.0f - clamp01(outN.y);
     }
 
+    float adaptiveNormalEpsilon(float dist) const {
+        if (!opt.adaptiveNormal) return opt.normalEps;
+        const float tanHalf = std::tan(opt.fov * 3.14159265358979323846f / 360.0f);
+        const float footprint = 2.0f * std::max(dist, 1e-3f) * tanHalf / std::max(opt.height, 1);
+        float eps = opt.footprintScale * footprint;
+        return std::clamp(eps, opt.normalEpsMin, std::max(opt.normalEpsMax, opt.normalEpsMin + 1e-4f));
+    }
+
     Vec3f shadeHit(const Vec3f& p, const Vec3f& viewDir, float dist, int& depth) const {
         depth = 0;
-        const Vec3f baseN = normalAt(p, opt.normalEps);
+        const float normalEps = adaptiveNormalEpsilon(dist);
+        const Vec3f baseN = normalAt(p, normalEps);
         Vec3f n = baseN;
         Material mat;
         float slope = 0.0f;
@@ -477,12 +504,27 @@ int main(int argc, char** argv) {
             "  --sun-az deg --sun-el deg         sun compass azimuth / elevation (default 240 / 19)\n"
             "  --fog D --exposure E --clouds C   atmosphere / exposure / cloud amount\n"
             "  --max-steps N --step-scale S      sphere-tracing budget / step multiplier\n"
-            "  --threads N                       worker threads (default all cores)\n");
+            "  --threads N                       worker threads (default all cores)\n"
+            "  --normal-eps-min M --normal-eps-max M --footprint-scale S  adaptive normal epsilon (m)\n"
+            "  --fixed-normal-eps M              disable adaptive normal epsilon\n"
+            "  --bump-strength B                 subtle material micro-shading strength (0 = off)\n"
+            "  --backend cpu|vulkan|auto         CPU reference (default) or full Vulkan GPU renderer\n"
+            "  --coarse model.tslm               optional coarse LoD partner (Vulkan view-distance blend)\n"
+            "  --require-gpu                     fail instead of falling back to CPU\n"
+            "  --bench-frames N --bench-json F   extra timed frames (warmup excluded) and JSON stats\n"
+            "  --lod-near M --lod-far M          view-distance LoD blend thresholds for --coarse\n");
         return argc < 2 ? 1 : 0;
     }
     Options opt;
     opt.model = argv[1];
     opt.out = argValue(argc, argv, "--out", opt.out);
+    opt.backend = argValue(argc, argv, "--backend", opt.backend);
+    opt.coarseModel = argValue(argc, argv, "--coarse", opt.coarseModel);
+    opt.requireGpu = hasFlag(argc, argv, "--require-gpu");
+    opt.benchFrames = std::atoi(argValue(argc, argv, "--bench-frames", "0").c_str());
+    opt.benchJson = argValue(argc, argv, "--bench-json", "");
+    opt.lodNear = std::strtof(argValue(argc, argv, "--lod-near", "0").c_str(), nullptr);
+    opt.lodFar = std::strtof(argValue(argc, argv, "--lod-far", "0").c_str(), nullptr);
     opt.width = std::atoi(argValue(argc, argv, "--width", "1280").c_str());
     opt.height = std::atoi(argValue(argc, argv, "--height", "720").c_str());
     opt.ss = std::atoi(argValue(argc, argv, "--ss", "1").c_str());
@@ -496,6 +538,14 @@ int main(int argc, char** argv) {
     opt.exposure = std::strtof(argValue(argc, argv, "--exposure", "0.88").c_str(), nullptr);
     opt.cloudAmount = std::strtof(argValue(argc, argv, "--clouds", "0.55").c_str(), nullptr);
     opt.vignette = std::strtof(argValue(argc, argv, "--vignette", "0.14").c_str(), nullptr);
+    opt.normalEpsMin = std::strtof(argValue(argc, argv, "--normal-eps-min", "0.25").c_str(), nullptr);
+    opt.normalEpsMax = std::strtof(argValue(argc, argv, "--normal-eps-max", "25").c_str(), nullptr);
+    opt.footprintScale = std::strtof(argValue(argc, argv, "--footprint-scale", "0.75").c_str(), nullptr);
+    opt.bumpStrength = std::strtof(argValue(argc, argv, "--bump-strength", "0.12").c_str(), nullptr);
+    if (hasFlag(argc, argv, "--fixed-normal-eps")) {
+        opt.normalEps = std::strtof(argValue(argc, argv, "--fixed-normal-eps", "2.5").c_str(), nullptr);
+        opt.adaptiveNormal = false;
+    }
     opt.verbose = !hasFlag(argc, argv, "--quiet");
     if (hasFlag(argc, argv, "--eye")) {
         if (!parseVec3(argValue(argc, argv, "--eye"), opt.eye)) {
@@ -572,6 +622,142 @@ int main(int argc, char** argv) {
     }
     // update renderer with resolved camera parameters
     renderer.opt = opt;
+    // Optional complete GPU ray-marching backend.  Unsupported model types
+    // (hash grids, symbolic graphs, hybrid residual encodings that the shader
+    // cannot evaluate) produce an explicit diagnostic and fall back to the
+    // CPU reference renderer unless --require-gpu was requested.
+    if (opt.backend == "vulkan" || opt.backend == "auto") {
+        VulkanInference vk;
+        std::string verr;
+        bool ok = vk.initialize("", &verr);
+        if (!ok) {
+            std::fprintf(stderr, "[render] Vulkan GPU renderer unavailable: %s\n", verr.c_str());
+        } else if (!vk.supports(model, &verr)) {
+            std::fprintf(stderr, "[render] model type unsupported by GPU renderer (%s)\n", verr.c_str());
+            ok = false;
+        }
+        Model coarseModel;
+        bool haveCoarse = false;
+        if (ok && !opt.coarseModel.empty()) {
+            std::string cerr;
+            if (coarseModel.load(opt.coarseModel, &cerr)) haveCoarse = true;
+            else std::fprintf(stderr, "[render] warning: coarse LoD model failed to load (%s); using fine only\n", cerr.c_str());
+        }
+        if (ok) {
+            const int gpuW = opt.width * opt.ss;
+            const int gpuH = opt.height * opt.ss;
+            VulkanInference::RenderOptions ro;
+            ro.width = gpuW;
+            ro.height = gpuH;
+            ro.eye = opt.eye;
+            ro.target = opt.target;
+            ro.fovDeg = opt.fov;
+            ro.sunAzDeg = opt.sunAz;
+            ro.sunElDeg = opt.sunEl;
+            ro.fogDensity = opt.fogDensity;
+            ro.exposure = opt.exposure;
+            ro.cloudAmount = opt.cloudAmount;
+            ro.vignette = opt.vignette;
+            ro.maxSteps = opt.maxSteps;
+            ro.stepScale = opt.stepScale;
+            ro.minStep = opt.minStep;
+            ro.epsilon = std::max(0.01f, opt.minStep * 0.3f);
+            ro.normalEpsMin = opt.normalEpsMin;
+            ro.normalEpsMax = opt.normalEpsMax;
+            ro.footprintScale = opt.footprintScale;
+            ro.coarse = haveCoarse ? &coarseModel : nullptr;
+            if (opt.lodNear > 0.0f) ro.lodNearDistance = opt.lodNear;
+            if (opt.lodFar > 0.0f) ro.lodFarDistance = opt.lodFar;
+            std::vector<float> rgba;
+            std::vector<double> frameTimes;
+            double lastDispatchMs = 0.0;
+            VulkanInference::RenderStats lastStats{};
+            bool firstRenderOk = vk.renderImage(model, ro, rgba, &verr);
+            if (firstRenderOk) {
+                frameTimes.push_back(vk.lastDispatchMs());
+                lastDispatchMs = vk.lastDispatchMs();
+                lastStats = vk.lastRenderStats();
+                for (int fi = 0; fi < opt.benchFrames; ++fi) {
+                    std::vector<float> tmp;
+                    if (!vk.renderImage(model, ro, tmp, &verr)) break;
+                    frameTimes.push_back(vk.lastDispatchMs());
+                    lastDispatchMs = vk.lastDispatchMs();
+                    lastStats = vk.lastRenderStats();
+                    rgba.swap(tmp);
+                }
+                if (!opt.benchJson.empty()) {
+                    std::vector<double> measured = frameTimes.size() > 1 ? std::vector<double>(frameTimes.begin() + 1, frameTimes.end()) : frameTimes;
+                    std::vector<double> sorted = measured;
+                    std::sort(sorted.begin(), sorted.end());
+                    double sum = 0.0; for (double v : measured) sum += v;
+                    double mean = measured.empty() ? 0.0 : sum / measured.size();
+                    double med = sorted.empty() ? 0.0 : (sorted.size() % 2 ? sorted[sorted.size()/2] : 0.5*(sorted[sorted.size()/2 - 1] + sorted[sorted.size()/2]));
+                    double p95 = sorted.empty() ? 0.0 : sorted[std::min(sorted.size() - 1, static_cast<size_t>(std::ceil(0.95 * sorted.size()) - 1))];
+                    double raysPerSec = mean > 0.0 ? (static_cast<double>(ro.width) * ro.height) / (mean / 1000.0) : 0.0;
+                    double avgSteps = lastStats.pixels > 0 ? static_cast<double>(lastStats.primarySteps) / lastStats.pixels : 0.0;
+                    double avgEvals = lastStats.pixels > 0 ? static_cast<double>(lastStats.fieldEvaluations) / lastStats.pixels : 0.0;
+                    std::ofstream jf(opt.benchJson);
+                    jf << "{\n"
+                       << "  \"backend\": \"vulkan_gpu\",\n"
+                       << "  \"device\": \"" << vk.device().name << "\",\n"
+                       << "  \"width\": " << ro.width << ", \"height\": " << ro.height << ",\n"
+                       << "  \"coarse_model\": " << (haveCoarse ? "true" : "false") << ",\n"
+                       << "  \"warmup_ms\": " << frameTimes.front() << ",\n"
+                       << "  \"frames_ms\": [";
+                    for (size_t i = 0; i < measured.size(); ++i) jf << (i ? ", " : "") << measured[i];
+                    jf << "],\n"
+                       << "  \"avg_ms\": " << mean << ", \"median_ms\": " << med << ", \"p95_ms\": " << p95 << ",\n"
+                       << "  \"fps\": " << (mean > 0 ? 1000.0 / mean : 0.0) << ",\n"
+                       << "  \"rays_per_second\": " << raysPerSec << ",\n"
+                       << "  \"hit_fraction\": " << (lastStats.pixels ? static_cast<double>(lastStats.hits) / lastStats.pixels : 0.0) << ",\n"
+                       << "  \"avg_primary_steps_per_ray\": " << avgSteps << ",\n"
+                       << "  \"avg_neural_evals_per_ray\": " << avgEvals << ",\n"
+                       << "  \"renderer_buffers_bytes\": " << vk.allocatedRenderBytes() << ",\n"
+                       << "  \"neural_evals_total_last_frame\": " << lastStats.fieldEvaluations << "\n"
+                       << "}\n";
+                }
+                const int W = opt.width, H = opt.height;
+                std::vector<uint8_t> rgb(static_cast<size_t>(W) * H * 3, 0);
+                long long hits = 0;
+                for (int y = 0; y < H; ++y) {
+                    for (int x = 0; x < W; ++x) {
+                        float acc[3] = {0.0f, 0.0f, 0.0f};
+                        for (int dy = 0; dy < opt.ss; ++dy)
+                            for (int dxs = 0; dxs < opt.ss; ++dxs) {
+                                const size_t si = (static_cast<size_t>((y * opt.ss + dy) * gpuW + (x * opt.ss + dxs))) * 4;
+                                if (opt.ss == 1 && rgba[si + 3] > 0.0f) hits++;
+                                acc[0] += rgba[si + 0]; acc[1] += rgba[si + 1]; acc[2] += rgba[si + 2];
+                            }
+                        const float inv = 1.0f / static_cast<float>(opt.ss * opt.ss);
+                        const size_t o = (static_cast<size_t>(y) * W + x) * 3;
+                        for (int c = 0; c < 3; ++c) {
+                            float v = std::clamp(acc[c] * inv, 0.0f, 1.0f);
+                            rgb[o + c] = static_cast<uint8_t>(v * 255.0f + 0.5f);
+                        }
+                    }
+                }
+                std::ofstream f(opt.out, std::ios::binary);
+                if (!f) {
+                    std::fprintf(stderr, "cannot write %s\n", opt.out.c_str());
+                    return 1;
+                }
+                f << "P6\n" << W << " " << H << "\n255\n";
+                f.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+                f.close();
+                if (opt.verbose) {
+                    const double rays = static_cast<double>(W) * H;
+                    std::fprintf(stderr, "[render] backend=Vulkan GPU (%s) wrote %s (%dx%d, ss=%d, %s) dispatch %.2f ms; hits~%.1f%%\n",
+                                 vk.device().name.c_str(), opt.out.c_str(), W, H, opt.ss,
+                                 haveCoarse ? "fused fine+coarse LoD" : "single model",
+                                 lastDispatchMs, 100.0 * hits / std::max(rays, 1.0));
+                }
+                return 0;
+            }
+            std::fprintf(stderr, "[render] Vulkan render failed: %s\n", verr.c_str());
+        }
+        if (opt.requireGpu) return 3;
+        std::fprintf(stderr, "[render] explicit fallback to CPU reference renderer\n");
+    }
     if (opt.verbose) {
         std::fprintf(stderr, "[render] model %s (%s) bounds (%.0f,%.0f,%.0f)-(%.0f,%.0f,%.0f) surface y ~ %.0f..%.0f m\n",
                      opt.model.c_str(), model.kind().c_str(),

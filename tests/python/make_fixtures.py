@@ -45,6 +45,53 @@ def main() -> int:
     nm_b = NeuralSdf(ncfg_b, dmin, dmax)
     export_model(nm_b, OUT / "tiny_neural_b.tslm", "fixture_neural_b")
 
+    # small trained planar neural fixture for renderer CPU/GPU parity and
+    # ray-marching benchmarks (well-defined zero surface inside model bounds)
+    from terrain_learning.autodiff.nn import Adam
+    from terrain_learning.training.losses import LossConfig, compute_losses
+    from terrain_learning.training.sampler import Batch
+    rng_plane = np.random.default_rng(505)
+    pm = NeuralSdf({"encoding": "fourier",
+                    "fourier": {"num_frequencies": 3, "include_input": True, "sigma": 1.0,
+                                "axis_aligned": False, "seed": 1},
+                    "mlp": {"width": 16, "depth_hidden": 2, "activation": "silu", "final_scale": 0.5},
+                    "seed": 2}, dmin, dmax)
+    opt_p = Adam(pm.parameters(), lr=0.02, weight_decay=1e-4, clip_norm=20.0)
+    lc_p = LossConfig(lambda_sdf=1.0, lambda_eikonal=0.05, lambda_normal=0.02,
+                      distance_scale=20.0, eikonal_mode="unit")
+    for _ in range(180):
+        pp = dmin + rng_plane.random((256, 3)) * (dmax - dmin)
+        bb = Batch(points=pp, targets=pp[:, 1] - 20.0, weights=np.ones(256),
+                   eikonal_weight=np.ones(256), normal_weight=np.ones(256),
+                   normals=np.tile([0.0, 1.0, 0.0], (256, 1)), indices=np.arange(256),
+                   field_class=np.full(256, "EXACT_SDF"))
+        bd = compute_losses(pm, bb, lc_p, need_grad=True)
+        bd.total.backward(); opt_p.step(); opt_p.zero_grad()
+    export_model(pm, OUT / "tiny_plane.tslm", "fixture_plane_neural",
+                 {"note": "small trained planar neural fixture for renderer parity/benchmarks; surface y ~ 20 m"})
+    plane_pts = dmin + rng_plane.random((32, 3)) * (dmax - dmin)
+    fixtures["plane"] = {"points": plane_pts.tolist(),
+                         "values": eval_tslm(str(OUT / "tiny_plane.tslm"), plane_pts).tolist(),
+                         "bounds_min": dmin.tolist(), "bounds_max": dmax.tolist()}
+
+    # smaller/lower-capacity coarse planar neural partner for fused LoD tests
+    pc = NeuralSdf({"encoding": "fourier",
+                    "fourier": {"num_frequencies": 2, "include_input": True, "sigma": 1.0,
+                                "axis_aligned": False, "seed": 3},
+                    "mlp": {"width": 10, "depth_hidden": 1, "activation": "silu", "final_scale": 0.5},
+                    "seed": 4}, dmin, dmax)
+    opt_c = Adam(pc.parameters(), lr=0.02, weight_decay=1e-4, clip_norm=20.0)
+    for _ in range(80):
+        pp = dmin + rng_plane.random((128, 3)) * (dmax - dmin)
+        bb = Batch(points=pp, targets=pp[:, 1] - 20.0, weights=np.ones(128),
+                   eikonal_weight=np.ones(128), normal_weight=np.ones(128),
+                   normals=np.tile([0.0, 1.0, 0.0], (128, 1)), indices=np.arange(128),
+                   field_class=np.full(128, "EXACT_SDF"))
+        bd = compute_losses(pc, bb, lc_p, need_grad=True)
+        bd.total.backward(); opt_c.step(); opt_c.zero_grad()
+    export_model(pc, OUT / "tiny_plane_coarse.tslm", "fixture_plane_coarse",
+                 {"note": "coarse planar neural partner for fused Vulkan LoD tests"})
+
     # ladder metadata fixture for runtime LoD selection tests
     export_model(nm, OUT / "ladder_neural.tslm", "fixture_ladder_neural",
                  {"lod_levels": [

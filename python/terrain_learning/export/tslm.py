@@ -352,15 +352,43 @@ def eval_tslm(path_or_manifest, points: np.ndarray, blocks: dict[str, np.ndarray
         base = eval_graph_dict(manifest["graph"], pts)
         res = eval_neural_from_manifest(manifest, blocks, pts)
         return base + res
+    if kind == "hierarchical_neural_mlp":
+        return eval_hierarchical_from_manifest(manifest, blocks, pts)
     raise ValueError(f"unsupported TSLM model kind: {kind}")
 
 
-def _neural_manifest_and_blocks(model, model_id: str | None = None):
+def eval_hierarchical_from_manifest(manifest: dict[str, Any], blocks: dict[str, np.ndarray],
+                                    points: np.ndarray) -> np.ndarray:
+    """Evaluate a hierarchical TSLM model in Python (sum of active branches)."""
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    active = manifest.get("active_branches") or ["global", "medium", "fine"]
+    branches = manifest.get("branches", {})
+    out = np.zeros(pts.shape[0], dtype=np.float64)
+    sub_manifest_base = {"bounds_min": manifest["bounds_min"], "bounds_max": manifest["bounds_max"]}
+    for name in ("global", "medium", "fine"):
+        if name not in active or name not in branches:
+            continue
+        spec = branches[name]["neural"]
+        prefix = name + "."
+        sub_blocks = {k[len(prefix):]: v for k, v in blocks.items() if k.startswith(prefix)}
+        m = dict(sub_manifest_base)
+        m["neural"] = spec
+        out = out + eval_neural_from_manifest(m, sub_blocks, pts)
+    return out
+
+
+def _neural_manifest_and_blocks(model, model_id: str | None = None, prefix: str = ""):
+    """Serialise the neural part of a single NeuralSdf.
+
+    ``prefix`` namespaces block names (used by hierarchical branches); block
+    names recorded inside the returned ``neural`` descriptor remain local so a
+    branch can be evaluated by stripping the prefix.
+    """
     cfg = model.config
     blocks: list[tuple[str, np.ndarray, str]] = []
     neural: dict[str, Any] = {"encoding": cfg.encoding, "input_dim": 3, "encoding_dim": cfg.encoding_dim()}
     if model.fourier is not None:
-        blocks.append(("encoding.fourier.weight", model.fourier.weight.astype(np.float32), "float32"))
+        blocks.append((prefix + "encoding.fourier.weight", model.fourier.weight.astype(np.float32), "float32"))
         neural["fourier"] = {
             "num_frequencies": model.fourier.num_frequencies,
             "include_input": model.fourier.include_input,
@@ -369,7 +397,7 @@ def _neural_manifest_and_blocks(model, model_id: str | None = None):
         }
     if model.hash is not None:
         h = model.hash
-        blocks.append(("hash.table", h.table.data.astype(np.float32), "float32"))
+        blocks.append((prefix + "hash.table", h.table.data.astype(np.float32), "float32"))
         neural["hash"] = {
             "num_levels": h.num_levels, "base_resolution": h.base_resolution,
             "max_resolution": h.max_resolution, "features_per_level": h.features_per_level,
@@ -381,8 +409,8 @@ def _neural_manifest_and_blocks(model, model_id: str | None = None):
     for i in range(len(model.mlp.layers)):
         wk = f"mlp.layer{i}.W"; bk = f"mlp.layer{i}.b"
         W = state[wk]; b = state[bk]
-        blocks.append((wk, W.astype(np.float32), "float32"))
-        blocks.append((bk, b.astype(np.float32), "float32"))
+        blocks.append((prefix + wk, W.astype(np.float32), "float32"))
+        blocks.append((prefix + bk, b.astype(np.float32), "float32"))
         layers.append({"in": int(W.shape[0]), "out": int(W.shape[1]), "weight_block": wk, "bias_block": bk})
     neural["mlp"] = {"activation": cfg.activation, "layers": layers}
     neural["residual"] = {"enabled": bool(model.amplitude is not None),
@@ -534,8 +562,65 @@ def export_hybrid_model(model, path: str | Path, model_id: str, extra: dict[str,
     return read_manifest(path)
 
 
+def export_hierarchical_model(model, path: str | Path, model_id: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    branches: dict[str, Any] = {}
+    blocks: list[tuple[str, np.ndarray, str]] = []
+    for name in ("global", "medium", "fine"):
+        b = model.branches[name]
+        neural, bblocks = _neural_manifest_and_blocks(b, model_id, prefix=f"{name}.")
+        blocks.extend(bblocks)
+        branches[name] = {
+            "neural": neural,
+            "residual_amplitude_m": float(b.amplitude) if b.amplitude is not None else None,
+            "analytic_lipschitz_bound": float(b.analytic_lipschitz_bound()),
+        }
+    manifest: dict[str, Any] = {
+        "format": "TSLM", "format_version": FORMAT_VERSION,
+        "model_id": model_id,
+        "created_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "units": "metres",
+        "sign_convention": "negative inside solid, zero on surface, positive outside",
+        "coordinate_frame": "local metric frame: x east, y up, z south (metres); q = (p - center) / half_extent",
+        "bounds_min": model.bounds_min.tolist(), "bounds_max": model.bounds_max.tolist(),
+        "center": model.center.tolist(), "half_extent": model.half_extent.tolist(),
+        "kind": "hierarchical_neural_mlp",
+        "formula": "D(p) = D_global(p) + R_medium(p) + R_fine(p)",
+        "active_branches": list(model.active_branches),
+        "stage": model.stage,
+        "branches": branches,
+        "lipschitz": {
+            "type": "sum_of_branch_analytic_bounds",
+            "value": float(model.analytic_lipschitz_bound()),
+            "active_branches": list(model.active_branches),
+            "guaranteed": True,
+            "method": "triangle-inequality sum of each branch's validated analytic Lipschitz bound",
+            "note": "valid upper bound on the combined field gradient magnitude; does not make the field an exact Euclidean SDF",
+        },
+        "uncertainty": {"type": "empirical", "value": None, "guaranteed_error_bound": False,
+                        "note": "empirical uncertainty is not a guaranteed error bound"},
+        "error_metadata": {"validated_error_bound_m": None},
+        "field_classification": {
+            "dominant_field_class": APPROXIMATE_SDF,
+            "is_exact_sdf": False,
+            "output_field": "hierarchical learned signed-distance approximation",
+            "note": "Combined hierarchical field; branches are not individually constrained to unit Eikonal; validity evaluated on the combined field.",
+        },
+        "distance_validity": model_distance_validity_metadata(
+            "neural_mlp", (extra or {}).get("validation_metrics"),
+            bound_validation_method="hierarchical_sum_of_analytic_lipschitz_bounds"),
+        "lod_levels": [],
+        "checksums": {},
+    }
+    if extra:
+        for k, v in extra.items():
+            manifest[k] = v
+    write_tslm(path, manifest, blocks)
+    return read_manifest(path)
+
+
 def export_model(model, path: str | Path, model_id: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Dispatch export by model kind: neural_mlp, symbolic_graph or hybrid."""
+    """Dispatch export by model kind: neural_mlp, symbolic_graph, hybrid or
+    hierarchical_neural_mlp."""
     kind = getattr(model, "kind", None)
     if kind == "neural_mlp" or (kind is None and hasattr(model, "mlp")):
         return export_neural_sdf(model, path, model_id, extra)
@@ -543,4 +628,6 @@ def export_model(model, path: str | Path, model_id: str, extra: dict[str, Any] |
         return export_symbolic_model(model, path, model_id, extra)
     if kind == "hybrid":
         return export_hybrid_model(model, path, model_id, extra)
+    if kind == "hierarchical_neural_mlp":
+        return export_hierarchical_model(model, path, model_id, extra)
     raise ValueError(f"cannot export model of kind {kind!r}")

@@ -194,6 +194,7 @@ def catalog_entries() -> list[dict[str, Any]]:
             "processing_status": "available_local",
             "notes": "",
         },
+        __import__("terrain_learning.datasets.dgt_lidar", fromlist=["dgt_registry_entry"]).dgt_registry_entry(),
         {
             "id": "usgs_3dep_dem",
             "name": "USGS 3DEP elevation (seamless 1/3 and 1 arc-second DEMs)",

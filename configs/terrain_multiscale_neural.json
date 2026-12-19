@@ -1,0 +1,126 @@
+{
+  "name": "terrain_multiscale_neural",
+  "description": "Multiscale feature extraction + feature-aware sampling + hierarchical multi-resolution neural training.",
+  "region": "madeira_central",
+  "seed": 0,
+  "sample_seed": 2,
+  "val_box_local": [
+    2550.0,
+    2550.0,
+    3450.0,
+    3450.0
+  ],
+  "counts": {
+    "surface": 5000,
+    "near": 3000,
+    "interior": 1000,
+    "exterior": 1000,
+    "uniform": 800
+  },
+  "val_counts": {
+    "surface": 800,
+    "near": 500,
+    "interior": 200,
+    "exterior": 200,
+    "uniform": 150
+  },
+  "distance_bands_m": [
+    0.0,
+    1.0,
+    3.0,
+    10.0,
+    30.0,
+    100.0
+  ],
+  "feature_config": {
+    "scales_m": [
+      1.0,
+      2.0,
+      5.0,
+      10.0,
+      25.0,
+      50.0,
+      100.0,
+      250.0
+    ],
+    "primary_scale_m": 25.0,
+    "channel_threshold_cells": 40.0,
+    "cliff_slope_deg": 35.0,
+    "feature_counts": {
+      "mountain_ridges": 400,
+      "valleys": 400,
+      "cliffs": 300,
+      "water_channels": 250,
+      "mountain_peaks": 120
+    }
+  },
+  "neural": {
+    "encoding": "fourier",
+    "fourier": {
+      "num_frequencies": 4,
+      "include_input": true,
+      "sigma": 1.0,
+      "axis_aligned": false,
+      "seed": 0
+    },
+    "mlp": {
+      "width": 64,
+      "depth_hidden": 3,
+      "activation": "silu",
+      "final_scale": 0.5
+    },
+    "seed": 0
+  },
+  "loss": {
+    "lambda_sdf": 1.0,
+    "lambda_eikonal": 0.04,
+    "lambda_normal": 0.08,
+    "lambda_surface": 0.25,
+    "lambda_feature": 0.15,
+    "lambda_multiscale": 0.02,
+    "lambda_curvature": 0.0,
+    "lambda_topology": 0.05,
+    "distance_scale": 100.0,
+    "huber_delta": 8.0,
+    "eikonal_mode": "calibrated",
+    "lambda_eikonal_approx": 1.0,
+    "eikonal_approx_target_gamma": 1.0
+  },
+  "training": {
+    "steps": 1000,
+    "batch_size": 2048,
+    "lr": 0.008,
+    "lr_final_factor": 0.05,
+    "schedule": "cosine",
+    "weight_decay": 0.0001,
+    "grad_clip": 20.0,
+    "decay_start_fraction": 0.15,
+    "eval_every": 100,
+    "early_stopping_patience": 10,
+    "log_every": 200
+  },
+  "sampling": {
+    "strategy": "mixed",
+    "mixture": {
+      "uniform": 0.25,
+      "surface": 0.2,
+      "error": 0.12,
+      "uncertainty": 0.08,
+      "feature": 0.2,
+      "ridge": 0.05,
+      "valley": 0.05,
+      "spatial": 0.05
+    },
+    "error_power": 2.0,
+    "coverage_cell_m": 300.0
+  },
+  "topology_dims": [
+    12,
+    6,
+    12
+  ],
+  "eval_columns": 1000,
+  "feature_columns": 1000,
+  "include_chamfer": true,
+  "cross_region": false
+}

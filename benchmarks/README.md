@@ -79,3 +79,19 @@ needs tens of thousands of steps; the benchmark therefore demonstrates
 conservative vs naive marching on the symbolic graph model (fallback
 Lipschitz + bisection) and on an intentionally ill-conditioned neural fixture
 in the C++ tests (`tests/cpp/tsl_tests.cpp`).
+
+## Terrain realism pass (2026-12-19)
+
+- `scripts/run_realism_experiments.py` runs controlled comparisons A--G on the
+  real 30 m Madeira heightfield (identical held-out block, equal step budgets
+  for A--F, separate reported distillation budget for G) and writes models,
+  metrics, dataset quality reports and LoD validation under
+  `results/realism_controlled/`.
+- `scripts/benchmark_raymarch.py` records CPU single/multi-thread, Vulkan
+  neural inference and full Vulkan GPU ray-marching frames at 1280x720 and
+  1920x1080 (including fused fine+coarse LoD configurations) to
+  `results/raymarch_benchmark.json` / `.md`.
+- `scripts/make_realism_figures.py` regenerates report figures from those
+  recorded artefacts into `docs/figures/`.
+- `scripts/import_dgt_lidar.py` is the explicit DGT planning/import CLI; it
+  never downloads at startup and requires a local catalogue and explicit size cap.

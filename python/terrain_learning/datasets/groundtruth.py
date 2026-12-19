@@ -21,7 +21,7 @@ import json
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -52,6 +52,8 @@ class SampleSet:
     normals: np.ndarray           # (N, 3) float32 unit normals (outward), zeros when unknown
     metadata: dict[str, Any] = field(default_factory=dict)
     field_class: np.ndarray | None = None  # (N,) canonical field classification (derived if omitted)
+    category: np.ndarray | None = None     # (N,) sample category (surface/near_very/ridge/...)
+    curvature: np.ndarray | None = None    # (N,) reference mean-curvature proxy (1/m), 0 when unavailable
 
     def __post_init__(self) -> None:
         n = int(np.asarray(self.points).shape[0])
@@ -62,6 +64,20 @@ class SampleSet:
             if fc.shape[0] != n:
                 raise ValueError(f"field_class length {fc.shape[0]} != sample count {n}")
             self.field_class = fc
+        if self.category is None:
+            self.category = np.asarray(self.target_type, dtype="U32").copy()
+        else:
+            cat = np.asarray(self.category, dtype="U32")
+            if cat.shape[0] != n:
+                raise ValueError(f"category length {cat.shape[0]} != sample count {n}")
+            self.category = cat
+        if self.curvature is None:
+            self.curvature = np.zeros(n, dtype=np.float32)
+        else:
+            cv = np.asarray(self.curvature, dtype=np.float32)
+            if cv.shape[0] != n:
+                raise ValueError(f"curvature length {cv.shape[0]} != sample count {n}")
+            self.curvature = cv
 
     def field_classification(self) -> dict[str, Any]:
         """Summary of canonical field classes present in this sample set."""
@@ -89,7 +105,8 @@ class SampleSet:
             self.points[mask], self.targets[mask], self.target_type[mask],
             self.confidence[mask], self.provenance[mask], self.region[mask], self.split[mask],
             self.eikonal_weight[mask], self.normal_weight[mask], self.normals[mask],
-            dict(self.metadata), self.field_class[mask],
+            dict(self.metadata), self.field_class[mask], self.category[mask],
+            self.curvature[mask],
         )
 
     def save(self, path: str | Path, metadata: dict[str, Any] | None = None) -> Path:
@@ -106,6 +123,8 @@ class SampleSet:
             normal_weight=self.normal_weight.astype(np.float32), normals=self.normals.astype(np.float32),
             metadata_json=np.array(json.dumps(meta)),
             field_class=np.asarray(self.field_class, dtype=FIELD_CLASS_DTYPE),
+            category=np.asarray(self.category, dtype="U32"),
+            curvature=np.asarray(self.curvature, dtype=np.float32),
         )
         return p
 
@@ -122,6 +141,8 @@ class SampleSet:
             normals=d["normals"].astype(np.float32) if "normals" in d.files else np.zeros((len(d["points"]), 3)),
             metadata=meta,
             field_class=d["field_class"].astype(str) if "field_class" in d.files else None,
+            category=d["category"].astype(str) if "category" in d.files else None,
+            curvature=d["curvature"].astype(np.float32) if "curvature" in d.files else None,
         )
 
     @staticmethod
@@ -141,6 +162,8 @@ class SampleSet:
             np.concatenate([s.normals for s in sets], axis=0),
             dict(sets[0].metadata),
             np.concatenate([s.field_class for s in sets], axis=0),
+            np.concatenate([s.category for s in sets], axis=0),
+            np.concatenate([s.curvature for s in sets], axis=0),
         )
 
 
@@ -158,6 +181,7 @@ def translate_samples(samples: SampleSet, translation) -> tuple[SampleSet, dict[
         split=samples.split.copy(), eikonal_weight=samples.eikonal_weight.copy(),
         normal_weight=samples.normal_weight.copy(), normals=samples.normals.copy(),
         metadata=json.loads(json.dumps(samples.metadata)), field_class=samples.field_class.copy(),
+        category=samples.category.copy(), curvature=samples.curvature.copy(),
     )
     for key, sign in (("domain_min", 1.0), ("domain_max", 1.0)):
         if isinstance(out.metadata.get(key), list) and len(out.metadata[key]) == 3:
@@ -202,7 +226,8 @@ def align_samples_domains(samples: SampleSet, target_domain_min, target_domain_m
             region=samples.region.copy(), split=samples.split.copy(),
             eikonal_weight=samples.eikonal_weight.copy(), normal_weight=samples.normal_weight.copy(),
             normals=samples.normals.copy(), metadata=json.loads(json.dumps(samples.metadata)),
-            field_class=samples.field_class.copy())
+            field_class=samples.field_class.copy(), category=samples.category.copy(),
+            curvature=samples.curvature.copy())
         out.metadata["domain_min"] = [float(dst_c[i] - 0.5 * s * src_size[i]) for i in range(3)]
         out.metadata["domain_max"] = [float(dst_c[i] + 0.5 * s * src_size[i]) for i in range(3)]
         return out, {"translation": [float(v) for v in dst_c - s * src_c], "scale": s,
@@ -292,6 +317,84 @@ def domain_box_for_heightfield(hf: Heightfield, relief_margin_below: float = 0.1
             np.array([x1, ymax, z1], dtype=np.float64))
 
 
+def resolution_aware_bands(pixel_size: float, base_bands_m: Sequence[float] | None = None) -> list[float]:
+    """Return resolution-aware physical near-surface distance band edges (m).
+
+    Explicit ``base_bands_m`` are honoured as given (sorted, starting at 0).
+    Otherwise the default bands adapt to the source resolution: fine LiDAR
+    (sub-metre/2 m) gets metric sub-bands (0.5, 1, 3, 10, ...), while coarse
+    30 m DEMs use bands scaled to the pixel (e.g. 0-30-60-120 m).
+    """
+    if base_bands_m is not None:
+        edges = sorted({max(0.0, float(v)) for v in base_bands_m})
+        if not edges or edges[0] != 0.0:
+            edges = [0.0] + edges
+        if len(edges) < 2:
+            raise ValueError("base_bands_m needs at least one positive edge")
+        return edges
+    px = float(pixel_size)
+    if px <= 0:
+        raise ValueError("pixel_size must be positive")
+    if px >= 10.0:
+        edges = [0.0, px, 2.0 * px, 4.0 * px, 8.0 * px]
+    elif px >= 2.0:
+        edges = [0.0, 1.0, 3.0, max(10.0, px), 30.0, 100.0]
+    elif px >= 1.0:
+        edges = [0.0, 0.5, 1.0, 3.0, 10.0, 30.0]
+    else:
+        edges = [0.0, 0.5, 1.0, 3.0, 10.0, 30.0, 100.0]
+    return edges
+
+
+def _band_categories(n_bands: int) -> list[str]:
+    if n_bands <= 0:
+        return []
+    if n_bands == 1:
+        return ["near_medium"]
+    if n_bands == 2:
+        return ["near_very", "near_outer"]
+    cats = ["near_very"] + ["near_medium"] * max(0, n_bands - 2) + ["near_outer"]
+    return cats[:n_bands]
+
+
+def _sample_cells_weighted(hf: Heightfield, n: int, rng: np.random.Generator,
+                           box: tuple[float, float, float, float],
+                           weights: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Sample (x,z) columns weighted by a 2D array over valid cells in box."""
+    x0, z0, x1, z1 = box
+    i0 = max(0, int(math.floor(x0 / hf.pixel_size))); i1 = min(hf.width, int(math.ceil(x1 / hf.pixel_size)))
+    j0 = max(0, int(math.floor(z0 / hf.pixel_size))); j1 = min(hf.height, int(math.ceil(z1 / hf.pixel_size)))
+    if i1 <= i0 or j1 <= j0 or n <= 0:
+        return np.zeros(0), np.zeros(0), np.zeros(0)
+    sub_h = hf.data[j0:j1, i0:i1]
+    sub_w = np.asarray(weights, dtype=np.float64)[j0:j1, i0:i1]
+    ok = np.isfinite(sub_h) & np.isfinite(sub_w) & (sub_w > 0)
+    if not ok.any():
+        return _sample_valid_xz(hf, n, rng, x0, z0, x1, z1) if np.isfinite(sub_h).any() else (np.zeros(0), np.zeros(0), np.zeros(0))
+    flat_w = np.where(ok, sub_w, 0.0).ravel().astype(np.float64)
+    total = float(flat_w.sum())
+    if total <= 0:
+        return np.zeros(0), np.zeros(0), np.zeros(0)
+    probs = flat_w / total
+    pick = rng.choice(flat_w.size, size=n, replace=True, p=probs)
+    jj, ii = np.divmod(pick, i1 - i0)
+    xs = (ii + i0 + rng.random(n)) * hf.pixel_size
+    zs = (jj + j0 + rng.random(n)) * hf.pixel_size
+    xs = np.clip(xs, x0, x1); zs = np.clip(zs, z0, z1)
+    hs = hf.sample(xs, zs)
+    good = np.isfinite(hs)
+    return xs[good], zs[good], hs[good]
+
+
+def _sample_feature_mask_xz(hf: Heightfield, n: int, rng: np.random.Generator,
+                            box: tuple[float, float, float, float],
+                            mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    arr = np.asarray(mask, dtype=np.float64)
+    if arr.shape != (hf.height, hf.width):
+        raise ValueError(f"feature mask shape {arr.shape} != heightfield shape {(hf.height, hf.width)}")
+    return _sample_cells_weighted(hf, n, rng, box, np.where(arr > 0, arr, 0.0))
+
+
 def heightfield_ground_truth(
     hf: Heightfield, region_id: str, split: str,
     n_surface: int = 4000, n_near: int = 3000, n_interior: int = 1500,
@@ -300,6 +403,13 @@ def heightfield_ground_truth(
     max_valid_fraction: float = 0.98,
     sample_box_local: tuple[float, float, float, float] | None = None,
     domain_box_min: np.ndarray | None = None, domain_box_max: np.ndarray | None = None,
+    distance_bands_m: Sequence[float] | None = None,
+    n_surface_curvature: int = 0,
+    feature_masks: dict[str, np.ndarray] | None = None,
+    feature_counts: dict[str, int] | None = None,
+    n_adaptive_error: int = 0, adaptive_error_map: np.ndarray | None = None,
+    n_adaptive_uncertainty: int = 0, adaptive_uncertainty_map: np.ndarray | None = None,
+    stratified_uniform: bool = True,
 ) -> SampleSet:
     """Generate a labelled sample set from a real heightfield.
 
@@ -313,6 +423,13 @@ def heightfield_ground_truth(
     sub-block of the heightfield (used for leakage-free internal validation
     strips).  The domain box defaults to the sub-block's relief; pass
     ``domain_box_min/max`` to share a domain across splits.
+
+    Expanded sample categories (stored per sample in ``SampleSet.category``):
+    surface, surface_curvature, near_very / near_medium / near_outer across
+    resolution-aware physical distance bands (``distance_bands_m``), ridge,
+    valley, cliff, channel, peak (from ``feature_masks`` + ``feature_counts``),
+    adaptive_error, adaptive_uncertainty, interior, exterior,
+    uniform_stratified.  Every category is deterministic for a given seed.
     """
     rng = np.random.default_rng(seed)
     valid_frac = float(np.isfinite(hf.data).mean())
@@ -326,8 +443,20 @@ def heightfield_ground_truth(
         box_min, box_max = domain_box_for_heightfield(hf, box_local=sample_box_local)
     if y_bounds is not None:
         box_min[1], box_max[1] = y_bounds
-    near_band = float(near_band_m if near_band_m is not None else max(2.0 * hf.pixel_size, 20.0))
+    # physical near-surface bands (resolution-aware unless explicitly supplied)
+    if distance_bands_m is not None:
+        bands = resolution_aware_bands(hf.pixel_size, distance_bands_m)
+        bands_source = "explicit_distance_bands_m"
+    elif near_band_m is not None:
+        bands = [0.0, float(near_band_m)]
+        bands_source = "explicit_near_band_m"
+    else:
+        bands = resolution_aware_bands(hf.pixel_size)
+        bands_source = "resolution_aware_default"
+    band_intervals = [(float(bands[i]), float(bands[i + 1])) for i in range(len(bands) - 1) if bands[i + 1] > bands[i] + 1e-12]
+    near_band = float(near_band_m) if near_band_m is not None else float(max(bands[-1], hf.pixel_size))
     margin = max(1.0, 0.02 * (box_max[1] - box_min[1]))
+    box_xz = (bx0, bz0, bx1, bz1)
 
     def sample_xz(n):
         return _sample_valid_xz(hf, n, rng, bx0, bz0, bx1, bz1)
@@ -335,6 +464,7 @@ def heightfield_ground_truth(
     pts: list[np.ndarray] = []
     tgt: list[np.ndarray] = []
     ttype: list[str] = []
+    cat: list[str] = []
     conf: list[np.ndarray] = []
     prov: list[str] = []
     eik_w: list[np.ndarray] = []
@@ -342,34 +472,160 @@ def heightfield_ground_truth(
     nrms: list[np.ndarray] = []
 
     def add(p: np.ndarray, t: np.ndarray, tt: str, c: np.ndarray, pv: str,
-            ew: np.ndarray, nw: np.ndarray, nn: np.ndarray) -> None:
+            ew: np.ndarray, nw: np.ndarray, nn: np.ndarray, category: str) -> None:
         if p.shape[0] == 0:
             return
-        pts.append(p); tgt.append(t); ttype.extend([tt] * p.shape[0]); conf.append(c)
+        pts.append(p); tgt.append(t); ttype.extend([tt] * p.shape[0])
+        cat.extend([category] * p.shape[0]); conf.append(c)
         prov.extend([pv] * p.shape[0]); eik_w.append(ew); nrm_w.append(nw); nrms.append(nn)
+
+    def add_surface_columns(xs: np.ndarray, zs: np.ndarray, category: str,
+                            confidence: float = 1.0, provenance: str = "observed") -> None:
+        if xs.size == 0:
+            return
+        _, gx, gz = hf.sample_with_gradient(xs, zs)
+        hs = hf.sample(xs, zs)
+        ok = np.isfinite(hs)
+        xs, zs, hs, gx, gz = xs[ok], zs[ok], hs[ok], gx[ok], gz[ok]
+        if xs.size == 0:
+            return
+        n = xs.size
+        p = np.stack([xs, hs, zs], axis=1)
+        nrm = np.stack([-gx, np.ones(n), -gz], axis=1)
+        nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+        add(p, np.zeros(n), "approx_heightfield", np.ones(n) * confidence, provenance,
+            np.ones(n), np.ones(n), nrm, category)
+
+    def curvature_at(xs: np.ndarray, zs: np.ndarray) -> np.ndarray:
+        """Reference mean-curvature proxy of the heightfield at (x,z) columns."""
+        if xs.size == 0:
+            return np.zeros(0, dtype=np.float64)
+        eps = hf.pixel_size
+        h0, gx0, gz0 = hf.sample_with_gradient(xs, zs)
+        hxp, gxp, _ = hf.sample_with_gradient(xs + eps, zs)
+        hxm, _, _ = hf.sample_with_gradient(xs - eps, zs)
+        hzp, _, gzp = hf.sample_with_gradient(xs, zs + eps)
+        hzm, _, _ = hf.sample_with_gradient(xs, zs - eps)
+        _, _, gzm = hf.sample_with_gradient(xs, zs - eps)
+        _, gxm, _ = hf.sample_with_gradient(xs - eps, zs)
+        hxx = (gxp - gxm) / (2.0 * eps)
+        hzz = (gzp - gzm) / (2.0 * eps)
+        gzp_x = hf.sample_with_gradient(xs + eps, zs)[2]
+        gzm_x = hf.sample_with_gradient(xs - eps, zs)[2]
+        hxz = (gzp_x - gzm_x) / (2.0 * eps)
+        p2 = gx0 * gx0 + gz0 * gz0
+        num = (1.0 + gz0 * gz0) * hxx - 2.0 * gx0 * gz0 * hxz + (1.0 + gx0 * gx0) * hzz
+        curv = -num / (2.0 * (1.0 + p2) ** 1.5)
+        return np.where(np.isfinite(curv), curv, 0.0)
 
     # --- surface samples -------------------------------------------------
     xs, zs, hs = sample_xz(n_surface)
-    n = xs.size
-    _, gx, gz = hf.sample_with_gradient(xs, zs)
-    p = np.stack([xs, hs, zs], axis=1)
-    nrm = np.stack([-gx, np.ones(n), -gz], axis=1)
-    nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
-    add(p, np.zeros(n), "approx_heightfield", np.ones(n), "observed",
-        np.ones(n), np.ones(n), nrm)
+    if xs.size:
+        _, gx, gz = hf.sample_with_gradient(xs, zs)
+        p = np.stack([xs, hs, zs], axis=1)
+        nrm = np.stack([-gx, np.ones(xs.size), -gz], axis=1)
+        nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+        add(p, np.zeros(xs.size), "approx_heightfield", np.ones(xs.size), "observed",
+            np.ones(xs.size), np.ones(xs.size), nrm, "surface")
 
-    # --- near-surface samples along the normal ----------------------------
-    if n_near > 0:
-        xs, zs, hs = sample_xz(n_near)
+    # --- curvature-weighted surface samples ------------------------------
+    if n_surface_curvature > 0:
+        H = np.asarray(hf.data, dtype=np.float64)
+        gy_grad, gx_grad = np.gradient(H, hf.pixel_size, edge_order=1)
+        gy2_y, gyx = np.gradient(gy_grad, hf.pixel_size, edge_order=1)
+        gyx2, gx2_x = np.gradient(gx_grad, hf.pixel_size, edge_order=1)
+        curv = np.sqrt(np.nan_to_num(gx2_x, nan=0.0) ** 2 + np.nan_to_num(gy2_y, nan=0.0) ** 2 + 2.0 * np.nan_to_num(gyx, nan=0.0) ** 2)
+        curv[~np.isfinite(H)] = np.nan
+        xs, zs, _ = _sample_cells_weighted(hf, n_surface_curvature, rng, box_xz,
+                                           np.where(np.isfinite(curv), curv * curv + 1e-12, 0.0))
+        add_surface_columns(xs, zs, "surface_curvature", 1.0)
+
+    # --- feature-targeted surface samples --------------------------------
+    feature_categories = {"mountain_ridges": "ridge", "ridges": "ridge", "mountain_peaks": "peak",
+                          "peaks": "peak", "valleys": "valley", "ravines": "ravine",
+                          "cliffs": "cliff", "escarpments": "escarpment",
+                          "erosion_channels": "channel", "water_channels": "channel",
+                          "channels": "channel", "depressions": "depression",
+                          "rocky_terrain": "rocky", "flat_plains": "flat_plain"}
+    feature_masks = feature_masks or {}
+    feature_counts = feature_counts or {}
+    feature_samples_meta: dict[str, int] = {}
+    for mask_name, mask_arr in feature_masks.items():
+        canonical = feature_categories.get(str(mask_name), str(mask_name))
+        count = int(feature_counts.get(str(mask_name), feature_counts.get(canonical, 0)))
+        if count <= 0:
+            continue
+        xs_f, zs_f, _ = _sample_feature_mask_xz(hf, count, rng, box_xz, mask_arr)
+        if xs_f.size:
+            add_surface_columns(xs_f, zs_f, canonical, 1.0)
+            feature_samples_meta[str(mask_name)] = int(xs_f.size)
+
+    # --- near-surface samples across resolution-aware bands ---------------
+    if n_near > 0 and band_intervals:
+        nb = len(band_intervals)
+        per = np.full(nb, n_near // nb, dtype=int)
+        per[: n_near % nb] += 1
+        cats = _band_categories(nb)
+        for bi, ((lo, hi), count) in enumerate(zip(band_intervals, per)):
+            if count <= 0:
+                continue
+            xs, zs, hs = sample_xz(int(count))
+            n = xs.size
+            _, gx, gz = hf.sample_with_gradient(xs, zs)
+            nrm = np.stack([-gx, np.ones(n), -gz], axis=1)
+            nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+            base = np.stack([xs, hs, zs], axis=1)
+            # equal split of positive/negative normal offsets inside the band
+            mag = rng.uniform(lo, hi, size=n)
+            sign = np.where(np.arange(n) % 2 == 0, 1.0, -1.0)
+            offs = mag * sign
+            p = base + nrm * offs[:, None]
+            inside = np.ones(n, dtype=bool)
+            for ax in range(3):
+                inside &= (p[:, ax] >= box_min[ax]) & (p[:, ax] <= box_max[ax])
+            p, nrm, offs = p[inside], nrm[inside], offs[inside]
+            t = hf.approx_sdf(p)
+            ok = np.isfinite(t)
+            p, t, nrm, offs = p[ok], t[ok], nrm[ok], offs[ok]
+            n = p.shape[0]
+            if n == 0:
+                continue
+            norm_scale = max(hi, 1e-6)
+            w = 0.5 + 0.5 * np.exp(-(np.abs(offs) / norm_scale) ** 2)
+            add(p, t, "approx_heightfield", w, "observed",
+                0.6 + 0.4 * np.exp(-(np.abs(offs) / norm_scale) ** 2), np.ones(n), nrm, cats[bi])
+
+    # --- adaptive error / uncertainty samples ----------------------------
+    for count, weight_map, category, default_mode in (
+        (n_adaptive_error, adaptive_error_map, "adaptive_error", "error"),
+        (n_adaptive_uncertainty, adaptive_uncertainty_map, "adaptive_uncertainty", "uncertainty"),
+    ):
+        if count <= 0:
+            continue
+        weights = None
+        if weight_map is not None:
+            wm = np.asarray(weight_map, dtype=np.float64)
+            if wm.shape != (hf.height, hf.width):
+                raise ValueError(f"adaptive map shape {wm.shape} != heightfield shape {(hf.height, hf.width)}")
+            weights = np.where(np.isfinite(wm) & (wm > 0), wm, 0.0)
+        if weights is None or not (weights > 0).any():
+            # fall back to local curvature/gradient variation as a deterministic
+            # proxy when no model error/uncertainty map is available
+            H = np.asarray(hf.data, dtype=np.float64)
+            gy_g, gx_g = np.gradient(H, hf.pixel_size, edge_order=1)
+            weights = np.sqrt(np.nan_to_num(gx_g, nan=0.0) ** 2 + np.nan_to_num(gy_g, nan=0.0) ** 2)
+            weights = np.where(np.isfinite(H) & (weights > 0), weights ** 2 + 1e-12, 0.0)
+        xs, zs, hs = _sample_cells_weighted(hf, count, rng, box_xz, weights)
         n = xs.size
+        if n == 0:
+            continue
         _, gx, gz = hf.sample_with_gradient(xs, zs)
         nrm = np.stack([-gx, np.ones(n), -gz], axis=1)
         nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
         base = np.stack([xs, hs, zs], axis=1)
-        offs = rng.uniform(-near_band, near_band, size=(n, 1))
-        sign = np.where(offs[:, 0] >= 0, 1.0, -1.0)[:, None]
-        p = base + nrm * offs
-        # keep inside the domain box
+        band_hi = band_intervals[0][1] if band_intervals else near_band
+        offs = rng.uniform(-band_hi, band_hi, size=n)
+        p = base + nrm * offs[:, None]
         inside = np.ones(n, dtype=bool)
         for ax in range(3):
             inside &= (p[:, ax] >= box_min[ax]) & (p[:, ax] <= box_max[ax])
@@ -377,11 +633,10 @@ def heightfield_ground_truth(
         t = hf.approx_sdf(p)
         ok = np.isfinite(t)
         p, t, nrm, offs = p[ok], t[ok], nrm[ok], offs[ok]
-        n = p.shape[0]
-        # confidence decays gently away from the surface, still observed data
-        w = 0.5 + 0.5 * np.exp(-(offs[:, 0] / max(near_band, 1e-6)) ** 2)
-        add(p, t, "approx_heightfield", w, "observed",
-            0.6 + 0.4 * np.exp(-(offs[:, 0] / max(near_band, 1e-6)) ** 2), np.ones(n), nrm)
+        if p.shape[0] == 0:
+            continue
+        add(p, t, "approx_heightfield", np.full(p.shape[0], 0.75, dtype=np.float32), "observed",
+            np.full(p.shape[0], 0.8), np.ones(p.shape[0]), nrm, category)
 
     # --- interior (below surface) samples ---------------------------------
     if n_interior > 0:
@@ -397,7 +652,7 @@ def heightfield_ground_truth(
         p, t = p[ok], t[ok]
         n = p.shape[0]
         add(p, t, "approx_heightfield", np.ones(n) * 0.9, "observed",
-            np.ones(n) * 0.15, np.zeros(n), np.zeros((n, 3)))
+            np.ones(n) * 0.15, np.zeros(n), np.zeros((n, 3)), "interior")
 
     # --- exterior (above surface) samples ---------------------------------
     if n_exterior > 0:
@@ -413,21 +668,40 @@ def heightfield_ground_truth(
         p, t = p[ok], t[ok]
         n = p.shape[0]
         add(p, t, "approx_heightfield", np.ones(n) * 0.9, "observed",
-            np.ones(n) * 0.15, np.zeros(n), np.zeros((n, 3)))
+            np.ones(n) * 0.15, np.zeros(n), np.zeros((n, 3)), "exterior")
 
-    # --- uniform volume samples (general coverage) ------------------------
+    # --- stratified volume samples (general coverage) ---------------------
     if n_uniform > 0:
-        cand = np.stack([rng.uniform(bx0, bx1, size=n_uniform), rng.uniform(box_min[1], box_max[1], size=n_uniform), rng.uniform(bz0, bz1, size=n_uniform)], axis=1)
+        if stratified_uniform:
+            k = int(math.ceil(math.sqrt(n_uniform)))
+            gx_i = np.arange(k) + 0.5
+            gz_i = np.arange(k) + 0.5
+            grid_x, grid_z = np.meshgrid(gx_i, gz_i)
+            xs = bx0 + (grid_x.ravel()[:n_uniform] + rng.uniform(-0.5, 0.5, n_uniform)) * (bx1 - bx0) / k
+            zs = bz0 + (grid_z.ravel()[:n_uniform] + rng.uniform(-0.5, 0.5, n_uniform)) * (bz1 - bz0) / k
+            ys = rng.uniform(box_min[1], box_max[1], n_uniform)
+            cand = np.stack([xs, ys, zs], axis=1)
+            cat_u = "uniform_stratified"
+        else:
+            cand = np.stack([rng.uniform(bx0, bx1, size=n_uniform),
+                             rng.uniform(box_min[1], box_max[1], size=n_uniform),
+                             rng.uniform(bz0, bz1, size=n_uniform)], axis=1)
+            cat_u = "uniform"
         t = hf.approx_sdf(cand)
         ok = np.isfinite(t)
         cand, t = cand[ok], t[ok]
         n = cand.shape[0]
         add(cand, t, "approx_heightfield", np.ones(n) * 0.8, "observed",
-            np.ones(n) * 0.1, np.zeros(n), np.zeros((n, 3)))
+            np.ones(n) * 0.1, np.zeros(n), np.zeros((n, 3)), cat_u)
 
     points = np.concatenate(pts, axis=0)
     targets = np.concatenate(tgt, axis=0)
     n_total = points.shape[0]
+    sample_curvature = curvature_at(points[:, 0], points[:, 2]).astype(np.float32)
+    cat_arr = np.asarray(cat, dtype="U32")
+    category_counts: dict[str, int] = {}
+    for c in cat_arr.tolist():
+        category_counts[c] = category_counts.get(c, 0) + 1
     s = SampleSet(
         points=points, targets=targets,
         target_type=np.asarray(ttype, dtype="U24"),
@@ -447,6 +721,28 @@ def heightfield_ground_truth(
             "domain_min": box_min.tolist(), "domain_max": box_max.tolist(),
             "sample_box_local": [float(bx0), float(bz0), float(bx1), float(bz1)],
             "near_band_m": near_band,
+            "distance_bands_m": [float(v) for v in bands],
+            "near_band_intervals_m": [[float(a), float(b)] for a, b in band_intervals],
+            "bands_source": bands_source,
+            "resolution_aware_bands": bool(distance_bands_m is None and near_band_m is None),
+            "feature_masks_used": sorted(str(k) for k in feature_masks.keys()),
+            "feature_sample_counts": feature_samples_meta,
+            "adaptive_error_map_used": bool(adaptive_error_map is not None),
+            "adaptive_uncertainty_map_used": bool(adaptive_uncertainty_map is not None),
+            "category_counts": category_counts,
+            "sampling_config": {
+                "seed": int(seed), "counts_requested": {
+                    "surface": int(n_surface), "surface_curvature": int(n_surface_curvature),
+                    "near": int(n_near), "interior": int(n_interior),
+                    "exterior": int(n_exterior), "uniform": int(n_uniform),
+                    "adaptive_error": int(n_adaptive_error),
+                    "adaptive_uncertainty": int(n_adaptive_uncertainty),
+                    "feature_counts": dict(feature_counts),
+                },
+                "distance_bands_m": [float(v) for v in bands],
+                "bands_source": bands_source,
+                "stratified_uniform": bool(stratified_uniform),
+            },
             "heightfield": hf.stats(),
             "heightfield_bounds_utm": list(hf.bounds_utm),
             "epsg": hf.epsg,
@@ -460,11 +756,134 @@ def heightfield_ground_truth(
                 "approximation_error_estimate": None,
             },
         },
+        category=cat_arr, curvature=sample_curvature,
     )
     s.metadata["counts"] = {
         "surface": int(n_surface if n_surface else 0), "total": n_total,
+        "by_category": category_counts,
     }
     return s
+
+
+def dataset_quality_report(samples: SampleSet, *, include_arrays: bool = False) -> dict[str, Any]:
+    """Comprehensive quality report for a generated training sample set."""
+    meta = dict(samples.metadata or {})
+    pts = np.asarray(samples.points, dtype=np.float64)
+    tgt = np.asarray(samples.targets, dtype=np.float64)
+    n = len(samples)
+    cat = np.asarray(samples.category, dtype=str)
+    cats, cat_counts = np.unique(cat, return_counts=True) if n else (np.array([]), np.array([]))
+    tt, tt_counts = np.unique(samples.target_type, return_counts=True) if n else (np.array([]), np.array([]))
+    prov, prov_counts = np.unique(samples.provenance, return_counts=True) if n else (np.array([]), np.array([]))
+    finite_pts = np.isfinite(pts).all(axis=1)
+    finite_tgt = np.isfinite(tgt)
+    conf = np.asarray(samples.confidence, dtype=np.float64)
+    nrm = np.asarray(samples.normals, dtype=np.float64)
+    nw = np.asarray(samples.normal_weight, dtype=np.float64)
+    nrm_norm = np.linalg.norm(nrm, axis=1)
+    valid_norm = (nw > 0) & finite_pts
+
+    def dist_stats(a):
+        a = np.asarray(a, dtype=np.float64)
+        a = a[np.isfinite(a)]
+        if a.size == 0:
+            return {"count": 0}
+        return {"count": int(a.size), "min": float(a.min()), "mean": float(a.mean()),
+                "median": float(np.median(a)), "p95": float(np.percentile(a, 95)),
+                "max": float(a.max())}
+
+    report: dict[str, Any] = {
+        "schema_version": 1,
+        "region": meta.get("region"), "split": meta.get("split"),
+        "source": {
+            "region": meta.get("region"), "split": meta.get("split"),
+            "source_type": meta.get("source_type"), "provenance": meta.get("provenance"),
+            "source_id": meta.get("source_id"), "source_checksums": meta.get("source_checksums", meta.get("heightfield", {}).get("sha256")),
+            "epsg": meta.get("epsg"), "vertical_reference": meta.get("vertical_reference"),
+            "resolution_m": meta.get("heightfield", {}).get("pixel_size_m", meta.get("pixel_size_m")),
+            "bounds_utm": meta.get("heightfield_bounds_utm"),
+            "field_classification": meta.get("field_classification"),
+            "target_type": meta.get("target_type", sorted(set(samples.target_type.tolist()))),
+        },
+        "counts": {
+            "total": int(n), "finite_points": int(finite_pts.sum()), "finite_targets": int(finite_tgt.sum()),
+            "invalid_points": int((~finite_pts).sum()), "missing_targets": int((~finite_tgt).sum()),
+            "by_category": {str(k): int(v) for k, v in zip(cats.tolist(), cat_counts.tolist())},
+            "by_target_type": {str(k): int(v) for k, v in zip(tt.tolist(), tt_counts.tolist())},
+            "by_provenance": {str(k): int(v) for k, v in zip(prov.tolist(), prov_counts.tolist())},
+        },
+        "distributions": {
+            "confidence": dist_stats(conf),
+            "target_abs_m": dist_stats(np.abs(tgt)),
+            "target_signed_m": dist_stats(tgt),
+            "eikonal_weight": dist_stats(samples.eikonal_weight),
+            "normal_weight": dist_stats(nw),
+            "normal_unit_norm_error": dist_stats(np.abs(nrm_norm[valid_norm] - 1.0)) if valid_norm.any() else {"count": 0},
+            "normal_quality": {
+                "normal_samples": int(valid_norm.sum()),
+                "unit_norm_fraction_within_1e-3": float(np.mean(np.abs(nrm_norm[valid_norm] - 1.0) <= 1e-3)) if valid_norm.any() else 0.0,
+                "outward_uphill_fraction": float(np.mean(nrm[valid_norm, 1] > 0)) if valid_norm.any() else 0.0,
+            },
+            "spatial_bounds": {"min": pts.min(axis=0).tolist() if n else None,
+                               "max": pts.max(axis=0).tolist() if n else None},
+            "feature_distribution": meta.get("feature_sample_counts", {}),
+        },
+        "sampling_configuration": meta.get("sampling_config", {
+            "seed": meta.get("seed"), "distance_bands_m": meta.get("distance_bands_m"),
+            "bands_source": meta.get("bands_source"), "near_band_m": meta.get("near_band_m"),
+        }),
+        "feature_masks_used": meta.get("feature_masks_used", []),
+        "provenance": meta,
+    }
+    if include_arrays:
+        report["arrays"] = {"points": pts, "targets": tgt, "category": cat}
+    return report
+
+
+def save_dataset_quality_report(samples: SampleSet, run_dir: str | Path, *,
+                                prefix: str = "dataset_quality") -> dict[str, Any]:
+    """Write JSON quality report and optional PNG distribution heatmaps."""
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    report = dataset_quality_report(samples)
+    (run_dir / f"{prefix}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    out: dict[str, Any] = {"json": str(run_dir / f"{prefix}.json"), "heatmaps": {}}
+    # optional visualizations (matplotlib or PIL)
+    try:
+        from PIL import Image
+        pts = np.asarray(samples.points, dtype=np.float64)
+        if len(pts) > 0:
+            valid = np.isfinite(pts).all(axis=1)
+            x = pts[valid, 0]; z = pts[valid, 2]
+            xmin, xmax = float(x.min()), float(x.max()) if x.size else (0.0, 1.0)
+            zmin, zmax = float(z.min()), float(z.max()) if z.size else (0.0, 1.0)
+            res = 96
+            ix = np.clip(((x - xmin) / max(xmax - xmin, 1e-9) * (res - 1)).astype(int), 0, res - 1)
+            iz = np.clip(((z - zmin) / max(zmax - zmin, 1e-9) * (res - 1)).astype(int), 0, res - 1)
+            grid = np.zeros((res, res), dtype=np.float64)
+            np.add.at(grid, (iz, ix), 1.0)
+            count_img = grid / max(grid.max(), 1.0)
+            rgb = np.stack([np.clip(count_img * 3.0, 0, 1), np.clip(count_img * 1.5, 0, 1) * 0.8,
+                            (1 - count_img) * 0.35], axis=-1)
+            count_path = run_dir / f"{prefix}_sample_density.png"
+            Image.fromarray((rgb * 255).astype(np.uint8), mode="RGB").save(count_path)
+            out["heatmaps"]["sample_density"] = str(count_path)
+            # target-distance heatmap (mean |target| per cell)
+            tgt = np.abs(np.asarray(samples.targets, dtype=np.float64)[valid])
+            sum_t = np.zeros((res, res)); cnt = np.zeros((res, res))
+            np.add.at(sum_t, (iz, ix), np.where(np.isfinite(tgt), tgt, 0.0))
+            np.add.at(cnt, (iz, ix), np.where(np.isfinite(tgt), 1.0, 0.0))
+            mean_t = np.where(cnt > 0, sum_t / np.maximum(cnt, 1.0), 0.0)
+            norm_t = mean_t / max(float(np.percentile(mean_t[cnt > 0], 95)) if (cnt > 0).any() else 1.0, 1e-9)
+            norm_t = np.clip(norm_t, 0, 1)
+            rgb2 = np.stack([norm_t, np.clip(1.0 - np.abs(norm_t - 0.5) * 2, 0, 1) * 0.7,
+                             (1 - norm_t) * 0.8], axis=-1)
+            target_path = run_dir / f"{prefix}_distance_distribution.png"
+            Image.fromarray((rgb2 * 255).astype(np.uint8), mode="RGB").save(target_path)
+            out["heatmaps"]["distance_distribution"] = str(target_path)
+    except Exception as exc:
+        out["heatmap_error"] = str(exc)
+    return out
 
 
 def heightfield_conversion_error(hf: Heightfield, n_queries: int = 800, seed: int = 0,

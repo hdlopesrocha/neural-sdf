@@ -10,12 +10,44 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
     MarchResult result;
     const Vec3f dir = normalize(directionIn);
     const Vec3f origin = originIn;
-    const bool validated = model.validatedLipschitz();
-    float L = validated ? model.lipschitzBound() : std::max(s.fallbackLipschitz, 1e-3f);
+    const bool modelValidated = model.validatedLipschitz();
+    const bool useLocal = static_cast<bool>(s.localLipschitz) &&
+                          (modelValidated || s.localLipschitzCertified);
+    const bool validated = modelValidated || (useLocal && s.localLipschitzCertified && !modelValidated);
+    float L = modelValidated ? model.lipschitzBound() : std::max(s.fallbackLipschitz, 1e-3f);
     if (!(L > 0.0f) || !std::isfinite(L)) L = std::max(s.fallbackLipschitz, 1e-3f);
     float stepScale = validated ? std::clamp(s.stepScale, 0.05f, 1.0f)
                                 : std::clamp(s.fallbackStepScale, 0.01f, 0.5f);
     if (!validated) result.flags |= kMarchUncertainLipschitz | kMarchEmpiricalOnlyMetadata;
+    auto localL = [&](const Vec3f& q) -> float {
+        if (useLocal) {
+            float lp = s.localLipschitz(q);
+            if (std::isfinite(lp) && lp > 0.0f) return std::max(lp, 1e-3f);
+        }
+        return L;
+    };
+    auto cellClamp = [&](const Vec3f& q, float step) -> float {
+        if (s.cellSize <= 0.0f) return step;
+        const Box3f b = model.bounds();
+        float best = step;
+        const float cs = s.cellSize;
+        for (int a = 0; a < 3; ++a) {
+            const float dd = dir[a];
+            if (std::fabs(dd) < 1e-9f) continue;
+            const float rel = (q[a] - b.min[a]) / cs;
+            float bound;
+            if (dd > 0.0f) bound = (std::floor(rel) + 1.0f) * cs + b.min[a];
+            else bound = std::floor(rel) * cs + b.min[a];
+            float dt = (bound - q[a]) / dd;
+            if (!(dt > 1e-6f)) {
+                // on/near boundary moving outward: advance to next boundary
+                if (dd > 0.0f) dt = ((std::floor(rel) + 1.0f) * cs + b.min[a] - q[a]) / dd;
+                else dt = ((std::floor(rel) - 1.0f) * cs + b.min[a] - q[a]) / dd;
+            }
+            if (dt > 1e-5f) best = std::min(best, dt);
+        }
+        return std::max(best, 0.0f);
+    };
 
     // Intersect the ray with the model bounds to get a valid [t0, t1] interval.
     const Box3f b = model.bounds();
@@ -83,9 +115,11 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
             stepScale = std::clamp(s.fallbackStepScale, 0.01f, 0.5f);
             result.flags |= kMarchUncertainLipschitz | kMarchEmpiricalOnlyMetadata | kMarchEmpiricalFallback;
         }
-        float step = stepScale * std::fabs(d) / L;
+        const float Lnow = switchedFallback ? L : localL(p);
+        float step = stepScale * std::fabs(d) / Lnow;
         step = std::min(step, s.maxStep);
         step = std::min(step, t1 - t);
+        if (!switchedFallback) step = cellClamp(p, step);
         if (step < 1e-6f) step = std::min(1e-6f, std::max(t1 - t, 0.0f));
         const float nextT = t + step;
         const Vec3f nextP = origin + dir * nextT;
@@ -161,6 +195,26 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
     if (steps >= s.maxSteps) result.flags |= kMarchBudgetExhausted;
     else result.flags |= kMarchRayExitedBounds;
     return result;
+}
+
+Vec3f estimateNormal(const Model& model, const Vec3f& p, const MarchSettings& settings,
+                     float pixelFootprintMeters, float* usedEps) {
+    const Box3f b = model.bounds();
+    const Vec3f ext = b.max - b.min;
+    const float scale = std::max({ext.x, ext.y, ext.z, 1e-3f});
+    float eps = pixelFootprintMeters > 0.0f
+                    ? std::max(0.5f * pixelFootprintMeters, 1e-4f * scale)
+                    : 1e-3f * scale;
+    eps = std::clamp(eps, std::max(settings.normalEpsilonMin, 1e-5f),
+                     std::max(settings.normalEpsilonMax, settings.normalEpsilonMin + 1e-5f));
+    if (usedEps) *usedEps = eps;
+    const float dx = model.eval(Vec3f{p.x + eps, p.y, p.z}) - model.eval(Vec3f{p.x - eps, p.y, p.z});
+    const float dy = model.eval(Vec3f{p.x, p.y + eps, p.z}) - model.eval(Vec3f{p.x, p.y - eps, p.z});
+    const float dz = model.eval(Vec3f{p.x, p.y, p.z + eps}) - model.eval(Vec3f{p.x, p.y, p.z - eps});
+    Vec3f n{dx, dy, dz};
+    const float len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+    if (!(len > 1e-12f) || !std::isfinite(len)) return Vec3f{0.0f, 1.0f, 0.0f};
+    return n * (1.0f / len);
 }
 
 }  // namespace tsl

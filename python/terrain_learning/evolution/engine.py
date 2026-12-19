@@ -322,21 +322,44 @@ class EvolutionEngine:
         # additional regions in their shared local coordinate frame; the
         # held-out validation split remains the primary region's block.
         train_regions = list(self.cfg.get("train_regions", [self.region_id]))
+        self._vertical_reference_info = {"primary_region": self.region_id}
         if len(train_regions) > 1:
             dmin_align = np.asarray(train.metadata["domain_min"], dtype=np.float64)
             dmax_align = np.asarray(train.metadata["domain_max"], dtype=np.float64)
             parts = [train]
+            try:
+                primary_v = load_region(self.region_id).metadata.get("vertical_reference")
+            except Exception:
+                primary_v = None
+            extra_verticals = {}
             for extra_region in train_regions[1:]:
                 if str(extra_region) == str(self.region_id):
                     continue
                 tr_extra, _ = small_evolution_samples(
                     str(extra_region), val_box=vb,
                     cache_tag=self.cfg.get("generalisation_sample_cache_tag", "evolution_small"))
+                try:
+                    ev = load_region(str(extra_region)).metadata.get("vertical_reference")
+                except Exception:
+                    ev = None
+                extra_verticals[str(extra_region)] = ev
+                if (primary_v and ev and str(primary_v).strip().lower() != str(ev).strip().lower()
+                        and not bool(self.cfg.get("allow_vertical_reference_mismatch", False))):
+                    raise ValueError(
+                        f"multi-region training would combine incompatible vertical references: "
+                        f"{self.region_id}={primary_v!r}, {extra_region}={ev!r}; convert explicitly "
+                        "or set allow_vertical_reference_mismatch=true to record/handle the uncertainty")
                 align_mode = str(self.cfg.get("cross_region_alignment", "translate"))
                 if align_mode != "none":
                     from ..datasets.groundtruth import align_samples_domains
                     tr_extra, _align_info = align_samples_domains(tr_extra, dmin_align, dmax_align, mode=align_mode)
                 parts.append(tr_extra)
+            self._vertical_reference_info.update({
+                "primary_vertical_reference": primary_v,
+                "region_vertical_references": extra_verticals,
+                "allow_vertical_reference_mismatch": bool(self.cfg.get("allow_vertical_reference_mismatch", False)),
+                "note": "no implicit vertical datum conversion is performed; mismatches require explicit handling",
+            })
             if len(parts) > 1:
                 train = SampleSet.concat(parts)
         self._train_regions = train_regions

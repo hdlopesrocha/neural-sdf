@@ -107,9 +107,14 @@ class Trainer:
             rec = {"step": global_step, "lr": lr, "grad_norm": float(grad_norm), **breakdown.values}
             if log_every and (global_step % log_every == 0 or local == n_steps - 1):
                 self.history.append(rec)
-                log.info("step %d/%d lr=%.3e total=%.5g sdf=%.5g eik=%.4g gn=%.3f",
+                extra = " ".join(
+                    f"{k}={rec[k]:.4g}" for k in ("surface", "curvature", "feature", "multiscale",
+                                                 "gradient_consistency", "topology")
+                    if k in rec and float(rec[k]) != 0.0)
+                log.info("step %d/%d lr=%.3e total=%.5g sdf=%.5g eik=%.4g gn=%.3f%s",
                          global_step, total, lr, rec["total"], rec.get("sdf", float("nan")),
-                         rec.get("eikonal", float("nan")), rec.get("grad_norm_mean", float("nan")))
+                         rec.get("eikonal", float("nan")), rec.get("grad_norm_mean", float("nan")),
+                         (" " + extra) if extra else "")
             if val_fn is not None and eval_every > 0 and ((global_step + 1) % eval_every == 0 or local == n_steps - 1):
                 metric, details = val_fn()
                 improved = metric < self.best_metric - 1e-12

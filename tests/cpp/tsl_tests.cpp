@@ -942,6 +942,210 @@ void testVulkan(const Json& fixtures) {
     }
 }
 
+
+void testRendererAndMarchRefinements(const Json& fixtures) {
+    // ---- adaptive normal epsilon and local Lipschitz / cell traversal -----
+    Model neural;
+    std::string err;
+    const bool loaded = neural.load(fixturePath("tiny_neural.tslm"), &err);
+    check(loaded, "renderer test loads tiny neural model: " + err);
+    Model slab;
+    check(slab.load(fixturePath("thin_slab.tslm"), &err), "renderer test loads thin slab: " + err);
+    MarchSettings ms;
+    float epsNear = 0.0f, epsFar = 0.0f;
+    const Vec3f p{50.0f, 20.0f, 50.0f};
+    Vec3f nNear = estimateNormal(neural, p, ms, 0.1f, &epsNear);
+    Vec3f nFar = estimateNormal(neural, p, ms, 500.0f, &epsFar);
+    check(std::isfinite(nNear.x) && std::isfinite(nNear.y) && std::isfinite(nNear.z) &&
+          std::isfinite(nFar.x) && std::isfinite(nFar.y) && std::isfinite(nFar.z),
+          "adaptive normal finite");
+    const float len = std::sqrt(nNear.x * nNear.x + nNear.y * nNear.y + nNear.z * nNear.z);
+    check(std::fabs(len - 1.0f) < 1e-4f, "adaptive normal is unit length");
+    check(epsFar > epsNear, "adaptive normal epsilon grows with pixel footprint");
+    check(epsNear >= ms.normalEpsilonMin - 1e-6f && epsFar <= ms.normalEpsilonMax + 1e-6f,
+          "adaptive normal epsilon respects configured bounds");
+
+    MarchSettings m2;
+    m2.fallbackLipschitz = 2.0f;
+    m2.fallbackStepScale = 0.3f;
+    m2.maxSteps = 400;
+    m2.cellSize = 4.0f;
+    int localCalls = 0;
+    m2.localLipschitz = [&](const Vec3f&) { localCalls++; return 1.5f; };
+    m2.localLipschitzCertified = true;
+    MarchResult slabR = marchRay(slab, Vec3f{5.0f, 100.0f, 5.0f}, Vec3f{0, -1, 0}, m2);
+    check(slabR.hit, "cell-clamped local-Lipschitz march hits thin slab");
+    check(localCalls > 0, "local Lipschitz callback used");
+    check((slabR.flags & kMarchVerified) != 0, "thin slab hit verified");
+
+    // ---- full Vulkan ray-marching renderer (CPU/GPU consistency checks) ---
+    if (!VulkanInference::available()) {
+        skip("Vulkan core not compiled in (renderer)");
+        return;
+    }
+    VulkanInference vk;
+    VulkanSelectOptions sel;
+    sel.allowCpuDevices = true;
+    if (!vk.initialize("", &err, sel)) {
+        skip("Vulkan device initialization failed (renderer): " + err);
+        return;
+    }
+    if (!vk.renderAvailable()) {
+        skip("terrain_render.spv render pipeline unavailable");
+        vk.shutdown();
+        return;
+    }
+    VulkanInference::RenderOptions ro;
+    ro.width = 40; ro.height = 28;
+    ro.eye = Vec3f{20.0f, 80.0f, -20.0f};
+    ro.target = Vec3f{50.0f, 15.0f, 50.0f};
+    ro.fovDeg = 46.0f;
+    ro.maxSteps = 500;
+    std::vector<float> rgba;
+    const bool rendered = vk.renderImage(neural, ro, rgba, &err);
+    check(rendered, "Vulkan GPU renderer succeeds: " + err);
+    if (rendered) {
+        check(rgba.size() == static_cast<size_t>(ro.width) * ro.height * 4, "GPU renderer output size");
+        int hits = 0, finitePix = 0, rgbInRange = 0;
+        double maxSurfaceResidual = 0.0;
+        const Vec3f eye = ro.eye;
+        Vec3f fwd = normalize(ro.target - ro.eye);
+        Vec3f right = normalize(cross(fwd, Vec3f{0, 1, 0}));
+        Vec3f up = cross(right, fwd);
+        const float aspect = static_cast<float>(ro.width) / ro.height;
+        const float tanHalf = std::tan(ro.fovDeg * 3.14159265358979323846f / 360.0f);
+        for (int y = 0; y < ro.height; ++y) {
+            for (int x = 0; x < ro.width; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * ro.width + x) * 4;
+                if (!std::isfinite(rgba[idx]) || !std::isfinite(rgba[idx + 1]) || !std::isfinite(rgba[idx + 2]) ||
+                    !std::isfinite(rgba[idx + 3])) continue;
+                finitePix++;
+                bool inRange = true;
+                for (int c = 0; c < 3; ++c) inRange &= (rgba[idx + c] >= -1e-5f && rgba[idx + c] <= 1.00001f);
+                if (inRange) rgbInRange++;
+                const float sx = (x + 0.5f) / ro.width * 2.0f - 1.0f;
+                const float sy = 1.0f - (y + 0.5f) / ro.height * 2.0f;
+                const Vec3f dir = normalize(fwd + right * (sx * aspect * tanHalf) + up * (sy * tanHalf));
+                if (rgba[idx + 3] > 0.0f) {
+                    hits++;
+                    const Vec3f hp = eye + dir * rgba[idx + 3];
+                    const float dval = neural.eval(hp);
+                    maxSurfaceResidual = std::max(maxSurfaceResidual, static_cast<double>(std::fabs(dval)));
+                }
+            }
+        }
+        check(finitePix == ro.width * ro.height, "all GPU pixels finite");
+        check(rgbInRange == ro.width * ro.height, "GPU colours in [0,1]");
+        check(hits > 0, "GPU renderer produces terrain hits");
+        check(hits < ro.width * ro.height, "GPU renderer produces sky miss pixels");
+        check(maxSurfaceResidual < 2.0, "GPU hit positions lie near learned zero surface (max |D|=" +
+              std::to_string(maxSurfaceResidual) + ")");
+        // deterministic repeat and fused fine+coarse render
+        std::vector<float> rgba2;
+        check(vk.renderImage(neural, ro, rgba2, &err), "GPU renderer repeat succeeds");
+        double same = 0.0;
+        for (size_t i = 0; i < rgba.size(); ++i) same = std::max(same, static_cast<double>(std::fabs(rgba[i] - rgba2[i])));
+        check(same < 1e-4, "GPU renderer deterministic across runs (max diff " + std::to_string(same) + ")");
+        Model coarse;
+        if (coarse.load(fixturePath("tiny_neural_b.tslm"), &err)) {
+            VulkanInference::RenderOptions ro2 = ro;
+            ro2.coarse = &coarse;
+            ro2.lodNearDistance = 1.0f;
+            ro2.lodFarDistance = 1000.0f;
+            std::vector<float> rgbaLod;
+            check(vk.renderImage(neural, ro2, rgbaLod, &err), "GPU fused fine+coarse LoD render succeeds: " + err);
+            if (rgbaLod.size() == rgba.size()) {
+                double diff = 0.0;
+                for (size_t i = 0; i < rgba.size(); ++i) diff = std::max(diff, static_cast<double>(std::fabs(rgba[i] - rgbaLod[i])));
+                check(diff > 0.0, "fused fine+coarse render differs from fine-only at far distance");
+            }
+        }
+        // CPU/GPU geometric parity on the trained planar fixture:
+        // hit/miss classification and mean hit distance must agree closely.
+        Model planeM;
+        if (planeM.load(fixturePath("tiny_plane.tslm"), &err)) {
+            VulkanInference::RenderOptions rp;
+            rp.width = 48; rp.height = 32;
+            rp.eye = Vec3f{20.0f, 80.0f, -20.0f};
+            rp.target = Vec3f{50.0f, 15.0f, 50.0f};
+            rp.fovDeg = 46.0f; rp.maxSteps = 500; rp.stepScale = 0.75f; rp.epsilon = 0.045f;
+            std::vector<float> prgba;
+            const bool pok = vk.renderImage(planeM, rp, prgba, &err);
+            check(pok, "Vulkan GPU renderer plane fixture succeeds: " + err);
+            if (pok) {
+                const auto st = vk.lastRenderStats();
+                int gpuHits = 0; double gpuDepthSum = 0.0;
+                for (int y = 0; y < rp.height; ++y) for (int x = 0; x < rp.width; ++x) {
+                    const size_t idx = (static_cast<size_t>(y) * rp.width + x) * 4;
+                    if (prgba[idx + 3] > 0.0f) { gpuHits++; gpuDepthSum += prgba[idx + 3]; }
+                }
+                int cpuHits = 0; double cpuDepthSum = 0.0;
+                const Box3f b = planeM.bounds();
+                Vec3f fwd = normalize(rp.target - rp.eye);
+                Vec3f right = normalize(cross(fwd, Vec3f{0, 1, 0}));
+                Vec3f up = cross(right, fwd);
+                const float aspect = static_cast<float>(rp.width) / rp.height;
+                const float tanHalfP = std::tan(rp.fovDeg * 3.14159265358979323846f / 360.0f);
+                for (int y = 0; y < rp.height; ++y) for (int x = 0; x < rp.width; ++x) {
+                    const float sx = (x + 0.5f) / rp.width * 2.0f - 1.0f;
+                    const float sy = 1.0f - (y + 0.5f) / rp.height * 2.0f;
+                    const Vec3f dir = normalize(fwd + right * (sx * aspect * tanHalfP) + up * (sy * tanHalfP));
+                    float t0 = 0.0f, t1 = rp.maxDistance;
+                    bool okBox = true;
+                    for (int a = 0; a < 3; ++a) {
+                        if (std::fabs(dir[a]) < 1e-9f) {
+                            if (rp.eye[a] < b.min[a] || rp.eye[a] > b.max[a]) okBox = false;
+                        } else {
+                            float ta = (b.min[a] - rp.eye[a]) / dir[a];
+                            float tb = (b.max[a] - rp.eye[a]) / dir[a];
+                            if (ta > tb) std::swap(ta, tb);
+                            t0 = std::max(t0, ta); t1 = std::min(t1, tb);
+                        }
+                    }
+                    if (!okBox || t1 <= t0) continue;
+                    float t = t0; bool hit = false; float hitT = -1.0f;
+                    for (int i = 0; i < rp.maxSteps; ++i) {
+                        const Vec3f q = rp.eye + dir * t;
+                        bool inside = true;
+                        for (int a = 0; a < 3; ++a) inside &= (q[a] >= b.min[a] - 1e-2f && q[a] <= b.max[a] + 1e-2f);
+                        if (!inside) break;
+                        const float d = planeM.eval(q);
+                        if (!std::isfinite(d)) break;
+                        if (d <= rp.epsilon) { hit = true; hitT = t; break; }
+                        float step = std::max(d * rp.stepScale, rp.minStep);
+                        step = std::min(step, rp.maxStep);
+                        t += step;
+                        if (t > t1) break;
+                    }
+                    if (hit) { cpuHits++; cpuDepthSum += hitT; }
+                }
+                const double gpuFrac = static_cast<double>(gpuHits) / (rp.width * rp.height);
+                const double cpuFrac = static_cast<double>(cpuHits) / (rp.width * rp.height);
+                check(std::fabs(gpuFrac - cpuFrac) < 0.03,
+                      "GPU/CPU hit fraction agrees on plane fixture (GPU=" + std::to_string(gpuFrac) +
+                      " CPU=" + std::to_string(cpuFrac) + ")");
+                const double gMean = gpuHits ? gpuDepthSum / gpuHits : 0.0;
+                const double cMean = cpuHits ? cpuDepthSum / cpuHits : 0.0;
+                check(std::fabs(gMean - cMean) < 1.5,
+                      "GPU/CPU mean hit distance agrees (GPU=" + std::to_string(gMean) +
+                      " CPU=" + std::to_string(cMean) + ")");
+                check(st.pixels == static_cast<uint32_t>(rp.width * rp.height), "renderer stats pixel count");
+                check(st.hits == static_cast<uint32_t>(gpuHits), "renderer stats hit count");
+            }
+        }
+        // unsupported model must fail explicitly
+        Model hashModel;
+        if (hashModel.load(fixturePath("tiny_hash.tslm"), &err)) {
+            std::vector<float> bad;
+            std::string rerr;
+            check(!vk.renderImage(hashModel, ro, bad, &rerr), "GPU renderer rejects hash model explicitly");
+            check(rerr.find("unsupported") != std::string::npos || rerr.find("supports") != std::string::npos,
+                  "unsupported GPU renderer diagnostic is explicit: " + rerr);
+        }
+    }
+    vk.shutdown();
+}
+
 void testGdalWarpOptional() {
     if (!gdalWarpAvailable()) {
         skip("GDAL not compiled in (TSL_HAVE_GDAL undefined)");
@@ -993,6 +1197,7 @@ int main() {
     testNeuralOctreeAndBridge();
     testSpatialLodRuntime();
     testVulkan(fixtures);
+    testRendererAndMarchRefinements(fixtures);
     testGdalWarpOptional();
 
     // hardware probe (sanity, does not assert specific devices)

@@ -27,6 +27,8 @@ import numpy as np
 
 TSLH_MAGIC = b"TSLH"
 TSLH_VERSION = 1
+RASTER_PROCESSING_ALGORITHM_VERSION = 2
+SDF_GROUND_TRUTH_ALGORITHM_VERSION = 2
 TSLH_HEADER = struct.Struct("<4sIIIdddifffII")  # 64 bytes
 
 
@@ -201,6 +203,8 @@ class Heightfield:
         meta.update({
             "format": "TSLH", "version": TSLH_VERSION, "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
             "stats": self.stats(),
+            "processing_algorithm_version": meta.get("processing_algorithm_version", RASTER_PROCESSING_ALGORITHM_VERSION),
+            "sdf_ground_truth_algorithm_version": meta.get("sdf_ground_truth_algorithm_version", SDF_GROUND_TRUTH_ALGORITHM_VERSION),
         })
         side = p.with_suffix(p.suffix + ".json")
         side.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
@@ -348,6 +352,8 @@ def warp_to_heightfield(
         "sources": [str(s) for s in (raw_source_paths or sources)],
         "gdal_commands": [list(c) for c in recorded_cmds],
         "processing": "gdalbuildvrt -> gdalwarp (-t_srs, -te, -tr, -r) -> gdal_translate ENVI -> TSLH",
+        "processing_algorithm_version": RASTER_PROCESSING_ALGORITHM_VERSION,
+        "sdf_ground_truth_algorithm_version": SDF_GROUND_TRUTH_ALGORITHM_VERSION,
     }
     if metadata:
         meta.update(metadata)
