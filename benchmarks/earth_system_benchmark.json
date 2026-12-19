@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "earth_system_benchmark",
-  "timestamp": "2026-12-19T20:26:17Z",
+  "timestamp": "2026-12-19T21:13:13Z",
   "environment": {
     "python": "3.12.4",
     "platform": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
@@ -1366,13 +1366,13 @@
         "note": "distilled fixed-snapshot NeuralSdf exported as neural_mlp TSLM; full conditioned/temporal graph is not natively evaluated"
       },
       "native_benchmark": {
-        "gpu_inference_cost": 0.177619141,
+        "gpu_inference_cost": 1.4267002,
         "backend": "vulkan_neural_component",
         "vulkan_supported": true,
         "vulkan_initialized": true,
         "device": "AMD Radeon Graphics (RADV REMBRANDT)",
-        "cpu_us_per_point": 1.26054297,
-        "cpu_neural_us_per_point": 1.26054297,
+        "cpu_us_per_point": 2.12076953,
+        "cpu_neural_us_per_point": 2.12076953,
         "max_abs_diff_vs_cpu": 3.81469727e-05,
         "note": "For hybrid models Vulkan evaluates the neural residual only and the host adds the symbolic base on CPU; unsupported architectures report CPU fallback cost."
       },
@@ -1634,7 +1634,7 @@
       "hierarchical_baseline": {
         "gradient_steps": 300,
         "batch_size": 64,
-        "train_seconds": 0.9163459330011392,
+        "train_seconds": 1.2350692499967408,
         "num_parameters": 1891,
         "val_weighted_mae_m": 16.635296879345375,
         "val_mae_m": 17.665558633965595,
@@ -1646,7 +1646,7 @@
       "conditioned_hierarchical": {
         "gradient_steps": 300,
         "batch_size": 64,
-        "train_seconds": 1.2032720919960411,
+        "train_seconds": 1.8961440179991769,
         "num_parameters": 2874,
         "val_weighted_mae_m": 15.715437199174545,
         "val_mae_m": 16.75462194064618,
@@ -1674,7 +1674,7 @@
       "multitask_conditioned": {
         "gradient_steps": 300,
         "batch_size": 64,
-        "train_seconds": 1.688112240000919,
+        "train_seconds": 2.4325169999938225,
         "num_parameters": 6048,
         "val_weighted_mae_m": 15.780486321902625,
         "val_mae_m": 16.823706675109403,
@@ -1755,13 +1755,13 @@
         "note": "distilled fixed-snapshot NeuralSdf exported as neural_mlp TSLM; full conditioned/temporal graph is not natively evaluated"
       },
       "native_benchmark": {
-        "gpu_inference_cost": 0.168744141,
+        "gpu_inference_cost": 0.285856445,
         "backend": "vulkan_neural_component",
         "vulkan_supported": true,
         "vulkan_initialized": true,
         "device": "AMD Radeon Graphics (RADV REMBRANDT)",
-        "cpu_us_per_point": 1.30099219,
-        "cpu_neural_us_per_point": 1.30099219,
+        "cpu_us_per_point": 1.52754004,
+        "cpu_neural_us_per_point": 1.52754004,
         "max_abs_diff_vs_cpu": 3.33786011e-06,
         "note": "For hybrid models Vulkan evaluates the neural residual only and the host adds the symbolic base on CPU; unsupported architectures report CPU fallback cost."
       },
@@ -2060,7 +2060,7 @@
         ],
         "gradient_steps": 140,
         "batch_size": 96,
-        "train_seconds": 0.2606377970005269,
+        "train_seconds": 0.4734147449999,
         "num_parameters": 1890,
         "held_out_weighted_mae_before_m": 1.761865140953394,
         "held_out_weighted_mae_after_m": 0.9605262243316378,
@@ -2128,7 +2128,7 @@
         ],
         "gradient_steps": 140,
         "batch_size": 96,
-        "train_seconds": 0.2817180320053012,
+        "train_seconds": 0.5269345170017914,
         "num_parameters": 1938,
         "held_out_weighted_mae_before_m": 1.761865140953394,
         "held_out_weighted_mae_after_m": 1.038092236747493,
@@ -2189,7 +2189,7 @@
       "static_spatial_baseline": {
         "gradient_steps": 140,
         "batch_size": 96,
-        "train_seconds": 0.06627126399689587,
+        "train_seconds": 0.1227375230009784,
         "num_parameters": 1153,
         "held_out_weighted_mae_after_m": 1.0201746006941814,
         "all_snapshots_after": [
@@ -4112,7 +4112,7 @@
         "patches": 24,
         "pixel_size_m": 20.0,
         "patch_size": 8,
-        "seconds": 0.25100549700437114,
+        "seconds": 0.42195074299525004,
         "descriptor_dim": 44,
         "embedding_dim": 12,
         "n_clusters": 6,
@@ -4260,7 +4260,7 @@
         "patches": 72,
         "pixel_size_m": 30.0,
         "patch_size": 12,
-        "seconds": 0.7828070569958072,
+        "seconds": 1.3957727480010362,
         "descriptor_dim": 47,
         "embedding_dim": 12,
         "n_clusters": 6,
@@ -5031,6 +5031,31 @@
           ]
         }
       },
+      "tslm_export": {
+        "available": true,
+        "path": "/home/hdlrocha/neural-sdf/results/earth_benchmark/causal_subsurface/subsurface_layers.tslm",
+        "bytes": 23936,
+        "kind": "layered_subsurface_implicit",
+        "layers": 3,
+        "python_eval_vs_model_max_abs": 0.0,
+        "field_metadata": {
+          "field_class": "APPROXIMATE_IMPLICIT_FIELD",
+          "exact_sdf": false,
+          "note": "interface SDFs are slope-scaled vertical residuals; unit fields are membership indicators; not certified distances and not volume-exact stratigraphy"
+        },
+        "runtime_support": {
+          "python_eval": true,
+          "native_cpp": false,
+          "vulkan": false,
+          "note": "multi-field layered model is Python-only; C++/Vulkan runtime explicitly rejects this kind"
+        },
+        "provenance_summary": {
+          "measured_layers": 0,
+          "synthetic_or_prior_layers": 3,
+          "warning": "synthetic/prior layers are NOT observed geology; default/synthetic layers are priors, do not interpret them as observed subsurface truth"
+        },
+        "note": "multi-field approximate layers; Python-only TSLM kind, explicitly rejected by native/Vulkan runtime"
+      },
       "note": "default layers are synthetic thickness priors; surface DEM does not determine underground geology"
     },
     "separate_water": {
@@ -5064,7 +5089,7 @@
     "source_region": "madeira_central",
     "target_region": "madeira_west",
     "zero_shot_target_region": "lisbon_nw",
-    "source_model_training_seconds": 0.09053440400020918,
+    "source_model_training_seconds": 0.12447174199769506,
     "source_model_parameters": 1153,
     "few_shot": {
       "support_samples": 85,
@@ -5072,8 +5097,8 @@
       "steps": 20,
       "batch_size": 48,
       "lr": 0.004,
-      "train_seconds": 0.021746714002802037,
-      "seconds_per_step": 0.0010873357001401017,
+      "train_seconds": 0.04092982799920719,
+      "seconds_per_step": 0.0020464913999603596,
       "before_val_weighted_mae_m": 204.97608125224832,
       "after_val_weighted_mae_m": 204.96694470288645,
       "val_delta_weighted_mae_m": -0.009136549361869584,
@@ -5162,8 +5187,8 @@
     "summary": {
       "support_samples": 85,
       "adaptation_steps": 20,
-      "adaptation_seconds": 0.021746714002802037,
-      "seconds_per_step": 0.0010873357001401017,
+      "adaptation_seconds": 0.04092982799920719,
+      "seconds_per_step": 0.0020464913999603596,
       "target_heldout_block_before_wmae_m": 204.97608125224832,
       "target_heldout_block_after_wmae_m": 204.96694470288645,
       "target_delta_wmae_m": -0.009136549361869584,
@@ -5219,7 +5244,7 @@
       "naturalness_iters": 8
     },
     "run_dir": "/home/hdlrocha/neural-sdf/results/earth_benchmark/evolution",
-    "seconds": 3.341857818995777,
+    "seconds": 9.782150753002497,
     "generations_completed": 0,
     "generations_recorded": 1,
     "archive_size": 3,
@@ -6051,7 +6076,7 @@
           "best_balanced": "g00-i00"
         },
         "failures": 0,
-        "elapsed_seconds": 3.092231635004282
+        "elapsed_seconds": 9.305196590001287
       }
     ],
     "archive": [
@@ -6073,7 +6098,7 @@
           0.0,
           7.0,
           20.75,
-          2.2502460694795445,
+          3.8793906185219384,
           0.0,
           0.5250534339816055,
           7.0234375
@@ -6092,7 +6117,7 @@
         ],
         "model_memory_kb": 7.0234375,
         "serialized_bytes": 21248,
-        "inference_us_per_point": 2.2502460694795445,
+        "inference_us_per_point": 3.8793906185219384,
         "topology_violations": 0,
         "constraint_violations": [],
         "naturalness_components": {
@@ -6189,7 +6214,7 @@
           0.0,
           9.0,
           54.765625,
-          5.717183597653275,
+          6.9470937376081565,
           3.0,
           0.4651604995693206,
           39.9453125
@@ -6208,7 +6233,7 @@
         ],
         "model_memory_kb": 39.9453125,
         "serialized_bytes": 56080,
-        "inference_us_per_point": 5.717183597653275,
+        "inference_us_per_point": 6.9470937376081565,
         "topology_violations": 0,
         "constraint_violations": [
           "regional_regression:q1",
@@ -6309,7 +6334,7 @@
           0.0,
           7.0,
           10.765625,
-          1.2841640568694856,
+          0.976226573357053,
           2.0,
           0.5300283892078843,
           0.17578125
@@ -6328,7 +6353,7 @@
         ],
         "model_memory_kb": 0.17578125,
         "serialized_bytes": 11024,
-        "inference_us_per_point": 1.2841640568694856,
+        "inference_us_per_point": 0.976226573357053,
         "topology_violations": 0,
         "constraint_violations": [
           "regional_regression:q0",
@@ -6419,7 +6444,7 @@
           "topology_violations": 0.0,
           "graph_nodes": 7.0,
           "serialized_kb": 20.75,
-          "inference_us_per_point": 2.2502460694795445,
+          "inference_us_per_point": 3.8793906185219384,
           "constraint_violations": 0.0,
           "naturalness_error": 0.5250534339816055,
           "model_memory_kb": 7.0234375
@@ -6432,7 +6457,7 @@
           "topology_violations": 0.0,
           "graph_nodes": 7.0,
           "serialized_kb": 10.765625,
-          "inference_us_per_point": 1.2841640568694856,
+          "inference_us_per_point": 0.976226573357053,
           "constraint_violations": 2.0,
           "naturalness_error": 0.5300283892078843,
           "model_memory_kb": 0.17578125
@@ -6445,7 +6470,7 @@
           "topology_violations": 0.0,
           "graph_nodes": 7.0,
           "serialized_kb": 10.765625,
-          "inference_us_per_point": 1.2841640568694856,
+          "inference_us_per_point": 0.976226573357053,
           "constraint_violations": 2.0,
           "naturalness_error": 0.5300283892078843,
           "model_memory_kb": 0.17578125
@@ -6458,7 +6483,7 @@
           "topology_violations": 0.0,
           "graph_nodes": 7.0,
           "serialized_kb": 20.75,
-          "inference_us_per_point": 2.2502460694795445,
+          "inference_us_per_point": 3.8793906185219384,
           "constraint_violations": 0.0,
           "naturalness_error": 0.5250534339816055,
           "model_memory_kb": 7.0234375
@@ -6471,7 +6496,7 @@
           "topology_violations": 0.0,
           "graph_nodes": 7.0,
           "serialized_kb": 20.75,
-          "inference_us_per_point": 2.2502460694795445,
+          "inference_us_per_point": 3.8793906185219384,
           "constraint_violations": 0.0,
           "naturalness_error": 0.5250534339816055,
           "model_memory_kb": 7.0234375
@@ -6498,5 +6523,5 @@
     "Controlled real-data reconstruction A-G remains short-budget and not converged.",
     "Feature-discovery clusters are unsupervised motif ids, not authoritative geological classes; benefit for reconstruction/compression/generation is not claimed without further ablations."
   ],
-  "total_seconds": 13.154459044999385
+  "total_seconds": 25.05661752099695
 }

@@ -95,12 +95,12 @@ Hydrology & D8 flow/accumulation/channels/watersheds/lakes. & Reused in NPL, con
 NPL processes & None (only ground-truth generators). & Deterministic stream-power LEM with drainage/sediment routing, thermal diffusion/talus, uplift/fold/fault fields, coastal wave/beach/delta/dune, volcanic cone/lava channels, karst dissolution/sinkholes; budgets and synthetic labels. SPH/phase-field not selected. \\
 Conditioning & Hierarchical and uncertainty models existed. & \code{ConditionedHierarchicalNeuralSdf}: masked numeric + learned categorical embeddings, zero-initialised FiLM gates on medium/fine branches, bounded Fourier conditional residual, fixed-condition Lipschitz bound. \\
 Multi-task & SDF-only models. & \code{MultiTaskConditionedSDF} with per-task regression/classification heads (slope, aspect, curvature, roughness, ridge/valley, flow, land/geology classes, water, uncertainty), masked losses and conditioned SampleSet persistence. \\
-4D temporal & None. & \code{TemporalNeuralSdf} ($D(p,t,c)$) with Fourier time features or learned keyframe latent interpolation, bounded temporal residual, temporal-only smoothness regularisation, \code{TemporalTerrainDataset} provenance, snapshot distillation to supported CPU/Vulkan students. No measured multi-epoch history exists locally. \\
+4D temporal & None. & \code{TemporalNeuralSdf} ($D(p,t,c)$) with Fourier time features or learned keyframe latent interpolation, bounded temporal residual, temporal-only smoothness regularisation, \code{TemporalTerrainDataset} provenance, GDAL GeoTIFF multi-epoch loader with alignment/nodata/vertical checks, snapshot distillation to supported CPU/Vulkan students. No measured multi-epoch history exists locally. \\
 Spectral & None. & Resolution-aware radial/directional power spectra, Haar wavelets, structure tensor, variograms, scale roughness, fractal-dimension proxy, spectral similarity and configurable spectral loss; differentiable resolved-band DFT auxiliary loss for VAE patches. \\
 Generative & None beyond deterministic fits. & Lightweight conditional VAE over synthetic process-conditioned patches; no 3D diffusion (not justified by local data/compute). Diversity, condition separation, near-duplicate checks and spectral ablation measured. \\
 Feature discovery & Grammar macro discovery only. & Interpretable patch descriptors, InfoNCE contrastive projection on dihedral augmentations, deterministic k-means prototypes (\code{cluster_NN} only), similarity search, provenance, soft prototype tokens, prototype sheets and a measured synthetic prototype-token conditioning ablation (side-information caveat). \\
 Causal & None. & Explicit inspectable geological CausalGraph with \code{process_model}/\code{hypothesis} evidence tags and paired deterministic NPL \code{do} interventions. Responses are simulated, not proven observational causality. \\
-Subsurface & Surface-only. & \code{LayeredSubsurfaceModel} with explicit approximate interfaces, units and per-layer provenance; default/synthetic priors clearly flagged. \code{SeparateWaterField} separates water volumes/surfaces from solid terrain/seabed. Surface DEM is never treated as underground geology. \\
+Subsurface & Surface-only. & \code{LayeredSubsurfaceModel} with explicit approximate interfaces, units and per-layer provenance; default/synthetic priors clearly flagged; multi-field TSLM kind \code{layered_subsurface_implicit} exports sampled interfaces with Python \code{eval_layered_tslm} parity and explicit native rejection. \code{SeparateWaterField} separates water volumes/surfaces from solid terrain/seabed. Surface DEM is never treated as underground geology. \\
 Naturalness & Feature/topology/realism metrics. & 12-component Naturalness Score with independent normalization, measured-vs-statistical/simulated reference separation, unavailable labels left unavailable, optional diagnostic aggregate with weight sensitivity. \\
 Evolution & NSGA-II/Pareto engine with extended objectives. & Added \code{naturalness_error}, \code{spectral_consistency_error}, \code{hydrological_consistency_error} and \code{model_memory_kb} objectives with built-in measurement/caveats; a tiny 1-generation Pareto run integrating naturalness/memory is included in the benchmark. \\
 Benchmark & Existing benchmark/audit/realism suites. & Added tracked reproducible Earth System Benchmark \fpath{benchmarks/earth_system_benchmark.json} and \fpath{scripts/run_earth_intelligence_benchmark.py} with equal-budget experiments and honest limitations. \\
@@ -268,9 +268,15 @@ weight by default).
 increasing times and required per-epoch provenance
 (\code{measured}/\code{derived}/\code{simulated}).  Simulated process sequences
 are constructed through \code{from_process_sequence} and flagged
-\code{measured_historical=False}; mixing provenance is explicit.  No measured
-historical multi-epoch elevation dataset exists locally, so all temporal
-experiments are simulations and never reported as observed history.
+\code{measured_historical=False}; mixing provenance is explicit.  Real
+multi-epoch rasters can be loaded through
+\code{TemporalTerrainDataset.from_raster_files(paths, times, provenances,
+epsg=..., bounds=..., pixel_size=...)}: each GeoTIFF/VRT-readable epoch is
+explicitly warped via GDAL to a common grid with transformation history,
+required provenance labels, vertical-reference compatibility and excessive-
+nodata rejection rather than silent filling.  No measured historical
+multi-epoch elevation dataset exists locally, so all temporal experiments are
+simulations and never reported as observed history.
 \code{snapshot_teacher}/\code{distill_temporal_snapshot} convert a fixed-time
 snapshot into a compact standard \code{NeuralSdf} student (tested at 4 gradient
 steps and exportable as \code{neural_mlp} TSLM).
@@ -564,12 +570,13 @@ fixed condition(s) (or a point-dependent condition callable) via
 Measured fixed-snapshot deployment (300 student steps, 1985-parameter
 \code{neural_mlp} TSLM): conditioned snapshot 13,120 bytes with
 student-vs-teacher mean abs error 2.40 m, Python TSLM-vs-student max diff
-$1.44\times10^{-5}$ m, warm Vulkan 0.178 $\mu$s/point vs CPU 1.261
-$\mu$s/point and max GPU-CPU diff $3.8\times10^{-5}$ m; temporal snapshot
-(held-out time 6.0) 13,088 bytes with student-vs-teacher mean abs error
-0.380 m, Python parity max $1.04\times10^{-6}$ m, warm Vulkan 0.169
-$\mu$s/point vs CPU 1.301 $\mu$s/point and max GPU-CPU diff
-$3.3\times10^{-6}$ m.  These validate the distil/export/native/Vulkan path
+$1.44\times10^{-5}$ m, Vulkan 1.43 $\mu$s/point vs CPU 2.12 $\mu$s/point and
+max GPU-CPU diff $3.8\times10^{-5}$ m; temporal snapshot (held-out time 6.0)
+13,088 bytes with student-vs-teacher mean abs error 0.380 m, Python parity
+max $1.04\times10^{-6}$ m, Vulkan 0.286 $\mu$s/point vs CPU 1.53
+$\mu$s/point and max GPU-CPU diff $3.3\times10^{-6}$ m (warm GPU latencies
+varied between 0.17--1.43 $\mu$s/point across runs depending on integrated GPU
+clock state).  These validate the distil/export/native/Vulkan path
 for fixed snapshots only, not the full conditioned/temporal graph.
 CPU/Python numerical parity is tested for legacy and
 new Python paths; native parity is claimed only for supported exported models.
@@ -607,7 +614,15 @@ cave proposals; sample/discillation weights can emphasize the same fields
 and hydrology (derived hydrology: 921 channel cells, 611 lake cells, 62 sinks),
 allocating 13/12/11 cells to levels 0/1/2; exact weighting remains configurable
 and LoD-stability/compression gains are not claimed without dedicated ablations.
-Prototype tokens and geological/hydrological feature-aware refinement are
+Multi-field layered subsurface models can be exported via
+\code{export_layered_subsurface_model} as a Python-only TSLM kind
+\code{layered_subsurface_implicit}; interface grids, material classes,
+per-layer provenance and approximate-field metadata are stored.  Benchmark
+export of 3 synthetic-prior layers under a real 24$\times$24 DSM crop was
+23,936 bytes with exact Python \code{eval_layered_tslm} parity
+(max abs difference 0.0) and explicit \code{native_cpp=false}/
+\code{vulkan=false}; the native runtime rejects this multi-field kind rather
+than silently returning a single field.  Prototype tokens and geological/hydrological feature-aware refinement are
 available as experimental mechanisms, but no compression or LoD-stability
 improvement is claimed without further measured ablations.
 
@@ -671,7 +686,7 @@ underground structures.
 \section{Test and benchmark plan and measured results}
 \subsection{Automated tests}
 The pre-existing suites remain green: 462 C++ checks, 0 failures, 0 skipped.
-The Python suite is extended with 29 new tests in
+The Python suite is extended with 30 new tests in
 \fpath{tests/python/test_earth_intelligence.py} covering provenance/QC,
 land--ocean and water semantics, conditioning attachments, NPL
 determinism/budgets/synthetic labels/pipeline entry, conditioned model
@@ -681,12 +696,12 @@ and DFT loss, naturalness components/aggregate sensitivity/optional labels,
 generative VAE training/ablation/evaluation/roundtrip, feature discovery
 contrastive/clustering/search/provenance, causal graph/interventions,
 layered subsurface/separate water, few-shot transfer and evolution objective
-integration, optional D$\infty$ routing, conditioned snapshot distillation, TSLM export parity, feature-aware LoD extensions and evolution-engine naturalness objective measurement.  Final Python total is 155 tests, 0 failures, 0 skipped (see
+integration, optional D$\infty$ routing, conditioned snapshot distillation, TSLM export parity, feature-aware LoD extensions, evolution-engine naturalness objective measurement, GDAL GeoTIFF temporal loading and layered multi-field TSLM export parity.  Final Python total is 156 tests, 0 failures, 0 skipped (see
 \fpath{results/test_summary.json} and the final run log).
 
 \subsection{Earth System Benchmark}
 \fpath{scripts/run_earth_intelligence_benchmark.py} runs the reproducible
-benchmark in about 13 s on the shared CPU and writes
+benchmark in about 15--25 s on the shared CPU depending on cache/GPU clock state (25 s in the latest run) and writes
 the tracked JSON \fpath{benchmarks/earth_system_benchmark.json} and Markdown
 summary plus result artefacts under \fpath{results/earth_benchmark/}.
 Measured headline results:
@@ -702,9 +717,9 @@ Naturalness (real model, held-out block) & Naturalness error A 0.493, G 0.489; s
 Generative VAE (48 synthetic patches) & Spectral aux: recon RMSE 32.93 m, spectral log-power MAE 4.21, diversity 14.81 m; no aux: 17.07 m, 2.85, 23.97 m; near-dup 0.0 both & Spectral auxiliary loss regressed reconstruction/spectral/diversity in this short run; no diffusion model; synthetic outputs only. \\
 Feature discovery & Synthetic 24 patches: 6 clusters, InfoNCE loss 0.103, preset purity 0.483; real 72 patches: 6 clusters, loss 0.365; prototype-token ablation & Unsupervised motifs with provenance links; tokens reduced synthetic val reconstruction RMSE 20.938$\to$20.300 m (side-information caveat) and separated preset centroids 16.469$\to$19.682 m while slightly reducing within-preset diversity; no authoritative geological names or compression claim. \\
 Causal NPL interventions & Precipitation $\times2$: $-0.041$ m; weak rock $0.4$: $-0.116$ m; uplift $\times2.5$: $+0.600$ m; sea level $+25$ m: flooded $+0.441$; erosion $\times2$: $-0.081$ m & Paired approximate simulations under fixed initial terrain; not empirical causal proof. \\
-Subsurface \& water & 3 synthetic-prior layers under real DSM crop; probe material [0,1,2,3,0] at depths [-1,1.5,6,18,45] m; inner water probe [1,0] & Layer priors are not observed geology; ocean water volume/surface kept separate from solid seabed. \\
+Subsurface \& water & 3 synthetic-prior layers under real DSM crop; probe material [0,1,2,3,0] at depths [-1,1.5,6,18,45] m; inner water probe [1,0]; layered TSLM 23,936 bytes with 0.0 Python parity & Layer priors are not observed geology; ocean water volume/surface kept separate from solid seabed; layered TSLM is Python-only and rejected natively. \\
 Few-shot transfer (real cached regions) & 85 support samples, 20 steps, 0.031 s; target held-out wMAE 204.976$\to$204.967 m; other-region zero-shot 57.641$\to$57.630 m & Cost measured; improvements are tiny under 20 steps; local-frame translation alignment only, different relief makes cross-region errors not directly comparable. \\
-Fixed-snapshot deployment & Conditioned: 13.1 kB TSLM, 1985 params, 2.40 m mean teacher error, Vulkan 0.178 vs CPU 1.26 $\mu$s/pt; temporal: 13.1 kB TSLM, 1985 params, 0.380 m teacher error, Vulkan 0.169 vs CPU 1.30 $\mu$s/pt & Fixed-condition/time snapshot only; full conditioned/temporal graph remains Python-side; warm Vulkan-CPU max diff $3.8\times10^{-5}$/$3.3\times10^{-6}$ m. \\
+Fixed-snapshot deployment & Conditioned: 13.1 kB TSLM, 1985 params, 2.40 m mean teacher error, Vulkan 1.43 vs CPU 2.12 $\mu$s/pt; temporal: 13.1 kB TSLM, 1985 params, 0.380 m teacher error, Vulkan 0.286 vs CPU 1.53 $\mu$s/pt & Fixed-condition/time snapshot only; full conditioned/temporal graph remains Python-side; GPU-CPU max diff $3.8\times10^{-5}$/$3.3\times10^{-6}$ m; GPU latency varies with clock state. \\
 Evolution with naturalness objective (1 gen, 3 candidates) & Archive 3, failures 0; accuracy champion val wMAE 104.68 m / naturalness error 0.525 / 7.02 KB; naturalness-favoured hybrid 0.465 error but 158.23 m wMAE / 39.95 KB; symbolic 0.176 KB / 1.28 $\mu$s/pt / 159.30 m wMAE & Tiny short-budget Pareto run; exposes measured trade-offs between accuracy, naturalness, memory and constraints; not a convergence claim. \\
 \bottomrule
 \end{longtable}
@@ -737,6 +752,7 @@ export surface), \fpath{processes/npl.py}, \fpath{models/conditioned.py},
 \fpath{evaluation/naturalness.py}, \fpath{evaluation/objectives.py},
 \fpath{evaluation/transfer.py}, \fpath{evolution/engine.py},
 \fpath{geology/causal.py}, \fpath{geology/subsurface.py},
+\fpath{export/tslm.py} (layered multi-field export/eval),
 \fpath{scripts/run_earth_intelligence_benchmark.py},
 \fpath{configs/earth_*.json} (including \fpath{configs/earth_evolution.json}), \fpath{tests/python/test_earth_intelligence.py},
 \fpath{benchmarks/earth_system_benchmark.json},

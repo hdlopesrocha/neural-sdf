@@ -76,6 +76,8 @@ class LayeredSubsurfaceModel:
     never certified exact SDFs for synthetic priors.
     """
 
+    kind = "layered_subsurface_implicit"
+
     def __init__(self, surface: Heightfield, layers: Sequence[GeologicalLayer | dict[str, Any]],
                  *, base_elevation_m: float | None = None,
                  vertical_reference: str | None = None):

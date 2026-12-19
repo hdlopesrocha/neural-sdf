@@ -66,6 +66,64 @@ class TemporalTerrainDataset:
         return cls(snaps, times, provenances, **kwargs)
 
     @classmethod
+    def from_raster_files(cls, paths: Sequence[str | Path], times: Sequence[float],
+                          provenances: Sequence[str], *, epsg: int,
+                          bounds: tuple[float, float, float, float], pixel_size: float,
+                          resampling: str = "bilinear",
+                          vertical_references: Sequence[str] | None = None,
+                          max_nodata_fraction: float = 0.8,
+                          region_id: str = "temporal_region",
+                          metadata: dict[str, Any] | None = None) -> "TemporalTerrainDataset":
+        """Load a co-registered multi-epoch raster sequence via explicit GDAL warp.
+
+        Each path (e.g. GeoTIFF/VRT readable by GDAL) is warped to the same
+        target ``epsg``/``bounds``/``pixel_size`` grid with the same resampling
+        rule; source paths and transformation are recorded.  Per-snapshot
+        provenance labels are mandatory, vertical references must match (or
+        be explicitly converted before loading), and excessive nodata coverage
+        is rejected rather than silently filled.
+        """
+        from .raster import warp_to_heightfield
+        if len(paths) != len(times) or len(paths) != len(provenances):
+            raise ValueError("paths, times and provenances must have equal length")
+        if len(paths) < 2:
+            raise ValueError("temporal dataset requires at least two raster epochs")
+        if vertical_references is not None and len(vertical_references) != len(paths):
+            raise ValueError("vertical_references must match paths length or be None")
+        snaps = []
+        recorded = []
+        for i, (p, prov) in enumerate(zip(paths, provenances)):
+            p = Path(p)
+            if not p.exists():
+                raise FileNotFoundError(p)
+            vref = (str(vertical_references[i]) if vertical_references is not None
+                    else "unknown (verify source raster vertical datum)")
+            hist = [f"GDAL warp {p.name} -> EPSG:{int(epsg)} bounds {list(bounds)} pixel {float(pixel_size)} resampling {resampling}"]
+            hf = warp_to_heightfield(
+                [str(p)], int(epsg), tuple(float(v) for v in bounds), float(pixel_size),
+                resampling=str(resampling), source_id=f"temporal_epoch:{i}:{p.stem}",
+                metadata={"temporal_epoch_index": i, "temporal_time": float(times[i]),
+                          "temporal_provenance_declared": str(prov),
+                          "vertical_reference": vref,
+                          "transformation_history": hist,
+                          "source_raster_path": str(p)})
+            arr = np.asarray(hf.data, dtype=np.float64)
+            finite_frac = float(np.isfinite(arr).mean()) if arr.size else 0.0
+            if finite_frac < 1.0 - float(max_nodata_fraction):
+                raise ValueError(f"epoch {i} ({p.name}) has nodata fraction {1.0 - finite_frac:.3f} exceeding limit {max_nodata_fraction}")
+            hf.metadata = {**hf.metadata, "provenance": str(prov), "source_file": str(p)}
+            snaps.append(hf)
+            recorded.append({"epoch": i, "path": str(p), "time": float(times[i]),
+                             "provenance": str(prov), "finite_fraction": finite_frac,
+                             "transformation_history": hist, "vertical_reference": vref})
+        meta = dict(metadata or {})
+        meta["raster_loading"] = {"method": "GDAL warp_to_heightfield",
+                                  "epsg": int(epsg), "bounds": [float(v) for v in bounds],
+                                  "pixel_size_m": float(pixel_size), "resampling": str(resampling),
+                                  "epochs": recorded}
+        return cls(snaps, times, provenances, region_id=region_id, metadata=meta)
+
+    @classmethod
     def from_process_sequence(cls, sequence, **kwargs: Any) -> "TemporalTerrainDataset":
         snaps = [sequence.to_heightfield(i) for i in range(len(sequence.snapshots))]
         provs = ["simulated"] * len(snaps)

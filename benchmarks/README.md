@@ -113,7 +113,8 @@ geological causal graph interventions, layered subsurface/separate water
 semantics measured few-shot cross-region adaptation cost, the optional D-infinity
 hydrology comparison, prototype-token conditioning ablation, hydrology/
 uncertainty/conditioning-aware spatial LoD policy, fixed-snapshot
-distillation/export/native/Vulkan validation and a tiny multi-objective
-evolution run with naturalness/memory objectives.
+distillation/export/native/Vulkan validation, layered subsurface multi-field
+TSLM export parity, GDAL GeoTIFF temporal sequence support and a tiny
+multi-objective evolution run with naturalness/memory objectives.
 No external data is downloaded; catalogue-only entries and all synthetic/simulated data
 are clearly distinguished from the pre-existing local real DEMs.

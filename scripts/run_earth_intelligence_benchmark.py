@@ -1045,6 +1045,30 @@ def _section_causal_subsurface(cfg: dict[str, Any]) -> dict[str, Any]:
                                      "material_class": q["material_class"].tolist(),
                                      "unit_indicators": {l.name: q[f"unit_{l.name}"].tolist() for l in sub.layers},
                                      "terrain_surface_sdf_m": q["terrain_surface_sdf"].tolist()}
+    # Python multi-field TSLM export (native runtime explicitly unsupported for this kind)
+    subsurf_export: dict[str, Any] = {"available": False}
+    try:
+        from terrain_learning.export.tslm import export_layered_subsurface_model, eval_layered_tslm, read_tslm_raw
+        tslm_path = out_dir / "subsurface_layers.tslm"
+        man_tslm = export_layered_subsurface_model(sub, tslm_path, "benchmark_subsurface_priors")
+        probe_pts = np.column_stack([
+            np.full(5, cols[0][0]), np.asarray(q_summary["column_0"]["probe_depths_m"]) * -1.0 + q_summary["column_0"]["surface_height_m"], np.full(5, cols[0][1])])
+        q_model = sub.query(probe_pts)
+        loaded, blocks = read_tslm_raw(tslm_path, verify=True)
+        q_tslm = eval_layered_tslm(loaded, probe_pts, blocks)
+        max_diff = 0.0
+        for k, v in q_model.items():
+            max_diff = max(max_diff, float(np.nanmax(np.abs(np.asarray(v, dtype=np.float64) - np.asarray(q_tslm[k], dtype=np.float64)))))
+        subsurf_export = {
+            "available": True, "path": str(tslm_path), "bytes": int(tslm_path.stat().st_size),
+            "kind": loaded["kind"], "layers": len(loaded["layers"]),
+            "python_eval_vs_model_max_abs": max_diff,
+            "field_metadata": loaded["field_metadata"], "runtime_support": loaded["runtime_support"],
+            "provenance_summary": loaded["layers_manifest"]["provenance_summary"],
+            "note": "multi-field approximate layers; Python-only TSLM kind, explicitly rejected by native/Vulkan runtime",
+        }
+    except Exception as exc:
+        subsurf_export = {"available": False, "error": str(exc), "traceback": traceback.format_exc()[-1200:]}
     # separate water semantics quick demo from synthetic land/bathy grid (always labelled)
     n = 20; px = 20.0
     xs = (np.arange(n) + 0.5) * px; X, Z = np.meshgrid(xs, xs)
@@ -1058,6 +1082,7 @@ def _section_causal_subsurface(cfg: dict[str, Any]) -> dict[str, Any]:
         "causal_note": "controlled approximate paired NPL simulations with one condition changed; graph edges are process-model/hypothesis tags, not proven causality from observations; all responses simulated",
         "subsurface": {"surface_provenance": surface_provenance, "layers_manifest": man,
                        "field_metadata": sub.field_metadata(), "column_queries": q_summary,
+                       "tslm_export": subsurf_export,
                        "note": "default layers are synthetic thickness priors; surface DEM does not determine underground geology"},
         "separate_water": water_demo,
     }

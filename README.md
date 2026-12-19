@@ -389,8 +389,10 @@ the tracked benchmark `benchmarks/earth_system_benchmark.json`; Markdown summary
 - **Temporal 4D model** (`models/temporal.py`, `datasets/temporal.py`):
   `D(x,y,z,t,c)` with Fourier time features or learned keyframe latent
   interpolation, spatial-only Eikonal constraints, temporal smoothness,
-  per-epoch measured/derived/simulated provenance and fixed-time snapshot
-  distillation to a standard exportable `NeuralSdf` student.
+  per-epoch measured/derived/simulated provenance, explicit GDAL GeoTIFF
+  multi-epoch loading (`from_raster_files`) with common-grid warp, nodata and
+  vertical-reference checks, and fixed-time snapshot distillation to a
+  standard exportable `NeuralSdf` student.
 - **Spectral & Naturalness** (`spectral.py`, `evaluation/naturalness.py`):
   resolution-aware radial/directional power spectra, Haar wavelets,
   structure tensor, variograms, scale roughness, fractal proxy, spectral loss
@@ -421,7 +423,7 @@ the tracked benchmark `benchmarks/earth_system_benchmark.json`; Markdown summary
   adaptation cost and held-out block/region evaluation using real cached
   regions with geographic splits and explicit local-frame translation.
 
-Reproduce the Earth System Benchmark (all sections in ~13 s on the shared CPU):
+Reproduce the Earth System Benchmark (all sections in ~15-25 s on the shared CPU depending on cache/GPU clock state):
 
 ```bash
 python3 scripts/run_earth_intelligence_benchmark.py
@@ -441,8 +443,12 @@ reconstruction RMSE (20.938 -> 20.300 m) under an explicit side-information
 caveat; the spectral-auxiliary VAE run regressed reconstruction/spectral
 metrics versus its ablation.  Fixed-snapshot distillation to `neural_mlp` TSLM
 validated native CPU/Vulkan parity (conditioned: 2.40 m mean teacher error,
-Vulkan 0.178 vs CPU 1.26 us/pt, max GPU-CPU diff 3.8e-5 m; temporal: 0.380 m
-teacher error, Vulkan 0.169 vs CPU 1.30 us/pt, max diff 3.3e-6 m).  A tiny
+Vulkan 1.43 vs CPU 2.12 us/pt, max GPU-CPU diff 3.8e-5 m; temporal: 0.380 m
+teacher error, Vulkan 0.286 vs CPU 1.53 us/pt, max diff 3.3e-6 m; warm GPU
+latency varies with integrated-GPU clock state).  The layered subsurface model can also be exported as a multi-field Python-only
+TSLM kind (`layered_subsurface_implicit`, `eval_layered_tslm`; natively rejected)
+and temporal data support explicit GDAL-warped GeoTIFF epochs with alignment,
+nodata and vertical-reference checks.  A tiny
 1-generation Pareto evolution run with naturalness/memory objectives produced
 3 archive entries and exposed measured accuracy/naturalness/memory trade-offs
 (accuracy champion 104.68 m wMAE / 0.525 naturalness error / 7.02 KB vs
@@ -539,7 +545,7 @@ The benchmark artefacts for the recorded run live under
 `docs/terrain_sdf_learning_final_report.tex` / `.pdf` (regenerate with
 `PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 && make docs`).  The automated suites pass with
-**462 C++ checks (0 failures, 0 skipped)** and **155 Python tests (0 failures,
+**462 C++ checks (0 failures, 0 skipped)** and **156 Python tests (0 failures,
 0 skipped)**; logs and parsed counts are written by
 `python3 scripts/run_tests.py` to `results/test_summary.json`.
 

@@ -400,6 +400,8 @@ def eval_tslm(path_or_manifest, points: np.ndarray, blocks: dict[str, np.ndarray
         return base + res
     if kind == "hierarchical_neural_mlp":
         return eval_hierarchical_from_manifest(manifest, blocks, pts)
+    if kind == "layered_subsurface_implicit":
+        raise ValueError("layered_subsurface_implicit is a multi-field model; use eval_layered_tslm() to obtain unit/interface/water fields")
     raise ValueError(f"unsupported TSLM model kind: {kind}")
 
 
@@ -742,4 +744,184 @@ def export_model(model, path: str | Path, model_id: str, extra: dict[str, Any] |
         return export_hierarchical_model(model, path, model_id, extra)
     if kind == "heteroscedastic_neural_mlp":
         return export_heteroscedastic_model(model, path, model_id, extra)
+    if kind == "layered_subsurface_implicit":
+        return export_layered_subsurface_model(model, path, model_id, extra)
     raise ValueError(f"cannot export model of kind {kind!r}")
+
+
+
+# ---------------------------------------------------------------------------
+# Layered subsurface implicit multi-field TSLM export / evaluation
+# ---------------------------------------------------------------------------
+
+def _grid_sample_array(arr: np.ndarray, x: np.ndarray, z: np.ndarray,
+                       width: int, height: int, px: float) -> np.ndarray:
+    x = np.asarray(x, dtype=np.float64); z = np.asarray(z, dtype=np.float64)
+    u = np.clip(x / px - 0.5, 0.0, width - 1.0)
+    v = np.clip(z / px - 0.5, 0.0, height - 1.0)
+    i0 = np.floor(u).astype(np.int64); j0 = np.floor(v).astype(np.int64)
+    i1 = np.minimum(i0 + 1, width - 1); j1 = np.minimum(j0 + 1, height - 1)
+    fx = u - i0; fz = v - j0
+    d = np.asarray(arr, dtype=np.float64)
+    h00 = d[j0, i0]; h10 = d[j0, i1]; h01 = d[j1, i0]; h11 = d[j1, i1]
+    w = np.stack([(1 - fx) * (1 - fz), fx * (1 - fz), (1 - fx) * fz, fx * fz], axis=-1)
+    h = np.stack([h00, h10, h01, h11], axis=-1)
+    ok = np.isfinite(h)
+    wsum = np.where(ok, w, 0.0).sum(axis=-1)
+    hsum = np.where(ok, w * h, 0.0).sum(axis=-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(wsum > 1e-8, hsum / np.maximum(wsum, 1e-300), np.nan)
+
+
+def export_layered_subsurface_model(model, path: str | Path, model_id: str,
+                                    extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Export a LayeredSubsurfaceModel as a multi-field Python TSLM file.
+
+    Layer interfaces are serialised as float32 grids on the surface grid (so
+    arbitrary callables are sampled explicitly and this sampling is recorded);
+    binary sensor rasters/arrays of interfaces are preserved with checksums.
+    The native C++/Vulkan runtime does not implement this multi-field kind and
+    rejects it explicitly; Python evaluation is provided by
+    :func:`eval_layered_tslm`.  Layer provenance and synthetic-prior warnings
+    from the model manifest are retained.
+    """
+    from ..geology.subsurface import LayeredSubsurfaceModel
+    from ..datasets.raster import Heightfield
+    if not isinstance(model, LayeredSubsurfaceModel):
+        raise TypeError("export_layered_subsurface_model requires a LayeredSubsurfaceModel")
+    surf = model.surface
+    w, h = surf.width, surf.height; px = float(surf.pixel_size)
+    xs = (np.arange(w) + 0.5) * px; zs = (np.arange(h) + 0.5) * px
+    gx, gz = np.meshgrid(xs, zs)
+    blocks: list[tuple[str, np.ndarray, str]] = [
+        ("surface.elevation", np.asarray(surf.data, dtype=np.float32), "float32")
+    ]
+    def _sample_boundary(b):
+        if isinstance(b, Heightfield):
+            if b.width == w and b.height == h and abs(b.origin_e - surf.origin_e) < 1e-6 and abs(b.origin_n - surf.origin_n) < 1e-6 and abs(b.pixel_size - px) < 1e-9:
+                return np.asarray(b.data, dtype=np.float32)
+            return np.asarray(b.sample(gx, gz), dtype=np.float32)
+        return np.asarray(b(gx, gz), dtype=np.float32)
+    layer_meta = []
+    for i, layer in enumerate(model.layers):
+        top = _sample_boundary(layer.top)
+        if top.shape != (h, w):
+            raise ValueError(f"layer {layer.name} top grid shape mismatch")
+        top_block = f"layer.{i}.top"
+        blocks.append((top_block, top, "float32"))
+        bottom_block = None
+        if layer.bottom is not None:
+            bot = _sample_boundary(layer.bottom)
+            if bot.shape != (h, w):
+                raise ValueError(f"layer {layer.name} bottom grid shape mismatch")
+            bottom_block = f"layer.{i}.bottom"
+            blocks.append((bottom_block, bot, "float32"))
+        layer_meta.append({
+            "index": int(i), "name": layer.name, "material_class": int(layer.material_class),
+            "provenance": layer.provenance, "uncertainty_m": float(layer.uncertainty_m),
+            "description": layer.description, "note": layer.note,
+            "top_block": top_block, "bottom_block": bottom_block,
+            "bottom_is_base": layer.bottom is None,
+            "top_is_surface": layer.top is surf,
+        })
+    manifest: dict[str, Any] = {
+        "format": "TSLM", "format_version": FORMAT_VERSION,
+        "model_id": model_id,
+        "created_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "units": "metres",
+        "coordinate_frame": "local metric frame: x east, z south (metres, origin at surface grid west/north edges); rows north->south",
+        "bounds_min": [0.0, float(model.base_elevation_m), 0.0],
+        "bounds_max": [float(w * px), float(np.nanmax(surf.data)) if np.isfinite(surf.data).any() else float(model.base_elevation_m), float(h * px)],
+        "kind": "layered_subsurface_implicit",
+        "surface_heightfield_metadata": {
+            k: v for k, v in surf.metadata.items() if isinstance(v, (str, int, float, bool, type(None)))
+        },
+        "grid": {"width": int(w), "height": int(h), "origin_e": float(surf.origin_e),
+                 "origin_n": float(surf.origin_n), "pixel_size_m": px, "epsg": int(surf.epsg)},
+        "base_elevation_m": float(model.base_elevation_m),
+        "vertical_reference": model.vertical_reference,
+        "layers": layer_meta,
+        "layers_manifest": model.layers_manifest(),
+        "field_metadata": model.field_metadata(),
+        "lipschitz": {"type": "not_certified", "value": None, "guaranteed": False,
+                      "note": "layer interfaces are approximate slope-scaled vertical residuals; no certified Euclidean distance bound"},
+        "uncertainty": {"type": "explicit_layer_priors", "guaranteed_error_bound": False,
+                        "note": "per-layer uncertainty_m recorded; synthetic/prior provenance is not observed subsurface truth"},
+        "field_classification": {
+            "dominant_field_class": "APPROXIMATE_IMPLICIT_FIELD",
+            "is_exact_sdf": False,
+            "output_fields": ["terrain_surface_sdf", "interface_<layer>", "depth_<layer>_top",
+                              "unit_<layer>", "unit_sdf_<layer>", "material_class", "valid"],
+            "note": "multi-field approximate interfaces/units; use eval_layered_tslm(); water fields are separate and not part of this solid stack",
+        },
+        "runtime_support": {"python_eval": True, "native_cpp": False, "vulkan": False,
+                            "note": "multi-field layered model is Python-only; C++/Vulkan runtime explicitly rejects this kind"},
+        "lod_levels": [], "checksums": {},
+    }
+    if extra:
+        manifest.update(extra)
+    write_tslm(path, manifest, blocks)
+    return read_manifest(path)
+
+
+def eval_layered_tslm(path_or_manifest, points: np.ndarray,
+                      blocks: dict[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
+    """Evaluate a layered_subsurface_implicit TSLM model in Python.
+
+    Returns a dictionary of fields matching LayeredSubsurfaceModel.query:
+    ``terrain_surface_sdf``, ``depth_below_surface``, per-layer
+    ``interface_<name>``/``depth_<name>_top``/``unit_<name>``/
+    ``unit_sdf_<name>``, ``material_class`` and ``valid``.  Values are
+    approximate slope-scaled vertical-residual fields over bilinearly sampled
+    float32 interface grids, not exact Euclidean SDFs.
+    """
+    if isinstance(path_or_manifest, (str, Path)):
+        manifest, blocks = read_tslm_raw(path_or_manifest, verify=True)
+    else:
+        manifest = path_or_manifest
+        if blocks is None:
+            raise ValueError("blocks required with a manifest dict")
+    if manifest.get("kind") != "layered_subsurface_implicit":
+        raise ValueError(f"not a layered_subsurface_implicit TSLM: {manifest.get('kind')}")
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    x = pts[:, 0]; y = pts[:, 1]; z = pts[:, 2]
+    g = manifest["grid"]; w = int(g["width"]); h = int(g["height"]); px = float(g["pixel_size_m"])
+    base = float(manifest.get("base_elevation_m", -100.0))
+    def _val(block_name):
+        return _grid_sample_array(blocks[block_name], x, z, w, h, px)
+    def _grad(block_name, eps_scale=0.25):
+        eps = max(eps_scale * px, 0.05)
+        b = blocks[block_name]
+        v0 = _grid_sample_array(b, x, z, w, h, px)
+        gx = (_grid_sample_array(b, x + eps, z, w, h, px) - _grid_sample_array(b, x - eps, z, w, h, px)) / (2.0 * eps)
+        gz = (_grid_sample_array(b, x, z + eps, w, h, px) - _grid_sample_array(b, x, z - eps, w, h, px)) / (2.0 * eps)
+        return v0, gx, gz
+    out: dict[str, np.ndarray] = {}
+    sh, sgx, sgz = _grad("surface.elevation")
+    out["terrain_surface_sdf"] = (y - sh) / np.sqrt(1.0 + sgx * sgx + sgz * sgz)
+    out["depth_below_surface"] = sh - y
+    layers = manifest.get("layers", [])
+    units = []
+    for li, l in enumerate(layers):
+        name = l["name"]
+        th, tgx, tgz = _grad(l["top_block"])
+        out[f"interface_{name}"] = (y - th) / np.sqrt(1.0 + tgx * tgx + tgz * tgz)
+        out[f"depth_{name}_top"] = sh - th
+        if l.get("bottom_is_base") or not l.get("bottom_block"):
+            bot = np.full_like(y, base, dtype=np.float64)
+            sdf_bot = y - base
+        else:
+            bh, bgx, bgz = _grad(l["bottom_block"])
+            bot = bh
+            sdf_bot = (y - bh) / np.sqrt(1.0 + bgx * bgx + bgz * bgz)
+        inside = np.isfinite(th) & np.isfinite(bot) & (y <= th) & (y > bot)
+        out[f"unit_{name}"] = inside.astype(np.float64)
+        d_top_in = (th - y) / np.sqrt(1.0 + tgx * tgx + tgz * tgz)
+        out[f"unit_sdf_{name}"] = np.minimum(d_top_in, sdf_bot).astype(np.float64)
+        units.append(inside)
+    mat = np.zeros_like(y, dtype=np.int64)
+    for li in range(len(layers) - 1, -1, -1):
+        mat[units[li]] = int(layers[li]["material_class"])
+    out["material_class"] = mat
+    out["valid"] = np.isfinite(sh)
+    return out

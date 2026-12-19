@@ -12,6 +12,8 @@ from __future__ import annotations
 import copy
 import json
 import math
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,7 +31,7 @@ from terrain_learning.datasets.multimodal import (
     ConditioningProvider, LAND_OCEAN_CLASSES, LandOceanField, LayerMetadata, MultimodalTerrainDataset,
     ProvenanceError, load_raster_array, required_provenance,
 )
-from terrain_learning.datasets.raster import Heightfield
+from terrain_learning.datasets.raster import Heightfield, gdal_available
 from terrain_learning.datasets.registry import default_registry, load_registry, validate_registry
 from terrain_learning.datasets.temporal import TemporalTerrainDataset
 from terrain_learning.evaluation.naturalness import (
@@ -806,6 +808,60 @@ class TestTemporalAndSpectral(unittest.TestCase):
             probe = pts[:5] if 'pts' in locals() else sset.points[:5]
             np.testing.assert_allclose(eval_tslm(manifest, probe, blocks), student.eval_numpy(probe), atol=2e-3)
 
+    @unittest.skipUnless(gdal_available(), "GDAL command-line tools not available")
+    def test_temporal_geotiff_loader_alignment_and_quality_checks(self):
+        if shutil.which("gdal_translate") is None:
+            self.skipTest("gdal_translate not available")
+        with tempfile.TemporaryDirectory() as td:
+            paths = []
+            for k in range(2):
+                asc = Path(td) / f"epoch{k}.asc"
+                H = 20.0 + 2.0 * k + np.arange(64, dtype=np.float64).reshape(8, 8) * 0.1
+                rows = ["ncols 8", "nrows 8", "xllcorner 500000", "yllcorner 3690000",
+                        "cellsize 10", "NODATA_value -9999"] + [
+                    " ".join(f"{v:.3f}" for v in row) for row in H]
+                asc.write_text("\n".join(rows) + "\n")
+                tif = Path(td) / f"epoch{k}.tif"
+                subprocess.run(["gdal_translate", "-q", "-of", "GTiff", "-a_srs", "EPSG:3763",
+                                "-ot", "Float32", str(asc), str(tif)], check=True)
+                paths.append(tif)
+            bounds = (500000.0, 3690000.0, 500080.0, 3690080.0)
+            ds = TemporalTerrainDataset.from_raster_files(
+                paths, [2020.0, 2021.0], ["measured", "derived"], epsg=3763,
+                bounds=bounds, pixel_size=10.0, vertical_references=["MSL", "MSL"],
+                region_id="toy_temporal_geotiff")
+            self.assertEqual(len(ds.snapshots), 2)
+            self.assertEqual(ds.provenances, ["measured", "derived"])
+            self.assertEqual(ds.metadata["raster_loading"]["method"], "GDAL warp_to_heightfield")
+            self.assertEqual(len(ds.metadata["raster_loading"]["epochs"]), 2)
+            self.assertTrue(all("GDAL warp" in h for h in ds.metadata["raster_loading"]["epochs"][0]["transformation_history"]))
+            cm = ds.change_metrics(0, 1)
+            self.assertAlmostEqual(cm["mean_change_m"], 2.0, places=3)
+            # mismatched vertical references rejected explicitly
+            with self.assertRaises(ValueError):
+                TemporalTerrainDataset.from_raster_files(
+                    paths, [2020.0, 2021.0], ["measured", "derived"], epsg=3763,
+                    bounds=bounds, pixel_size=10.0, vertical_references=["MSL", "EGM2008"])
+            # excessive nodata rejected rather than silently filled
+            asc_sparse = Path(td) / "sparse.asc"
+            vals = np.full((8, 8), -9999.0); vals[0, 0] = 30.0
+            rows = ["ncols 8", "nrows 8", "xllcorner 500000", "yllcorner 3690000",
+                    "cellsize 10", "NODATA_value -9999"] + [
+                " ".join(f"{v:.1f}" for v in row) for row in vals]
+            asc_sparse.write_text("\n".join(rows) + "\n")
+            tif_sparse = Path(td) / "sparse.tif"
+            subprocess.run(["gdal_translate", "-q", "-of", "GTiff", "-a_srs", "EPSG:3763",
+                            "-ot", "Float32", str(asc_sparse), str(tif_sparse)], check=True)
+            with self.assertRaises(ValueError):
+                TemporalTerrainDataset.from_raster_files(
+                    [paths[0], tif_sparse], [2020.0, 2022.0], ["measured", "measured"], epsg=3763,
+                    bounds=bounds, pixel_size=10.0, vertical_references=["MSL", "MSL"])
+            # invalid provenance and non-monotonic times remain rejected
+            with self.assertRaises(ValueError):
+                TemporalTerrainDataset.from_raster_files(
+                    paths, [2020.0, 2021.0], ["measured", "made_up"], epsg=3763,
+                    bounds=bounds, pixel_size=10.0, vertical_references=["MSL", "MSL"])
+
     def test_spectral_analysis_resolution_awareness_and_loss(self):
         rng = np.random.default_rng(0)
         n = 48; px = 10.0
@@ -1335,6 +1391,30 @@ class TestCausalSubsurfaceAndTransfer(unittest.TestCase):
         self.assertTrue(np.isfinite(qo["ocean_water_sdf"][0]))
         self.assertIn("ocean_water_sdf", wf.manifest()["separate_fields"])
         self.assertIn("water surface", wf.manifest()["note"])
+        # Python multi-field TSLM export preserves provenance and query parity
+        from terrain_learning.export.tslm import (
+            eval_layered_tslm, eval_tslm, export_layered_subsurface_model, read_tslm_raw,
+        )
+        probe = np.array([[x, h + 1.0, z], [x, h - 1.0, z], [x, h - 5.0, z],
+                          [x, h - 12.0, z], [x, h - 30.0, z]])
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "subsurface.tslm"
+            manifest = export_layered_subsurface_model(sub, path, "subsurface_test")
+            self.assertEqual(manifest["kind"], "layered_subsurface_implicit")
+            self.assertEqual(manifest["layers_manifest"]["provenance_summary"]["synthetic_or_prior_layers"], 3)
+            self.assertFalse(manifest["field_classification"]["is_exact_sdf"])
+            self.assertFalse(manifest["runtime_support"]["native_cpp"])
+            self.assertFalse(manifest["runtime_support"]["vulkan"])
+            loaded, blocks = read_tslm_raw(path, verify=True)
+            self.assertEqual(loaded["kind"], "layered_subsurface_implicit")
+            self.assertEqual(len(loaded["layers"]), 3)
+            q_tslm = eval_layered_tslm(loaded, probe, blocks)
+            q_model = sub.query(probe)
+            self.assertEqual(set(q_tslm), set(q_model))
+            for key in q_model:
+                np.testing.assert_allclose(q_tslm[key], q_model[key], atol=1e-4, equal_nan=True)
+            with self.assertRaises(ValueError):
+                eval_tslm(loaded, probe, blocks)
         self.assertGreater(float(qo["lake_lake_thickness_m"][3]), 0.0)
         self.assertGreater(float(qo["river_river_thickness_m"][3]), 0.0)
         with self.assertRaises(ValueError):
