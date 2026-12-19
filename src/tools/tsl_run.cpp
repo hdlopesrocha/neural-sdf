@@ -206,6 +206,12 @@ int cmdMarch(int argc, char** argv) {
     s.maxDistance = std::strtof(argValue(argc, argv, "--max-distance", "20000").c_str(), nullptr);
     s.stepScale = std::strtof(argValue(argc, argv, "--step-scale", "0.8").c_str(), nullptr);
     s.maxStep = std::strtof(argValue(argc, argv, "--max-step", "250").c_str(), nullptr);
+    s.cellSize = std::strtof(argValue(argc, argv, "--cell-size", "0").c_str(), nullptr);
+    s.useCertifiedLocalLipschitz = hasFlag(argc, argv, "--certified-local");
+    if (s.useCertifiedLocalLipschitz && s.cellSize <= 0.0f) {
+        std::fprintf(stderr, "error: --certified-local requires --cell-size M > 0\n");
+        return 2;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     MarchResult res = marchRay(model, origin, dir, s);
     const auto t1 = std::chrono::steady_clock::now();
@@ -222,6 +228,8 @@ int cmdMarch(int argc, char** argv) {
     j["march_ms"] = std::chrono::duration<double, std::milli>(t1 - t0).count();
     j["validated_lipschitz"] = model.validatedLipschitz();
     j["lipschitz_used"] = model.validatedLipschitz() ? model.lipschitzBound() : s.fallbackLipschitz;
+    j["certified_local_lipschitz"] = s.useCertifiedLocalLipschitz;
+    j["cell_size_m"] = s.cellSize;
     if (hasFlag(argc, argv, "--naive")) {
         MarchResult nr = naiveMarch(model, origin, dir, s.maxSteps, s.epsilon, s.maxDistance);
         Json nj = Json::object();
@@ -547,7 +555,7 @@ void usage() {
         "tsl-run %s - neural-sdf native runtime\n"
         "Usage:\n"
         "  tsl-run eval <model.tslm> (--points file | --random N [--seed S]) [--out file]\n"
-        "  tsl-run march <model.tslm> --origin x,y,z --dir dx,dy,dz [--epsilon 0.05] [--naive]\n"
+        "  tsl-run march <model.tslm> --origin x,y,z --dir dx,dy,dz [--epsilon 0.05] [--cell-size M --certified-local] [--naive]\n"
         "  tsl-run bench <model.tslm> [--points N] [--repeats R] [--vulkan] [--device-name NAME]\n"
         "  tsl-run octree-build <model.tslm> --out file.tslo [--max-depth D] [--threshold T] [--budget B] [--compact]\n"
         "  tsl-run export-table file.tslo --out file.tslt [--lipschitz L]\n"

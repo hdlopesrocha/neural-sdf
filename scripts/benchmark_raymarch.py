@@ -85,7 +85,8 @@ def run_cpu(width, height, threads, repeats, max_steps):
     }
 
 
-def run_vulkan(width, height, max_steps, frames, coarse_mode, lod_near=0.0, lod_far=0.0):
+def run_vulkan(width, height, max_steps, frames, coarse_mode, lod_near=0.0, lod_far=0.0,
+               lod_octree=None):
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / "gpu.ppm"
         bj = Path(td) / "bench.json"
@@ -96,6 +97,8 @@ def run_vulkan(width, height, max_steps, frames, coarse_mode, lod_near=0.0, lod_
             cmd += ["--coarse", str(COARSE)]
             if lod_near > 0:
                 cmd += ["--lod-near", str(lod_near), "--lod-far", str(lod_far)]
+        if lod_octree is not None:
+            cmd += ["--lod-octree", str(lod_octree), "--lod-grid", "8"]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
         if proc.returncode != 0:
             raise RuntimeError("Vulkan render failed: " + proc.stderr[-800:])
@@ -167,6 +170,13 @@ def main() -> int:
                 w0, h0, args.max_steps, args.gpu_frames, True, 10.0, 150.0)
         except Exception as exc:
             gpu_results[f"{w0}x{h0}"]["fused_fine_coarse_lod_narrow"] = {"error": str(exc)}
+        octree_fixture = ROOT / "tests/python/fixtures/tiny_plane_octree.tslo"
+        if octree_fixture.exists():
+            try:
+                gpu_results[f"{w0}x{h0}"]["fused_spatial_octree_lod"] = run_vulkan(
+                    w0, h0, args.max_steps, args.gpu_frames, True, lod_octree=octree_fixture)
+            except Exception as exc:
+                gpu_results[f"{w0}x{h0}"]["fused_spatial_octree_lod"] = {"error": str(exc)}
         if len(resolutions) > 1:
             w1, h1 = resolutions[1]
             try:

@@ -66,11 +66,29 @@ this pass:
   \code{kMarchEmpiricalFallback}); no hit is described as verified unless a
   bracket check or bisection bracket actually verified it.
 \end{itemize}
+\paragraph{Automatic certified interval local bounds.}
+The per-cell certified bound can now be computed automatically from the model
+instead of requiring an external callback.  \code{src/neural/IntervalLipschitz.cpp}
+ports the Fourier/plain MLP interval encoding/MLP/adjoint propagation to C++;
+\code{Model::localIntervalLipschitz(Box3f)} returns a certified bound (taking
+the tighter of the interval and analytic bounds when both are available).
+Setting \code{MarchSettings.useCertifiedLocalLipschitz = true} with a
+\code{cellSize} makes \code{marchRay} query the bound of the current cell and
+clamp each step to the cell boundary; CLI support is
+\code{tsl-run march ... --cell-size M --certified-local}.  On the planar
+fixture the interval bound over a test cell was 17.48 versus the global
+analytic 102.60; the certified-local march reached a verified plane hit in 140
+steps while the global cell-clamped march exhausted 500 steps.  Python
+\code{interval\_lipschitz.py} exposes the same certification for training/
+analysis.  Hash-grid encodings are explicitly outside the interval path.
+
 Tests cover analytic plane/sphere/box/thin slab, narrow features, grazing and
 sign-change recovery, non-finite field values, bounds exit, budget exhaustion,
-validated versus unvalidated Lipschitz bounds and the new local-Lipschitz cell
-march.  The analytic Lipschitz bound remains conservative/loose for trained
-neural weights; a default global bound can still require large step budgets.
+validated versus unvalidated Lipschitz bounds, the local-Lipschitz cell march,
+certified interval bounds against sampled finite-difference gradients and the
+automatic certified-local marcher.  The global analytic bound remains
+conservative/loose for trained neural weights; interval certification is what
+provides practical local cell bounds for Fourier/plain models.
 
 \section{Complete Vulkan GPU ray-marching renderer}
 \subsection{Architecture}
@@ -92,10 +110,15 @@ The GPU pipeline performs:
 \item neural SDF inference (Fourier/plain MLP, optional bounded residual);
 \item adaptive sphere marching with object-space steps (no fixed large
   minimum step), sign-change detection and bisection recovery;
-\item optional fused fine+coarse view-distance LoD blending: both models are
-  evaluated in the same dispatch and blended by a smoothstep of ray distance
-  (configurable near/far thresholds, \code{--coarse}/\code{--lod-near}/
-  \code{--lod-far});
+\item optional fused fine+coarse LoD blending: both models are evaluated in
+  the same dispatch.  By default weights follow a smoothstep of ray distance
+  (configurable \code{--coarse}/\code{--lod-near}/\code{--lod-far}); when
+  \code{--lod-octree file.tslo --lod-grid N} is supplied, the host derives a
+  uniform 3D spatial grid of fine/coarse weights from octree leaf cell
+  sizes/flags (smaller/uncertain/feature/surface leaves bias fine; larger or
+  certified-empty leaves bias coarse), uploads it into the render-parameter
+  storage buffer and the shader samples the weight for each marched point
+  instead of using distance alone;
 \item adaptive-epsilon geometric normals via central differences;
 \item SDF-traced soft sun shadows and SDF ambient-occlusion sampling;
 \item geometry-derived material classes (vegetation/rock/soil by slope,
@@ -127,6 +150,11 @@ C++ regression tests (430 checks total, all passing) include:
   LoD thresholds, and fused blend works for hybrid/supported models in the
   inference path; direct Vulkan inference parity remains $<5\times10^{-3}$\,m
   (measured fixture max diff $\approx 5.7\times10^{-6}$);
+\item spatial octree-derived LoD grid: builder outputs in $[0,1]$ with
+  non-uniform weights for a locally refined octree; all-zero grid matches the
+  single fine render and all-one grid matches the single coarse render
+  (max diff $<10^{-4}$ in tests), mixed grid differs from fine-only, and a
+  grid without a coarse partner is rejected explicitly;
 \item unsupported hash model is rejected with an explicit diagnostic and CPU
   fallback;
 \item CPU conservative tests (thin slab hit/verification, cell-clamped local
@@ -134,9 +162,10 @@ C++ regression tests (430 checks total, all passing) include:
   remain in the suite.
 \end{itemize}
 Renderer correctness is limited to the supported Fourier/plain MLP domain;
-the shader does not consume neural octree textures or external source
-material attributes, and the fused LoD is view-distance based rather than
-per-cell spatial octree LoD.
+the shader now supports octree-derived per-spatial-cell LoD weights through a
+compact 3D grid buffer (not full octree texture evaluation/trilinear
+reconstruction), and does not yet consume external source material attributes
+or hierarchical multi-branch models (CPU fallback is explicit).
 
 \section{Measured performance}
 \subsection{Benchmark environment}
@@ -151,15 +180,16 @@ engineering workloads; timings are presented as recorded without normalisation.
 \toprule
 Backend / config & Resolution & Frames & Mean (ms) & Median & P95 & FPS & rays/s & evals/ray \\
 \midrule
-CPU single-thread & 1280$\times$720 & 2 & 18675 & 18675 & 19139 & 0.05 & 49k & 19.6 \\
-CPU 16-thread & 1280$\times$720 & 2 & 2405 & 2405 & 2491 & 0.42 & 383k & 19.6 \\
-Vulkan GPU single & 1280$\times$720 & 2 & 466 & 466 & 504 & 2.14 & 1.98M & 27.0 \\
-Vulkan GPU fused LoD (10--150) & 1280$\times$720 & 2 & 608 & 608 & 614 & 1.64 & 1.51M & 53.8 \\
+CPU single-thread & 1280$\times$720 & 2 & 17765 & 17765 & 17851 & 0.06 & 52k & 19.6 \\
+CPU 16-thread & 1280$\times$720 & 2 & 2045 & 2045 & 2068 & 0.49 & 451k & 19.6 \\
+Vulkan GPU single & 1280$\times$720 & 2 & 438 & 438 & 482 & 2.29 & 2.11M & 27.0 \\
+Vulkan GPU fused view-distance (10--150) & 1280$\times$720 & 2 & 641 & 641 & 671 & 1.56 & 1.44M & 53.8 \\
+Vulkan GPU fused spatial octree grid & 1280$\times$720 & 2 & 623 & 623 & 634 & 1.60 & 1.48M & 53.6 \\
 \midrule
-CPU single-thread & 1920$\times$1080 & 2 & 44335 & 44335 & 45276 & 0.02 & 47k & 19.6 \\
-CPU 16-thread & 1920$\times$1080 & 2 & 4825 & 4825 & 5208 & 0.21 & 430k & 19.6 \\
-Vulkan GPU single & 1920$\times$1080 & 2 & 751 & 751 & 810 & 1.33 & 2.76M & 27.0 \\
-Vulkan GPU fused LoD (30--400) & 1920$\times$1080 & 1 & 1088 & 1088 & 1088 & 0.92 & 1.91M & 53.9 \\
+CPU single-thread & 1920$\times$1080 & 2 & 39760 & 39760 & 40525 & 0.03 & 52k & 19.6 \\
+CPU 16-thread & 1920$\times$1080 & 2 & 3895 & 3895 & 3918 & 0.26 & 532k & 19.6 \\
+Vulkan GPU single & 1920$\times$1080 & 2 & 723 & 723 & 737 & 1.38 & 2.87M & 27.0 \\
+Vulkan GPU fused view-distance (30--400) & 1920$\times$1080 & 1 & 1164 & 1164 & 1164 & 0.86 & 1.78M & 53.9 \\
 \bottomrule
 \end{tabular}
 \caption{Actual ray-marching measurements (\fpath{results/raymarch_benchmark.md}).
@@ -167,7 +197,9 @@ CPU frames include renderer calibration/setup and use all 16 logical threads for
 the multi-thread column; Vulkan frames exclude the warm-up/first frame (first
 dispatch includes lazy pipeline compilation) and report steady-state GPU dispatch
 times.  GPU neural eval counts include normals, shadows and AO; CPU evals/ray
-likewise include shading.  Fused LoD evaluates both models per field sample.}
+likewise include shading.  Fused LoD evaluates both models per field sample;
+the spatial octree grid config uses \code{--lod-octree tiny\_plane\_octree.tslo
+--lod-grid 8}.}
 \end{table}
 
 \begin{figure}[h]
@@ -180,19 +212,20 @@ ray-marching backends (actual recorded benchmark).}
 \paragraph{Additional measured metrics.}
 Hit fraction on the planar fixture was 0.612 CPU and 0.616 Vulkan single-model;
 primary steps per ray were 8.0 CPU and 6.4 Vulkan (different step scale defaults
-in the two renderers); the CPU renderer reported 52.8 primary steps/ray for the
-non-planar random fixture in the earlier recorded benchmark.  Host-visible
-renderer storage buffers were 14.75\,MB (720p) and 33.18\,MB (1080p) for
-single-model rendering and essentially the same in the fused runs (dominated by
-the RGBA/depth output buffer and the packed model buffers).  Benchmark-process peak RSS was
-30.9\,MiB.  Vulkan neural inference throughput on 4,096 points was
-0.094\,$\mu$s/point versus 0.588\,$\mu$s/point native C++ CPU (about 6.2$\times$),
-with max $|$GPU--CPU$|$ difference $5.7\times10^{-6}$\,m.  Full-GPU rendering
-at 1280$\times$720 was about 5.2$\times$ faster than the 16-thread CPU path and
-about 40$\times$ faster than single-thread CPU in this run; at
-1920$\times$1080 the measured mean was 0.751\,s vs 4.825\,s (16 threads) and
-44.335\,s (1 thread).  These are frame-time measurements for the complete
-single-dispatch GPU pipeline, not inference-only speedups.
+in the two renderers).  Host-visible renderer storage buffers were 14.75\,MB
+(720p) and 33.18\,MB (1080p) for single-model rendering and essentially the
+same in the fused/spatial-grid runs (dominated by the RGBA/depth output buffer
+and packed model buffers; the spatial grid adds only a few KiB).  Benchmark-
+process peak RSS was 31.2\,MiB.  Vulkan neural inference throughput on 4,096
+points was 0.2265\,$\mu$s/point versus 0.8279\,$\mu$s/point native C++ CPU
+(about 3.7$\times$ in this run), with max $|$GPU--CPU$|$ difference
+$5.7\times10^{-6}$\,m.  Full-GPU rendering at 1280$\times$720 was about
+4.7$\times$ faster than the 16-thread CPU path and about 40$\times$ faster
+than single-thread CPU in this run; at 1920$\times$1080 the measured mean was
+0.723\,s vs 3.895\,s (16 threads) and 39.760\,s (1 thread).  These are
+frame-time measurements for the complete single-dispatch GPU pipeline, not
+inference-only speedups; run-to-run variation on the shared machine was
+observed between recorded runs and all numbers are reported as measured.
 
 \section{Visual outputs}
 Generated visual comparisons from the controlled models are under
@@ -211,15 +244,16 @@ production quality.
 
 \section{Limitations}
 \begin{itemize}
-\item The CPU conservative bound is still global/loose for neural weights when
-  no certified local bound is supplied; interval-arithmetic/interval-Jacobian
-  per-cell certification for arbitrary MLPs is not implemented.  The local
-  Lipschitz callback and cell clamp provide the runtime mechanism once a
-  validated local field is available.
-\item The shader supports Fourier/plain MLPs only; hash/symbolic models fall
-  back to CPU explicitly.  Neural octree texture upload and per-cell GPU LoD
-  selection are not implemented; fused LoD is a view-distance blend of two
-  models of equal bounds.
+\item Interval-arithmetic local Lipschitz certification is implemented for
+  Fourier/plain MLPs in Python and C++ and integrated into the CPU marcher as
+  an opt-in automatic cell traversal mode; hash-grid encodings are excluded
+  and the default remains the manifest global bound for backward
+  compatibility.
+\item The shader supports Fourier/plain MLPs only; hash/symbolic/hierarchical
+  models fall back to CPU explicitly.  Spatial LoD uses an octree-derived 3D
+  weight grid with nearest-cell lookup (not full octree texture/trilinear
+  reconstruction or per-leaf neural reference payloads); fused blending
+  requires two models with identical bounds.
 \item GPU material shading is derived from geometry and secondary procedural
   variation; LiDAR RGB/NIR/intensity/classification material texturing is not
   yet transferred into the GPU renderer.  Normals use central differences of

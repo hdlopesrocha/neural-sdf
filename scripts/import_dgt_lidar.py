@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
 from terrain_learning.datasets.dgt_lidar import (  # noqa: E402
-    DGT_PRODUCTS, DGT_SOURCE_URL, DgtImportRequest, execute_dgt_import,
-    plan_dgt_import,
+    DGT_PRODUCTS, DGT_SOURCE_URL, DGT_STAC_API, DgtImportRequest, execute_dgt_import,
+    plan_dgt_import, search_dgt_stac,
 )
 
 
@@ -34,7 +34,10 @@ def main() -> int:
     p.add_argument("--max-download-mb", type=float, default=250.0,
                    help="explicit maximum download size in MiB (required)")
     p.add_argument("--max-area-km2", type=float, default=200.0)
-    p.add_argument("--catalog", required=True, help="local JSON tile catalogue (or product manifest)")
+    p.add_argument("--catalog", default=None, help="local JSON tile catalogue; or omit with --stac to query the public DGT CDD STAC API")
+    p.add_argument("--stac", action="store_true", help="query the public DGT CDD STAC catalog for intersecting tiles (downloads still require CDD login)")
+    p.add_argument("--auth-cookie", default=None, help="optional authenticated DGT CDD session cookie for downloads (or env DGT_CDD_COOKIE)")
+    p.add_argument("--auth-cookie-file", default=None, help="file containing an authenticated DGT CDD session cookie")
     p.add_argument("--destination", default=None)
     p.add_argument("--execute", action="store_true", help="download/copy selected tiles (otherwise plan only)")
     p.add_argument("--dry-run", action="store_true", help="with --execute: show what would be fetched")
@@ -49,7 +52,15 @@ def main() -> int:
         vertical_reference=args.vertical_reference, destination=args.destination,
     )
     try:
-        catalog = json.loads(Path(args.catalog).read_text(encoding="utf-8"))
+        req.validate()
+        if args.stac or not args.catalog:
+            if not args.bounds_wgs84:
+                raise ValueError("--stac requires --bounds-wgs84 for catalog search")
+            catalog, meta = search_dgt_stac(tuple(args.bounds_wgs84), products=tuple(p.upper() for p in args.products),
+                                            resolution_m=args.resolution, limit=200)
+            print(f"STAC search: {len(catalog)} tile(s) from {DGT_STAC_API}/search ({meta.get('note')})")
+        else:
+            catalog = json.loads(Path(args.catalog).read_text(encoding="utf-8"))
         plan = plan_dgt_import(req, catalog)
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -65,7 +76,10 @@ def main() -> int:
     print(f"Licence: {plan['licence']}. Attribution: {plan['attribution']}")
     if args.execute:
         try:
-            prov = execute_dgt_import(plan, args.destination, dry_run=args.dry_run)
+            cookie = args.auth_cookie
+            if cookie is None and args.auth_cookie_file:
+                cookie = Path(args.auth_cookie_file).read_text(encoding="utf-8").strip()
+            prov = execute_dgt_import(plan, args.destination, dry_run=args.dry_run, auth_cookie=cookie)
         except Exception as exc:
             print(f"import error: {exc}", file=sys.stderr)
             return 2

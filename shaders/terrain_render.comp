@@ -36,6 +36,8 @@ layout(std430, set = 0, binding = 7) buffer RenderParams {
     vec4 p3;         // x hasCoarse, y maxStep, z unused, w unused
     vec4 misc;
     uint stats[4];   // 0 pixels evaluated, 1 primary hits, 2 primary steps, 3 model evals
+    uint lodGridDims[4]; // nx, ny, nz, enabled (spatial octree-derived LoD weights)
+    float lodGrid[];     // weights: 0 = fine, 1 = coarse, x-fastest 3D cell grid
 } prm;
 
 layout(push_constant) uniform Push { uint count; } pc;
@@ -120,8 +122,17 @@ float evalModelAt(vec3 p, uint modelId) {
     return d;
 }
 
-float lodWeightAtDistance(float t) {
+float lodWeightAt(vec3 p, float t) {
     if (prm.p3.x < 0.5) return 0.0;
+    if (prm.lodGridDims[3] != 0u) {
+        vec3 ext = max(prm.boundsMax.xyz - prm.boundsMin.xyz, vec3(1e-6));
+        vec3 u = clamp((p - prm.boundsMin.xyz) / ext, 0.0, 0.999999);
+        uvec3 dims = uvec3(prm.lodGridDims[0], prm.lodGridDims[1], prm.lodGridDims[2]);
+        uvec3 idx = uvec3(floor(u * vec3(dims)));
+        idx = min(idx, dims - 1u);
+        uint gidx = idx.z * dims.y * dims.x + idx.y * dims.x + idx.x;
+        return clamp(prm.lodGrid[gidx], 0.0, 1.0);
+    }
     return smoothstep(prm.p2.z, prm.p2.w, t);
 }
 
@@ -413,7 +424,7 @@ void main() {
         gSteps += 1;
         vec3 p = eye + dir * t;
         if (!insideBounds(p)) break;
-        float lodW = lodWeightAtDistance(t);
+        float lodW = lodWeightAt(p, t);
         d = fieldAt(p, lodW);
         if (!(d == d)) break;
         if (d <= eps) {
@@ -422,7 +433,8 @@ void main() {
                 float lo = prevT; float hi = t;
                 for (int b = 0; b < 18; ++b) {
                     float mid = 0.5 * (lo + hi);
-                    float dm = fieldAt(eye + dir * mid, lodWeightAtDistance(mid));
+                    vec3 mp = eye + dir * mid;
+                    float dm = fieldAt(mp, lodWeightAt(mp, mid));
                     if (dm <= 0.0) hi = mid; else lo = mid;
                 }
                 hit = true; hitT = 0.5 * (lo + hi);
@@ -433,7 +445,8 @@ void main() {
             float lo = prevT; float hi = t;
             for (int b = 0; b < 18; ++b) {
                 float mid = 0.5 * (lo + hi);
-                float dm = fieldAt(eye + dir * mid, lodWeightAtDistance(mid));
+                vec3 mp = eye + dir * mid;
+                float dm = fieldAt(mp, lodWeightAt(mp, mid));
                 if (dm <= 0.0) hi = mid; else lo = mid;
             }
             hit = true; hitT = 0.5 * (lo + hi);
@@ -450,7 +463,7 @@ void main() {
         return;
     }
     vec3 hp = eye + dir * hitT;
-    float lodW = lodWeightAtDistance(hitT);
+    float lodW = lodWeightAt(hp, hitT);
     vec3 col = shadeHit(hp, dir, hitT, lodW);
     col = applyAces(col);
     vec2 uv = vec2(sx, sy);

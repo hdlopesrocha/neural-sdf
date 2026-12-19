@@ -262,10 +262,9 @@ def _activation_np(x: np.ndarray, name: str) -> np.ndarray:
     raise ValueError(name)
 
 
-def eval_neural_from_manifest(manifest: dict[str, Any], blocks: dict[str, np.ndarray],
-                              points: np.ndarray) -> np.ndarray:
-    """Evaluate the neural part of a TSLM model using float32-stored weights
-    (the same weights the C++ runtime reads)."""
+def _encode_features_from_manifest(manifest: dict[str, Any], blocks: dict[str, np.ndarray],
+                                   points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate the neural encoding (Fourier/hash/plain) from TSLM manifest/blocks."""
     neural = manifest.get("neural")
     if neural is None:
         raise ValueError("model has no neural component")
@@ -314,21 +313,68 @@ def eval_neural_from_manifest(manifest: dict[str, Any], blocks: dict[str, np.nda
     if enc == "none":
         parts.append(q)
     hvec = np.concatenate(parts, axis=-1) if len(parts) > 1 else parts[0]
-    act = neural["mlp"]["activation"]
-    n_layers = len(neural["mlp"]["layers"])
-    for i, layer in enumerate(neural["mlp"]["layers"]):
+    return q, hvec
+
+
+def _eval_mlp_layers_from_blocks(blocks: dict[str, np.ndarray], layers: list[dict[str, Any]],
+                                 activation: str, hvec: np.ndarray) -> np.ndarray:
+    h = hvec
+    n_layers = len(layers)
+    for i, layer in enumerate(layers):
         W = blocks[layer["weight_block"]].astype(np.float64)
         b = blocks[layer["bias_block"]].astype(np.float64)
-        hvec = hvec @ W + b
+        h = h @ W + b
         if i < n_layers - 1:
-            hvec = _activation_np(hvec, act)
-    d = hvec.reshape(-1)
+            h = _activation_np(h, activation)
+    return h.reshape(-1)
+
+
+def eval_neural_from_manifest(manifest: dict[str, Any], blocks: dict[str, np.ndarray],
+                              points: np.ndarray) -> np.ndarray:
+    """Evaluate the neural part of a TSLM model using float32-stored weights
+    (the same weights the C++ runtime reads)."""
+    neural = manifest.get("neural")
+    if neural is None:
+        raise ValueError("model has no neural component")
+    _, hvec = _encode_features_from_manifest(manifest, blocks, points)
+    d = _eval_mlp_layers_from_blocks(blocks, neural["mlp"]["layers"],
+                                     neural["mlp"]["activation"], hvec)
     residual = neural.get("residual") or {}
     if residual.get("enabled", False):
         amp = float(residual.get("amplitude", 0.0))
         if amp > 0:
             d = amp * np.tanh(d / amp)
     return d
+
+
+def eval_uncertainty_from_manifest(manifest: dict[str, Any], blocks: dict[str, np.ndarray],
+                                   points: np.ndarray) -> dict[str, np.ndarray]:
+    """Evaluate a trained heteroscedastic log-variance head from TSLM."""
+    head = manifest.get("uncertainty_head")
+    if not isinstance(head, dict) or head.get("type") != "gaussian_log_variance":
+        raise ValueError("manifest has no trained heteroscedastic uncertainty_head")
+    _, hvec = _encode_features_from_manifest(manifest, blocks, points)
+    raw = _eval_mlp_layers_from_blocks(blocks, head["layers"], head["activation"], hvec)
+    lim = float(head.get("log_variance_limit", 4.0))
+    log_var = lim * np.tanh(raw / lim)
+    sigma = np.exp(0.5 * log_var)
+    return {"log_variance": log_var, "sigma": sigma, "uncertainty_m": sigma}
+
+
+def eval_tslm_uncertainty(path_or_manifest, points: np.ndarray,
+                          blocks: dict[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
+    if isinstance(path_or_manifest, (str, Path)):
+        manifest, blocks = read_tslm_raw(path_or_manifest, verify=True)
+    else:
+        manifest = path_or_manifest
+    if blocks is None:
+        raise ValueError("blocks required with a manifest dict")
+    return eval_uncertainty_from_manifest(manifest, blocks, points)
+
+
+def eval_tslm_sigma(path_or_manifest, points: np.ndarray,
+                    blocks: dict[str, np.ndarray] | None = None) -> np.ndarray:
+    return eval_tslm_uncertainty(path_or_manifest, points, blocks)["sigma"]
 
 
 def eval_tslm(path_or_manifest, points: np.ndarray, blocks: dict[str, np.ndarray] | None = None) -> np.ndarray:
@@ -342,7 +388,7 @@ def eval_tslm(path_or_manifest, points: np.ndarray, blocks: dict[str, np.ndarray
             raise ValueError("blocks required with a manifest dict")
     kind = manifest["kind"]
     pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-    if kind == "neural_mlp":
+    if kind in ("neural_mlp", "heteroscedastic_neural_mlp"):
         return eval_neural_from_manifest(manifest, blocks, pts)
     if kind == "symbolic_graph":
         from ..grammar.evaluate import eval_graph_dict
@@ -618,6 +664,70 @@ def export_hierarchical_model(model, path: str | Path, model_id: str, extra: dic
     return read_manifest(path)
 
 
+def export_heteroscedastic_model(model, path: str | Path, model_id: str,
+                                 extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    base = model.base
+    neural, blocks = _neural_manifest_and_blocks(base, model_id)
+    vm = model.variance_mlp
+    head_layers = []
+    for i in range(len(vm.layers)):
+        wk = f"uncertainty.mlp.layer{i}.W"; bk = f"uncertainty.mlp.layer{i}.b"
+        W = vm.layers[i]["W"].data; b = vm.layers[i]["b"].data
+        blocks.append((wk, W.astype(np.float32), "float32"))
+        blocks.append((bk, b.astype(np.float32), "float32"))
+        head_layers.append({"in": int(W.shape[0]), "out": int(W.shape[1]),
+                            "weight_block": wk, "bias_block": bk})
+    manifest: dict[str, Any] = {
+        "format": "TSLM", "format_version": FORMAT_VERSION,
+        "model_id": model_id,
+        "created_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "units": "metres",
+        "sign_convention": "negative inside solid, zero on surface, positive outside",
+        "coordinate_frame": "local metric frame: x east, y up, z south (metres); q = (p - center) / half_extent",
+        "bounds_min": model.bounds_min.tolist(), "bounds_max": model.bounds_max.tolist(),
+        "center": model.center.tolist(), "half_extent": model.half_extent.tolist(),
+        "kind": "heteroscedastic_neural_mlp",
+        "neural": neural,
+        "graph": None,
+        "uncertainty_head": {
+            "type": "gaussian_log_variance",
+            "shares_encoding": True,
+            "activation": vm.activation,
+            "log_variance_limit": float(model.log_variance_limit),
+            "layers": head_layers,
+            "sigma_definition": "sigma(p) = exp(0.5 * log_variance(p)) metres (bounded log-variance); empirical calibration still recommended",
+        },
+        "lipschitz": {
+            "type": "validated_analytic_bound",
+            "value": float(base.analytic_lipschitz_bound()),
+            "method": "mean-field spectral-norm/activation/encoding analytic bound converted to physical metres; uncertainty head does not change the SDF zero-field",
+            "guaranteed": True,
+            "note": "valid upper bound for the mean SDF field; float32 rounding covered by runtime 1.001 safety factor",
+        },
+        "uncertainty": {
+            "type": "trained_heteroscedastic_head",
+            "value": None, "guaranteed_error_bound": False,
+            "mean_sigma_definition": "evaluated per point by eval_tslm_sigma / uncertainty_head; not a guaranteed error bound",
+        },
+        "error_metadata": {"validated_error_bound_m": None},
+        "field_classification": {
+            "dominant_field_class": APPROXIMATE_SDF,
+            "is_exact_sdf": False,
+            "output_field": "learned signed-distance approximation with trained per-point log-variance head",
+            "note": "Mean field is a learned approximate SDF; uncertainty head predicts a learned dispersion, calibrated empirically on validation residuals.",
+        },
+        "distance_validity": model_distance_validity_metadata(
+            "neural_mlp", (extra or {}).get("validation_metrics")),
+        "lod_levels": [],
+        "checksums": {},
+    }
+    if extra:
+        for k, v in extra.items():
+            manifest[k] = v
+    write_tslm(path, manifest, blocks)
+    return read_manifest(path)
+
+
 def export_model(model, path: str | Path, model_id: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     """Dispatch export by model kind: neural_mlp, symbolic_graph, hybrid or
     hierarchical_neural_mlp."""
@@ -630,4 +740,6 @@ def export_model(model, path: str | Path, model_id: str, extra: dict[str, Any] |
         return export_hybrid_model(model, path, model_id, extra)
     if kind == "hierarchical_neural_mlp":
         return export_hierarchical_model(model, path, model_id, extra)
+    if kind == "heteroscedastic_neural_mlp":
+        return export_heteroscedastic_model(model, path, model_id, extra)
     raise ValueError(f"cannot export model of kind {kind!r}")

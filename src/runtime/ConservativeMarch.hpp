@@ -61,6 +61,11 @@ struct MarchSettings {
     // If > 0, the step is clamped to the boundary of the uniform grid cell
     // containing p (cell traversal; avoids crossing into an uncertified cell).
     float cellSize = 0.0f;
+    // When true (with cellSize > 0 on a validated neural model), each cell's
+    // Lipschitz bound is computed automatically with the certified interval
+    // arithmetic local bound (Model::localIntervalLipschitz), falling back to
+    // the global validated bound if unsupported.  Step is clamped to the cell.
+    bool useCertifiedLocalLipschitz = false;
     float normalEpsilonMin = 0.01f;
     float normalEpsilonMax = 25.0f;
 };

@@ -4,11 +4,16 @@
 #include <cstring>
 #include <limits>
 
+#include "src/neural/IntervalLipschitz.hpp"
+
 namespace tsl {
 
 bool Model::load(const std::string& path, std::string* error) {
     loaded_ = false;
     hasNeural_ = hasGraph_ = false;
+    hierarchical_ = false;
+    hierarchicalBranches_.clear();
+    hierarchicalActive_.clear();
     path_ = path;
     if (!loadTslmFile(path, file_, error)) return false;
     const Json& m = file_.manifest;
@@ -18,7 +23,8 @@ bool Model::load(const std::string& path, std::string* error) {
         if (error) *error = "manifest.kind missing";
         return false;
     }
-    if (kind_ != "neural_mlp" && kind_ != "symbolic_graph" && kind_ != "hybrid") {
+    if (kind_ != "neural_mlp" && kind_ != "symbolic_graph" && kind_ != "hybrid" &&
+        kind_ != "hierarchical_neural_mlp" && kind_ != "heteroscedastic_neural_mlp") {
         if (error) *error = "unsupported model kind in native runtime: " + kind_;
         return false;
     }
@@ -46,9 +52,61 @@ bool Model::load(const std::string& path, std::string* error) {
         if (!tb.data.empty()) std::memcpy(tb.data.data(), kv.second.bytes.data(), kv.second.bytes.size());
         blocks_[kv.first] = std::move(tb);
     }
-    if (kind_ == "neural_mlp" || kind_ == "hybrid") {
+    if (kind_ == "neural_mlp" || kind_ == "hybrid" || kind_ == "heteroscedastic_neural_mlp") {
+        // heteroscedastic models share the same mean-field neural manifest; the
+        // auxiliary variance head blocks are ignored by the SDF runtime.
         if (!neural_.load(m["neural"], blocks_, center_, halfExtent_, error)) return false;
         hasNeural_ = true;
+    }
+    if (kind_ == "hierarchical_neural_mlp") {
+        hierarchical_ = true;
+        const Json& branches = m["branches"];
+        if (!branches.isObject()) {
+            if (error) *error = "hierarchical model manifest missing branches object";
+            return false;
+        }
+        std::vector<std::string> active;
+        const Json& act = m["active_branches"];
+        if (act.isArray()) {
+            for (size_t i = 0; i < act.size(); ++i) active.push_back(act.at(i).asString());
+        }
+        hierarchicalBranches_.reserve(3);
+        for (const char* nm : {"global", "medium", "fine"}) {
+            const std::string name(nm);
+            const Json& bj = branches[name];
+            if (!bj.isObject()) continue;
+            const Json& nspec = bj["neural"];
+            if (!nspec.isObject()) {
+                if (error) *error = "hierarchical branch '" + name + "' missing neural spec";
+                return false;
+            }
+            HierarchicalBranch hb;
+            hb.name = name;
+            const std::string prefix = name + ".";
+            for (const auto& kv : blocks_) {
+                if (kv.first.rfind(prefix, 0) == 0) {
+                    hb.blocks.emplace(kv.first.substr(prefix.size()), kv.second);
+                }
+            }
+            hierarchicalBranches_.push_back(std::move(hb));
+            HierarchicalBranch& cur = hierarchicalBranches_.back();
+            // Load after the branch is in its stable reserved slot so
+            // NeuralSdf's pointers into cur.blocks remain valid.
+            if (!cur.neural.load(nspec, cur.blocks, center_, halfExtent_, error)) {
+                if (error) *error = "hierarchical branch '" + name + "': " + *error;
+                return false;
+            }
+            // Determine active status (defaults to active when list absent)
+            cur.active = active.empty();
+            if (!active.empty()) {
+                for (const auto& a : active) if (a == name) { cur.active = true; break; }
+            }
+            if (cur.active) hierarchicalActive_.push_back(name);
+        }
+        if (hierarchicalBranches_.empty() || hierarchicalActive_.empty()) {
+            if (error) *error = "hierarchical model has no active branches";
+            return false;
+        }
     }
     if (kind_ == "symbolic_graph" || kind_ == "hybrid") {
         if (!graph_.load(m["graph"], error)) return false;
@@ -95,10 +153,38 @@ bool Model::load(const std::string& path, std::string* error) {
     return true;
 }
 
+Model::LocalLipschitzInfo Model::localIntervalLipschitz(const Box3f& box) const {
+    LocalLipschitzInfo info;
+    if (!loaded_) { info.reason = "model not loaded"; return info; }
+    if (hierarchical_) { info.reason = "hierarchical multi-branch interval bound not implemented"; return info; }
+    if (kind_ != "neural_mlp" && kind_ != "heteroscedastic_neural_mlp") {
+        info.reason = "interval local Lipschitz supports single neural models only";
+        return info;
+    }
+    if (!hasNeural_) { info.reason = "model has no neural mean field"; return info; }
+    IntervalLipschitzResult r = localIntervalLipschitzBound(neural_, center_, halfExtent_, box);
+    info.supported = r.supported;
+    info.reason = r.reason;
+    info.intervalBound = static_cast<float>(r.bound);
+    info.globalBound = validatedLipschitz() ? lipschitzBound() : 0.0f;
+    for (int a = 0; a < 3; ++a) info.gradAbsMax[a] = static_cast<float>(r.gradAbsMax[a]);
+    if (r.supported) {
+        float b = static_cast<float>(r.bound);
+        if (info.globalBound > 0.0f) b = std::min(b, info.globalBound);
+        info.bound = b;
+    }
+    return info;
+}
+
 float Model::eval(const Vec3f& p) const {
     float v = 0.0f;
     if (hasGraph_) v += graph_.eval(p);
     if (hasNeural_) v += neural_.eval(p);
+    if (hierarchical_) {
+        for (const auto& br : hierarchicalBranches_) {
+            if (br.active) v += br.neural.eval(p);
+        }
+    }
     return v;
 }
 

@@ -98,6 +98,13 @@ public:
         const Model* coarse = nullptr;
         float lodNearDistance = 0.0f;  // <=0: derived from camera-to-center distance
         float lodFarDistance = 0.0f;
+        // Optional spatial octree-derived LoD weights (0=fine, 1=coarse) on a
+        // uniform 3D grid over model bounds; when non-empty they replace the
+        // view-distance smoothstep with per-sample spatial blending.
+        std::vector<float> spatialLodWeights;
+        int lodGridX = 0;
+        int lodGridY = 0;
+        int lodGridZ = 0;
     };
     bool renderAvailable() const;
     size_t allocatedRenderBytes() const;  // host-visible renderer buffer allocation (bytes)

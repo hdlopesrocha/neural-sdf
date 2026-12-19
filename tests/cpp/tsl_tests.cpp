@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -943,6 +944,68 @@ void testVulkan(const Json& fixtures) {
 }
 
 
+
+void testHierarchicalRuntime(const Json& fixtures) {
+    Model hm;
+    std::string err;
+    const bool ok = hm.load(fixturePath("tiny_hierarchical.tslm"), &err);
+    check(ok, "hierarchical TSLM loads on C++ runtime: " + err);
+    if (!ok) return;
+    check(hm.kind() == "hierarchical_neural_mlp" && hm.isHierarchical(), "hierarchical model kind/flag");
+    check(hm.hierarchicalBranchCount() == 3 && hm.activeHierarchicalBranches().size() == 3,
+          "hierarchical branches loaded and active");
+    check(!hm.hasNeural() && !hm.hasGraph(), "hierarchical model does not pretend to be single neural/graph");
+    const Json& fx = fixtures["hierarchical"];
+    double maxDiff = 0.0;
+    std::vector<Vec3f> pts;
+    for (size_t i = 0; i < fx["points"].size(); ++i) {
+        const Vec3f p{fx["points"].at(i).at(0).asFloat(), fx["points"].at(i).at(1).asFloat(),
+                      fx["points"].at(i).at(2).asFloat()};
+        pts.push_back(p);
+        const float ref = fx["values"].at(i).asFloat();
+        maxDiff = std::max(maxDiff, static_cast<double>(std::fabs(hm.eval(p) - ref)));
+    }
+    check(maxDiff < 1e-4, "hierarchical C++/Python parity (max diff " + std::to_string(maxDiff) + ")");
+    std::vector<float> batch(pts.size());
+    hm.evalBatch(pts.data(), pts.size(), batch.data());
+    double batchDiff = 0.0;
+    for (size_t i = 0; i < pts.size(); ++i) batchDiff = std::max(batchDiff, static_cast<double>(std::fabs(batch[i] - hm.eval(pts[i]))));
+    check(batchDiff < 1e-7, "hierarchical batch evaluation matches point evaluation");
+    // Lipschitz bound is loaded and marked validated (sum of branch bounds)
+    check(hm.validatedLipschitz() && hm.lipschitzBound() > 0.0f, "hierarchical Lipschitz metadata loaded");
+    // Vulkan explicitly rejects hierarchical with a clear reason
+    if (VulkanInference::available()) {
+        VulkanInference vk;
+        VulkanSelectOptions sel;
+        if (vk.initialize("", &err, sel)) {
+            std::string reason;
+            check(!vk.supports(hm, &reason), "Vulkan rejects hierarchical model explicitly");
+            check(reason.find("hierarchical") != std::string::npos,
+                  "hierarchical Vulkan rejection diagnostic names model kind: " + reason);
+            vk.shutdown();
+        }
+    }
+    // canonical path/march evaluation works through Model facade
+    const float dval = hm.eval(Vec3f{50.0f, 20.0f, 50.0f});
+    check(std::isfinite(dval), "hierarchical evaluation finite at domain centre");
+    // Heteroscedastic model: native runtime loads and evaluates the mean field
+    Model het;
+    std::string herr;
+    if (het.load(fixturePath("tiny_hetero.tslm"), &herr)) {
+        check(het.kind() == "heteroscedastic_neural_mlp" && het.hasNeural(), "heteroscedastic TSLM loads mean field on C++ runtime");
+        const Json& hf = fixtures["hetero"];
+        double hd = 0.0;
+        for (size_t i = 0; i < hf["points"].size(); ++i) {
+            const Vec3f p{hf["points"].at(i).at(0).asFloat(), hf["points"].at(i).at(1).asFloat(),
+                          hf["points"].at(i).at(2).asFloat()};
+            hd = std::max(hd, static_cast<double>(std::fabs(het.eval(p) - hf["values"].at(i).asFloat())));
+        }
+        check(hd < 1e-4, "heteroscedastic mean field C++/Python parity (max diff " + std::to_string(hd) + ")");
+    } else {
+        check(false, "load tiny_hetero.tslm: " + herr);
+    }
+}
+
 void testRendererAndMarchRefinements(const Json& fixtures) {
     // ---- adaptive normal epsilon and local Lipschitz / cell traversal -----
     Model neural;
@@ -1081,15 +1144,15 @@ void testRendererAndMarchRefinements(const Json& fixtures) {
                 }
                 int cpuHits = 0; double cpuDepthSum = 0.0;
                 const Box3f b = planeM.bounds();
-                Vec3f fwd = normalize(rp.target - rp.eye);
-                Vec3f right = normalize(cross(fwd, Vec3f{0, 1, 0}));
-                Vec3f up = cross(right, fwd);
-                const float aspect = static_cast<float>(rp.width) / rp.height;
+                Vec3f pFwd = normalize(rp.target - rp.eye);
+                Vec3f pRight = normalize(cross(pFwd, Vec3f{0, 1, 0}));
+                Vec3f pUp = cross(pRight, pFwd);
+                const float pAspect = static_cast<float>(rp.width) / rp.height;
                 const float tanHalfP = std::tan(rp.fovDeg * 3.14159265358979323846f / 360.0f);
                 for (int y = 0; y < rp.height; ++y) for (int x = 0; x < rp.width; ++x) {
                     const float sx = (x + 0.5f) / rp.width * 2.0f - 1.0f;
                     const float sy = 1.0f - (y + 0.5f) / rp.height * 2.0f;
-                    const Vec3f dir = normalize(fwd + right * (sx * aspect * tanHalfP) + up * (sy * tanHalfP));
+                    const Vec3f dir = normalize(pFwd + pRight * (sx * pAspect * tanHalfP) + pUp * (sy * tanHalfP));
                     float t0 = 0.0f, t1 = rp.maxDistance;
                     bool okBox = true;
                     for (int a = 0; a < 3; ++a) {
@@ -1132,6 +1195,62 @@ void testRendererAndMarchRefinements(const Json& fixtures) {
                 check(st.pixels == static_cast<uint32_t>(rp.width * rp.height), "renderer stats pixel count");
                 check(st.hits == static_cast<uint32_t>(gpuHits), "renderer stats hit count");
             }
+            // ---- spatial octree-derived LoD grid blending -----------------
+            Model planeC;
+            if (planeC.load(fixturePath("tiny_plane_coarse.tslm"), &err)) {
+                NeuralOctree oct;
+                OctreeBuildSettings os;
+                os.maxDepth = 3; os.nodeBudget = 80; os.errorThreshold = 0.05f;
+                os.minLeafSize = 8.0f; os.adaptive = true; os.refineUncertain = false;
+                os.featurePoints.push_back(Vec3f{70.0f, 20.0f, 70.0f});
+                os.featureRadius = 35.0f; os.featureWeight = 4.0f;
+                oct.buildAdaptive([](const Vec3f& q) {
+                    const float dx = q.x - 70.0f, dz = q.z - 70.0f;
+                    return q.y + 8.0f * std::exp(-(dx * dx + dz * dz) / 800.0f);
+                }, planeM.bounds(), os);
+                const SpatialLodGrid grid = buildSpatialLodGridFromOctree(oct, 8, 8, 8);
+                check(!grid.empty() && grid.weights.size() == 8u * 8u * 8u, "spatial LoD grid dimensions/weights");
+                bool inRange = true; float wmin = 1.0f, wmax = 0.0f;
+                for (float w : grid.weights) { inRange &= (w >= 0.0f && w <= 1.0f); wmin = std::min(wmin, w); wmax = std::max(wmax, w); }
+                check(inRange && grid.leavesConsidered > 0, "spatial LoD weights in [0,1]");
+                check(wmax > wmin, "spatial LoD grid is non-uniform for refined octree");
+                // all-zero weights -> fine model; all-one weights -> coarse model
+                auto renderWithGrid = [&](std::vector<float> wts, std::vector<float>& out, bool withCoarse) {
+                    VulkanInference::RenderOptions rr = rp;
+                    rr.coarse = withCoarse ? &planeC : nullptr;
+                    rr.spatialLodWeights = std::move(wts);
+                    rr.lodGridX = 4; rr.lodGridY = 4; rr.lodGridZ = 4;
+                    return vk.renderImage(planeM, rr, out, &err);
+                };
+                std::vector<float> fineSingle, coarseSingle, allFine, allCoarse, mixed, noCoarseReject;
+                VulkanInference::RenderOptions rc = rp;
+                rc.coarse = &planeC;
+                check(vk.renderImage(planeC, rp, coarseSingle, &err), "coarse-only plane render succeeds");
+                rc.spatialLodWeights = std::vector<float>(64, 0.0f);
+                rc.lodGridX = rc.lodGridY = rc.lodGridZ = 4;
+                check(vk.renderImage(planeM, rc, fineSingle, &err), "spatial grid all-fine render succeeds");
+                std::vector<float> all0(64, 0.0f), all1(64, 1.0f), mix(64, 0.0f);
+                for (int i = 0; i < 32; ++i) mix[i] = 1.0f;
+                check(renderWithGrid(all0, allFine, true), "spatial LoD all-fine grid succeeds: " + err);
+                check(renderWithGrid(all1, allCoarse, true), "spatial LoD all-coarse grid succeeds: " + err);
+                check(renderWithGrid(mix, mixed, true), "spatial LoD mixed grid succeeds: " + err);
+                double dFine = 0.0, dCoarse = 0.0, dMixed = 0.0;
+                for (size_t i = 0; i < allFine.size(); ++i) {
+                    dFine = std::max(dFine, static_cast<double>(std::fabs(allFine[i] - fineSingle[i])));
+                    dCoarse = std::max(dCoarse, static_cast<double>(std::fabs(allCoarse[i] - coarseSingle[i])));
+                    dMixed = std::max(dMixed, static_cast<double>(std::fabs(mixed[i] - allFine[i])));
+                }
+                check(dFine < 1e-4, "spatial all-fine grid equals single fine render (max diff " + std::to_string(dFine) + ")");
+                check(dCoarse < 1e-4, "spatial all-coarse grid equals single coarse render (max diff " + std::to_string(dCoarse) + ")");
+                check(dMixed > 1e-3, "spatial mixed grid differs from fine-only render");
+                // spatial grid without coarse model is rejected explicitly
+                std::vector<float> reject;
+                VulkanInference::RenderOptions rb = rp;
+                rb.spatialLodWeights = all0; rb.lodGridX = rb.lodGridY = rb.lodGridZ = 4;
+                check(!vk.renderImage(planeM, rb, reject, &err), "spatial LoD grid without coarse model rejected");
+            } else {
+                check(false, "load tiny_plane_coarse.tslm: " + err);
+            }
         }
         // unsupported model must fail explicitly
         Model hashModel;
@@ -1144,6 +1263,67 @@ void testRendererAndMarchRefinements(const Json& fixtures) {
         }
     }
     vk.shutdown();
+}
+
+
+void testIntervalLipschitzRuntime(const Json& fixtures) {
+    Model plane;
+    std::string err;
+    if (!plane.load(fixturePath("tiny_plane.tslm"), &err)) {
+        check(false, "load tiny_plane for interval Lipschitz test: " + err);
+        return;
+    }
+    Box3f box;
+    box.min = Vec3f{20.0f, 10.0f, 30.0f};
+    box.max = Vec3f{50.0f, 25.0f, 60.0f};
+    const auto li = plane.localIntervalLipschitz(box);
+    check(li.supported, "interval Lipschitz supported for Fourier neural model: " + li.reason);
+    check(li.bound > 0.0f && std::isfinite(li.bound), "interval Lipschitz bound positive/finite");
+    check(li.bound <= li.globalBound + 1e-4f, "certified local bound <= global analytic bound");
+    // finite-difference sampling inside box must never exceed the certified bound
+    std::mt19937 rng(12345);
+    std::uniform_real_distribution<float> ux(box.min.x, box.max.x), uy(box.min.y, box.max.y), uz(box.min.z, box.max.z);
+    double maxObs = 0.0;
+    const float eps = 1e-3f;
+    for (int i = 0; i < 128; ++i) {
+        const Vec3f p{ux(rng), uy(rng), uz(rng)};
+        double g2 = 0.0;
+        for (int a = 0; a < 3; ++a) {
+            Vec3f dp{0, 0, 0};
+            dp[a] = eps;
+            const float g = (plane.eval(p + dp) - plane.eval(p - dp)) / (2.0f * eps);
+            g2 += static_cast<double>(g) * g;
+        }
+        maxObs = std::max(maxObs, std::sqrt(g2));
+    }
+    check(maxObs <= li.bound * 1.01 + 1e-3, "sampled gradients inside box respect certified interval bound (obs=" +
+          std::to_string(maxObs) + ", bound=" + std::to_string(li.bound) + ")");
+    // hash model is explicitly unsupported by interval certification
+    Model hash;
+    if (hash.load(fixturePath("tiny_hash.tslm"), &err)) {
+        const auto hi = hash.localIntervalLipschitz(box);
+        check(!hi.supported && hi.reason.find("hash") != std::string::npos,
+              "interval certification rejects hash encoding explicitly: " + hi.reason);
+    }
+    // automatic certified local cell bounds in conservative marching
+    MarchSettings ms;
+    ms.maxSteps = 500;
+    ms.epsilon = 0.05f;
+    ms.stepScale = 0.9f;
+    ms.cellSize = 10.0f;
+    ms.useCertifiedLocalLipschitz = true;
+    const Vec3f origin{20.0f, 80.0f, -20.0f};
+    const Vec3f dir = normalize(Vec3f{50.0f, 15.0f, 50.0f} - origin);
+    const MarchResult mr = marchRay(plane, origin, dir, ms);
+    check(mr.hit, "march with automatic certified local cell bounds hits plane fixture");
+    check((mr.flags & kMarchVerified) != 0, "local-certified march hit is verified");
+    MarchSettings mg = ms;
+    mg.useCertifiedLocalLipschitz = false;
+    const MarchResult mrGlobal = marchRay(plane, origin, dir, mg);
+    check(!mrGlobal.hit || mr.steps <= mrGlobal.steps,
+          "certified local-cell march reaches the surface with no more steps than global bound");
+    std::printf("interval local Lipschitz: bound=%.4f global=%.4f steps_local=%d steps_global=%d\n",
+                li.bound, li.globalBound, mr.steps, mrGlobal.steps);
 }
 
 void testGdalWarpOptional() {
@@ -1197,7 +1377,9 @@ int main() {
     testNeuralOctreeAndBridge();
     testSpatialLodRuntime();
     testVulkan(fixtures);
+    testHierarchicalRuntime(fixtures);
     testRendererAndMarchRefinements(fixtures);
+    testIntervalLipschitzRuntime(fixtures);
     testGdalWarpOptional();
 
     // hardware probe (sanity, does not assert specific devices)

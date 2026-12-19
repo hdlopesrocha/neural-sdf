@@ -11,19 +11,50 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
     const Vec3f dir = normalize(directionIn);
     const Vec3f origin = originIn;
     const bool modelValidated = model.validatedLipschitz();
-    const bool useLocal = static_cast<bool>(s.localLipschitz) &&
-                          (modelValidated || s.localLipschitzCertified);
-    const bool validated = modelValidated || (useLocal && s.localLipschitzCertified && !modelValidated);
+    const bool useLocalCallback = static_cast<bool>(s.localLipschitz) &&
+                                  (modelValidated || s.localLipschitzCertified);
+    const bool useCertCell = s.useCertifiedLocalLipschitz && modelValidated && s.cellSize > 0.0f;
+    const bool validated = modelValidated || (useLocalCallback && s.localLipschitzCertified && !modelValidated);
     float L = modelValidated ? model.lipschitzBound() : std::max(s.fallbackLipschitz, 1e-3f);
     if (!(L > 0.0f) || !std::isfinite(L)) L = std::max(s.fallbackLipschitz, 1e-3f);
     float stepScale = validated ? std::clamp(s.stepScale, 0.05f, 1.0f)
                                 : std::clamp(s.fallbackStepScale, 0.01f, 0.5f);
     if (!validated) result.flags |= kMarchUncertainLipschitz | kMarchEmpiricalOnlyMetadata;
+    bool haveCachedCell = false;
+    int cachedCell[3] = {0, 0, 0};
+    float cachedCellBound = 0.0f;
+    const Box3f modelBounds = model.bounds();
+    auto certifiedCellBound = [&](const Vec3f& q) -> float {
+        if (!useCertCell) return L;
+        const float cs = s.cellSize;
+        int ci[3];
+        for (int a = 0; a < 3; ++a) {
+            const double rel = (static_cast<double>(q[a]) - modelBounds.min[a]) / cs;
+            ci[a] = static_cast<int>(std::floor(rel));
+        }
+        if (haveCachedCell && ci[0] == cachedCell[0] && ci[1] == cachedCell[1] && ci[2] == cachedCell[2]) {
+            return cachedCellBound > 0.0f ? cachedCellBound : L;
+        }
+        Box3f cell;
+        for (int a = 0; a < 3; ++a) {
+            cell.min[a] = static_cast<float>(modelBounds.min[a] + ci[a] * cs);
+            cell.max[a] = cell.min[a] + cs;
+        }
+        const auto info = model.localIntervalLipschitz(cell);
+        float b = L;
+        if (info.supported && info.bound > 0.0f && std::isfinite(info.bound)) b = std::max(info.bound, 1e-3f);
+        for (int a = 0; a < 3; ++a) cachedCell[a] = ci[a];
+        haveCachedCell = true;
+        cachedCellBound = b;
+        return b;
+    };
     auto localL = [&](const Vec3f& q) -> float {
-        if (useLocal) {
+        if (useLocalCallback) {
             float lp = s.localLipschitz(q);
             if (std::isfinite(lp) && lp > 0.0f) return std::max(lp, 1e-3f);
+            return L;
         }
+        if (useCertCell) return certifiedCellBound(q);
         return L;
     };
     auto cellClamp = [&](const Vec3f& q, float step) -> float {

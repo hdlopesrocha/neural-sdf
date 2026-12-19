@@ -45,7 +45,8 @@ from .raster import Heightfield, warp_to_heightfield
 from .registry import combined_checksum, get_entry, load_registry, save_registry
 
 DGT_SOURCE_URL = "https://www.dgterritorio.gov.pt/descarregamento-de-dados-lidar-de-portugal-continental"
-DGT_DOWNLOAD_PORTAL = "https://cdd.dgterritorio.pt/"
+DGT_DOWNLOAD_PORTAL = "https://cdd.dgterritorio.gov.pt/"
+DGT_STAC_API = "https://cdd.dgterritorio.gov.pt/dgt-be/v1"
 DGT_VERIFIED_ON = "2026-12-19"
 DGT_PAGE_UPDATED = "2026-06-23"
 DGT_PRODUCTS = {
@@ -124,33 +125,36 @@ def dgt_registry_entry() -> dict[str, Any]:
         "name": "DGT LiDAR Portugal Continental (classified LAZ, MDT, MDS)",
         "source_url": DGT_SOURCE_URL,
         "publisher": "Direcao-Geral do Territorio (DGT), Portugal",
-        "licence": "Open data, without any restriction on use (official DGT page); attribution to DGT recorded",
+        "licence": "CC-BY-4.0 (DGT CDD STAC collection metadata); official page states open data without use restriction; attribution to DGT recorded",
         "attribution": "Direcao-Geral do Territorio (DGT) - LiDAR Portugal Continental",
         "download_date": None,
-        "acquisition_date": f"not verified (download portal {DGT_DOWNLOAD_PORTAL} unreachable from build environment; page updated {DGT_PAGE_UPDATED})",
+        "acquisition_date": "2024-2025 LiDAR campaign (verified STAC collection temporal extent 2024-09-19..; per-tile STAC item datetimes e.g. 2025-04/07 available from the public catalog); no files downloaded here",
         "bounds_wgs84": {"lat_min": 36.9, "lat_max": 42.2, "lon_min": -9.6, "lon_max": -6.1},
-        "crs": "not verified online; extract per tile from LAZ/GeoTIFF metadata on import (DGT mainland is projected ETRS89; explicit EPSG required for processing)",
-        "vertical_reference": "not verified online; read from product metadata on import (vertical datum conversion is never implicit)",
+        "crs": "EPSG:3763 (ETRS89 / PT-TM06; verified from public DGT CDD STAC collection projjson/wkt2); verify per-tile metadata on import",
+        "vertical_reference": "not specified in STAC collection metadata; read from downloaded product metadata on import (vertical datum conversion is never implicit)",
         "resolution_m": 0.5,
         "vertical_precision_m": None,
-        "format": "LAZ classified point clouds (~10 points/m^2); MDT and MDS GeoTIFF at 50 cm and 2 m",
+        "format": "STAC collections MDT-50cm/MDT-2m/MDS-50cm/MDS-2m (GeoTIFF), LAZ classified point clouds (~10 points/m^2); public search API, authenticated download portal",
         "classification": "bare-earth MDT (DTM), surface MDS (DSM) and classified LAZ (ground 2, vegetation, buildings, water, noise, bridges)",
         "data_type": "lidar",
         "limitations": [
-            "continental Portugal only; Madeira and the Azores are not assumed included",
-            "official page states ~90% of mainland available with the north-west still in production (page updated 23/06/2026)",
+            "continental Portugal only; Madeira and the Azores are not assumed included (Azores has separate CDD collections)",
+            "official page states ~90% of mainland available with the north-west unavailable/still in production (collection metadata: 'Zona Noroeste ainda indisponivel')",
             "downloads capped at about 200 km^2 per access; larger areas must be tiled",
-            "download portal cdd.dgterritorio.pt could not be resolved from this environment; no real DGT data imported here",
-            "acquisition dates, per-tile CRS/vertical reference and checksums must be verified from downloaded metadata",
-            "raw DGT MDT/MDS are not bundled with the repository",
+            "CDD STAC catalog search is public, but tile downloads require a registered CDD account login (Keycloak session); verification on 2026-12-19 returned 302/401 login HTML without credentials",
+            "no real DGT data files were downloaded here because no CDD credentials are provided; acquisition dates, per-tile vertical reference and checksums must be recorded from downloaded metadata",
+            "raw DGT MDT/MDS/LAZ products are not bundled with the repository",
         ],
         "checksum_sha256": "",
         "files": [],
         "local_path": "datasets/cache/raw/dgt_lidar_mainland",
         "processing_status": "catalogued",
-        "notes": (f"Verified official page content accessed {DGT_VERIFIED_ON}: LAZ ~10 pts/m^2, MDT/MDS 0.5 m and 2 m GeoTIFF, "
-                  "open data without use restriction, ~200 km^2 per access, mainland coverage, portal cdd.dgterritorio.pt. "
-                  "Use datasets/dgt_lidar.py explicit import workflow; no automatic download."),
+        "notes": (f"Verified on {DGT_VERIFIED_ON}: official page content (LAZ ~10 pts/m^2, MDT/MDS 0.5 m and 2 m GeoTIFF, "
+                  "open data, ~200 km^2 per access, continental coverage), and public STAC gateway "
+                  f"{DGT_STAC_API}/search and /collections (collections MDT-50cm, MDT-2m, MDS-50cm, MDS-2m, LAZ; "
+                  "CRS EPSG:3763; CC-BY-4.0; item sizes/projjson/bboxes returned). Tile download endpoints redirect to "
+                  "the CDD account login and HTTP 401 without a session. Use datasets/dgt_lidar.py explicit workflow; "
+                  "no automatic download."),
     }
 
 
@@ -191,6 +195,187 @@ def load_tile_catalog(source: str | Path | dict | list) -> list[dict[str, Any]]:
                     "products": dict(t.get("products", {})), "metadata": dict(t.get("metadata", {})),
                     "name": t.get("name")})
     return out
+
+
+def _product_collection(product: str, resolution_m: float | None) -> str:
+    p = str(product).upper()
+    if p == "LAZ":
+        return "LAZ"
+    if p in ("MDT", "MDS"):
+        if resolution_m is None or float(resolution_m) not in (0.5, 2.0):
+            raise ValueError(f"{p} requires resolution 0.5 or 2.0 m")
+        return f"{p}-{'50cm' if float(resolution_m) == 0.5 else '2m'}"
+    raise ValueError(f"unknown DGT product: {product}")
+
+
+def _feature_bbox_wgs84(feature: dict[str, Any]) -> list[float]:
+    b = feature.get("bbox")
+    if isinstance(b, (list, tuple)) and len(b) == 6:
+        return [float(b[0]), float(b[1]), float(b[3]), float(b[4])]
+    if isinstance(b, (list, tuple)) and len(b) == 4:
+        return [float(v) for v in b]
+    geom = feature.get("geometry") or {}
+    coords = geom.get("coordinates") or []
+    pts = []
+    def walk(x):
+        if isinstance(x, (list, tuple)) and len(x) >= 2 and isinstance(x[0], (int, float)):
+            pts.append((float(x[0]), float(x[1])))
+        elif isinstance(x, (list, tuple)):
+            for y in x:
+                walk(y)
+    walk(coords)
+    if not pts:
+        raise ValueError(f"STAC feature {feature.get('id')} has no bbox/geometry")
+    xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def parse_dgt_stac_response(payload: dict[str, Any], products: tuple[str, ...] = ("MDT",),
+                            resolution_m: float | None = 2.0) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Convert a DGT CDD STAC /search response into the local tile-catalogue
+    schema consumed by plan_dgt_import (no network access)."""
+    prods = tuple(str(p).upper() for p in products)
+    by_tile: dict[str, dict[str, Any]] = {}
+    features = payload.get("features", []) if isinstance(payload, dict) else payload
+    if not isinstance(features, list):
+        raise ValueError("STAC response has no features list")
+    n_seen = 0
+    for f in features:
+        if not isinstance(f, dict):
+            continue
+        n_seen += 1
+        coll = str(f.get("collection") or "")
+        props = f.get("properties") or {}
+        assets = f.get("assets") or {}
+        data_asset = assets.get("data") or assets.get("visual") or (next(iter(assets.values())) if assets else {})
+        href = data_asset.get("href") if isinstance(data_asset, dict) else None
+        if not href:
+            continue
+        # collection maps to product/resolution
+        product = None
+        res = None
+        cl = coll.upper()
+        if cl == "LAZ":
+            product, res = "LAZ", None
+        elif cl.startswith("MDT-"):
+            product = "MDT"; res = 0.5 if "50CM" in cl else 2.0
+        elif cl.startswith("MDS-"):
+            product = "MDS"; res = 0.5 if "50CM" in cl else 2.0
+        if product is None or product not in prods:
+            continue
+        if product in ("MDT", "MDS") and resolution_m is not None and abs(float(res) - float(resolution_m)) > 1e-9:
+            continue
+        fid = str(f.get("id") or f"{coll}-{n_seen}")
+        # tiles from different collections sharing the same tile id should be
+        # merged into one tile with multiple products when possible; use id
+        # without collection prefix as far as practical.
+        tile_id = fid
+        if cl and tile_id.startswith(coll + "-"):
+            tile_id = tile_id[len(coll) + 1:]
+        bounds = _feature_bbox_wgs84(f)
+        tile = by_tile.setdefault(tile_id, {
+            "id": tile_id, "bounds_wgs84": bounds, "products": {},
+            "metadata": {"stac_collection": coll, "stac_item": fid,
+                         "datetime": props.get("datetime"), "published": props.get("published"),
+                         "crs_epsg": _extract_epsg_from_stac(props),
+                         "licence": "CC-BY-4.0",
+                         "stac_bbox_native": props.get("proj:bbox")},
+        })
+        # keep union bounds if merged
+        tile["bounds_wgs84"] = [min(tile["bounds_wgs84"][0], bounds[0]),
+                                min(tile["bounds_wgs84"][1], bounds[1]),
+                                max(tile["bounds_wgs84"][2], bounds[2]),
+                                max(tile["bounds_wgs84"][3], bounds[3])]
+        entry = {
+            "url": href, "size_bytes": props.get("file:size"), "sha256": props.get("file:checksum") or props.get("checksum"),
+            "datetime": props.get("datetime"), "published": props.get("published"),
+            "collection": coll, "stac_asset_type": data_asset.get("type") if isinstance(data_asset, dict) else None,
+            "proj_bbox": props.get("proj:bbox"),
+        }
+        if product in ("MDT", "MDS"):
+            tile["products"].setdefault(product, {})[f"{float(res):.1f}"] = entry
+        else:
+            tile["products"]["LAZ"] = entry
+    meta = {
+        "matched": payload.get("context", {}).get("matched") if isinstance(payload, dict) else None,
+        "returned": len(features), "features_seen": n_seen, "tiles_parsed": len(by_tile),
+        "source": "DGT CDD STAC /search", "api": DGT_STAC_API,
+    }
+    return list(by_tile.values()), meta
+
+
+def _extract_epsg_from_stac(props: dict[str, Any]) -> int | None:
+    pj = props.get("proj:projjson") or props.get("projjson")
+    if isinstance(pj, dict):
+        try:
+            return int(pj["id"]["code"])
+        except Exception:
+            ids = []
+            def walk(d):
+                if isinstance(d, dict):
+                    if d.get("authority") == "EPSG" and "code" in d:
+                        ids.append(int(d["code"]))
+                    for v in d.values(): walk(v)
+                elif isinstance(d, list):
+                    for v in d: walk(v)
+            walk(pj)
+        if ids:
+            return ids[0]
+    wkt = props.get("proj:wkt2") or props.get("projjson_wkt")
+    if isinstance(wkt, str):
+        import re
+        m = re.findall(r'ID\s*\[\s*"EPSG"\s*,\s*(\d+)', wkt)
+        if m:
+            return int(m[-1])
+    return None
+
+
+def search_dgt_stac(bounds_wgs84: tuple[float, float, float, float],
+                    products: tuple[str, ...] = ("MDT",), resolution_m: float | None = 2.0,
+                    *, limit: int = 50, timeout: float = 60.0,
+                    api_base: str = DGT_STAC_API) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Query the public DGT CDD STAC catalog for tiles intersecting bounds.
+
+    Catalog search is public (no account needed).  Downloaded tile endpoints
+    require a CDD account session; this function only returns metadata/URLs.
+    """
+    lon0, lat0, lon1, lat1 = (float(v) for v in bounds_wgs84)
+    if lon1 <= lon0 or lat1 <= lat0:
+        raise ValueError("bounds_wgs84 must be (lon_min, lat_min, lon_max, lat_max)")
+    ring = [[lon0, lat0], [lon1, lat0], [lon1, lat1], [lon0, lat1], [lon0, lat0]]
+    prods = tuple(str(p).upper() for p in products)
+    all_features: list[dict[str, Any]] = []
+    metas: list[dict[str, Any]] = []
+    for p in prods:
+        coll = _product_collection(p, resolution_m if p != "LAZ" else None)
+        filt = {"op": "and", "args": [
+            {"op": "intersects", "args": [{"property": "geometry"}, {"type": "Polygon", "coordinates": [ring]}]},
+            {"op": "eq", "args": [{"property": "collection"}, coll]},
+        ]}
+        body = json.dumps({"filter-lang": "cql2-json", "filter": filt, "limit": int(limit)}).encode("utf-8")
+        req = urllib.request.Request(api_base.rstrip("/") + "/search", body, {
+            "User-Agent": "neural-sdf-dgt-catalog/1.0", "Content-Type": "application/json",
+            "Accept": "application/geo+json, application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                payload = json.loads(r.read().decode("utf-8"))
+        except Exception as exc:
+            raise ConnectionError(f"DGT CDD STAC search failed for {coll} at {api_base}: {exc}") from exc
+        parsed, meta = parse_dgt_stac_response(payload, products=(p,), resolution_m=resolution_m)
+        # keep raw features so requested combinations can be merged across queries
+        for f in payload.get("features", []):
+            if isinstance(f, dict):
+                f = dict(f)
+                f.setdefault("collection", coll)
+                all_features.append(f)
+        metas.append({"collection": coll, **meta})
+    # Parse the combined feature list
+    combined = {"features": all_features}
+    tiles, meta = parse_dgt_stac_response(combined, products=prods, resolution_m=resolution_m)
+    meta["queries"] = metas
+    meta["bounds_wgs84"] = [lon0, lat0, lon1, lat1]
+    meta["note"] = "public DGT CDD STAC catalog search; downloads require CDD account login"
+    return tiles, meta
 
 
 def scan_local_tile_directory(directory: str | Path, *, epsg: int | None = None,
@@ -318,7 +503,7 @@ def plan_dgt_import(request: DgtImportRequest, catalog: list[dict[str, Any]]) ->
         "within_download_cap": bool(total <= int(request.max_download_bytes)),
         "missing_products": missing,
         "attribution": "Direcao-Geral do Territorio (DGT) - LiDAR Portugal Continental",
-        "licence": "Open data without restriction on use (DGT); attribution retained",
+        "licence": "CC-BY-4.0 (DGT CDD STAC collection metadata; official page states open data without restriction); attribution retained",
         "source_url": DGT_SOURCE_URL,
         "portal": DGT_DOWNLOAD_PORTAL,
         "workflow_note": "planning only; call execute_dgt_import explicitly to download/copy selected tiles",
@@ -328,7 +513,8 @@ def plan_dgt_import(request: DgtImportRequest, catalog: list[dict[str, Any]]) ->
 
 def _download_url(url: str, dest: Path, *, expected_sha256: str | None = None,
                   expected_size: int | None = None, timeout: float = 60.0,
-                  max_bytes: int | None = None) -> dict[str, Any]:
+                  max_bytes: int | None = None, auth_cookie: str | None = None,
+                  expect_binary: bool = False) -> dict[str, Any]:
     """Stream one file from URL (http/https/file) to dest with checksum."""
     parsed = urllib.parse.urlparse(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -351,12 +537,28 @@ def _download_url(url: str, dest: Path, *, expected_sha256: str | None = None,
                 h.update(block)
                 fo.write(block)
     else:
-        req = urllib.request.Request(url, headers={"User-Agent": "neural-sdf-dgt-import/1.0"})
+        headers = {"User-Agent": "neural-sdf-dgt-import/1.0"}
+        cookie = auth_cookie or os.environ.get("DGT_CDD_COOKIE")
+        if cookie:
+            headers["Cookie"] = cookie
+        req = urllib.request.Request(url, headers=headers)
+        first = True
         with urllib.request.urlopen(req, timeout=timeout) as r, part.open("wb") as fo:
             while True:
                 block = r.read(1 << 20)
                 if not block:
                     break
+                if first:
+                    first = False
+                    head = block[:512].lstrip().lower()
+                    ctype = str(r.headers.get("Content-Type", "")).lower()
+                    if expect_binary and (head.startswith(b"<!doctype html") or head.startswith(b"<html") or
+                                           "text/html" in ctype):
+                        part.unlink(missing_ok=True)
+                        raise PermissionError(
+                            "DGT CDD download returned an HTML login page (authentication required); "
+                            "register/sign in at the CDD portal and supply an authenticated session cookie "
+                            "via DGT_CDD_COOKIE or --auth-cookie (never stored in the repository)")
                 written += len(block)
                 if max_bytes is not None and written > max_bytes:
                     part.unlink(missing_ok=True)
@@ -377,7 +579,7 @@ def _download_url(url: str, dest: Path, *, expected_sha256: str | None = None,
 def execute_dgt_import(plan: dict[str, Any], destination: str | Path | None = None, *,
                        dry_run: bool = False, manifest: dict[str, Any] | None = None,
                        registry_path: str | Path | None = None,
-                       timeout: float = 60.0) -> dict[str, Any]:
+                       timeout: float = 60.0, auth_cookie: str | None = None) -> dict[str, Any]:
     """Explicitly download/copy the files in a plan and record provenance.
 
     This is the only function in the module that touches the network.  The
@@ -412,19 +614,19 @@ def execute_dgt_import(plan: dict[str, Any], destination: str | Path | None = No
             url = str(entry["source_path"])
             result = _download_url(url, dest, expected_sha256=entry.get("sha256"),
                                    expected_size=entry.get("size_bytes"), max_bytes=remaining,
-                                   timeout=timeout)
+                                   timeout=timeout, auth_cookie=auth_cookie, expect_binary=False)
             source_ref = url
         elif entry.get("url"):
             url = str(entry["url"])
             result = _download_url(url, dest, expected_sha256=entry.get("sha256"),
                                    expected_size=entry.get("size_bytes"), max_bytes=remaining,
-                                   timeout=timeout)
+                                   timeout=timeout, auth_cookie=auth_cookie, expect_binary=True)
             source_ref = url
         elif entry.get("path"):
             url = str(entry["path"])
             result = _download_url(url, dest, expected_sha256=entry.get("sha256"),
                                    expected_size=entry.get("size_bytes"), max_bytes=remaining,
-                                   timeout=timeout)
+                                   timeout=timeout, auth_cookie=auth_cookie, expect_binary=False)
             source_ref = url
         else:
             raise ValueError(f"selected file {entry.get('tile_id')}:{product} has no url/source_path/path")

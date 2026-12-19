@@ -76,12 +76,19 @@ medium trainable), \code{fine} (all active, fine trainable) and \code{joint}
 (all active and jointly trainable).  \code{param\_state()} serialises all
 branches with branch prefixes for checkpoint recovery.
 
-\code{export/tslm.py} adds Python serialisation/evaluation for
+\code{export/tslm.py} adds serialisation/evaluation for
 \code{kind=hierarchical\_neural\_mlp} (per-branch blocks, active branches,
-branch bounds and combined Lipschitz metadata).  The C++/Vulkan runtime
-continues to evaluate single-network TSLM models; hierarchical teachers are
-distilled to single networks for runtime use (experiment G).  This limitation
-is explicit rather than silently treating a hierarchical file as a single MLP.
+branch bounds and combined Lipschitz metadata).  The C++20 runtime
+\code{Model} now loads hierarchical TSLM files, resolves each branch's
+prefixed blocks, sums the active branch neural fields (supporting Fourier,
+hash and combined branch encodings on CPU), reports branch metadata in
+\code{tsl-inspect}, and passes a cross-language parity test against Python
+(observed maximum difference $2.3\times10^{-7}$\,m on the fixture).
+\code{tsl-run eval} and the CPU renderer can therefore evaluate hierarchical
+models directly; the Vulkan backend rejects \code{hierarchical\_neural\_mlp}
+with an explicit message (multi-branch GPU footprint/descriptor evaluation is
+not implemented) and falls back to CPU as documented.  The single-network
+distillation experiment G remains the GPU-compatible artifact.
 
 \paragraph{Progressive training.}
 \code{train\_hierarchical\_progressive()} runs the global stage, then adds the
@@ -127,6 +134,43 @@ feature sampling and resolution-aware bands is documented in the dataset
 report; the controlled run used 2,974 feature-aware samples (including
 curvature-weighted surface and feature-targeted samples) versus 2,299 baseline
 samples.
+
+\paragraph{Trained heteroscedastic uncertainty head.}
+\code{models/heteroscedastic.py} adds
+\code{HeteroscedasticNeuralSdf}: a shared Fourier/hash/plain encoding, the
+usual mean MLP, and a second MLP head predicting a bounded log-variance
+$\log\sigma^2 = A_v\tanh(f_v(\mathrm{enc}(q))/A_v)$ (default limit
+$A_v=4$) trained jointly with the SDF.  \code{LossConfig.lambda\_heteroscedastic}
+enables a weighted Gaussian negative log-likelihood
+$\frac12(r^2 e^{-\log\sigma^2}+\log\sigma^2)$ alongside the existing SDF/
+Eikonal/normal terms and logs the NLL and mean sigma.  The model exports as
+TSLM kind \code{heteroscedastic\_neural\_mlp} carrying the mean field plus
+an \code{uncertainty\_head} block layout; \code{eval\_tslm\_sigma} returns
+the trained per-point sigma.  \code{calibrate\_heteroscedastic\_sigma} applies
+an explicit conformal-style multiplicative calibration on validation residuals
+(reporting achieved coverage; still empirical, not a guaranteed bound).
+The native C++ runtime evaluates the mean field with Python parity
+($<10^{-4}$\,m fixture test); sigma calibration/evaluation is currently in
+Python.  Tests cover bounded log-variance, NLL finiteness/logging, export,
+Python/NumPy parity, calibration and native mean parity.
+
+\paragraph{Certified local Lipschitz bounds.}
+\code{training/interval\_lipschitz.py} and
+\code{src/neural/IntervalLipschitz.cpp} implement certified local upper bounds
+on $\|\nabla_p D\|$ over a physical box by interval propagation through the
+Fourier/plain encoding, MLP value intervals and reverse interval-adjoint
+Jacobian propagation (using tight interval bounds for SiLU/tanh/sigmoid/
+sine/softplus/ReLU derivatives).  Hash encodings are explicitly unsupported.
+The Python method \code{NeuralSdf.local\_interval\_lipschitz} and C++
+\code{Model::localIntervalLipschitz} return the certified bound (min with the
+analytic spectral bound when tighter), and the C++ conservative marcher can
+automatically use per-cell certified bounds with cell-boundary clamping
+(\code{useCertifiedLocalLipschitz}, CLI \code{--certified-local --cell-size}).
+On the planar fixture the interval cell bound was 17.48 versus global analytic
+102.60, reducing a test march to 140 steps to a verified hit while the global
+cell-clamped march exhausted 500 steps; tests verify sampled finite-difference
+gradients never exceed the certified bound.  Details/benchmarks are in the
+ray-marching report.
 
 \paragraph{Controlled loss and sampler configurations.}
 A (baseline) used calibrated Eikonal with \code{lambda\_eikonal\_approx=1.0}
@@ -243,12 +287,16 @@ short-budget diagnostic results, not evidence of production LoD quality.
 \item Exact triangulated ground truth adds preprocessing cost and is exact
   only for its triangle discretisation; target-definition differences against
   slope-scaled approximate fields are large (MAE 60\,m in the test band).
-\item Hierarchical TSLM files are supported by Python training/evaluation only
-  in this implementation; the native runtime consumes single-network
-  distillations (G).  Hierarchical runtime evaluation remains future work.
-\item Trained models are single-field coordinate MLPs/hierarchies without
-  material attributes; source LiDAR RGB/NIR/classification are preserved by
-  ingestion but not trained into the neural model.
+\item Hierarchical TSLM files are evaluated by both Python and the native C++
+  CPU runtime; the Vulkan GPU path explicitly rejects multi-branch hierarchical
+  models and falls back to CPU, so GPU deployment still uses single-network
+  distillations (G).
+\item Trained models are single-field coordinate MLPs/hierarchies (plus an
+  optional trained heteroscedastic variance head whose sigma DSL evaluation is
+  Python-side; C++ exposes the mean field) without material attributes; source
+  LiDAR RGB/NIR/classification are preserved by ingestion but not trained into
+  the neural model.  Hash-grid encodings are excluded from interval local
+  certification.
 \item No real high-resolution DGT LiDAR data were available for training;
   all reported real-data results use 30\,m regional DEMs.
 \end{itemize}

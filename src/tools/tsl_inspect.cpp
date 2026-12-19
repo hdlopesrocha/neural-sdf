@@ -49,6 +49,13 @@ int main(int argc, char** argv) {
         j["bounds_max"] = m["bounds_max"];
         j["has_neural"] = model.hasNeural();
         j["has_graph"] = model.hasGraph();
+        j["is_hierarchical"] = model.isHierarchical();
+        if (model.isHierarchical()) {
+            Json act = Json::array();
+            for (const auto& a : model.activeHierarchicalBranches()) act.push(a);
+            j["active_branches"] = act;
+            j["hierarchical_branches"] = static_cast<int>(model.hierarchicalBranchCount());
+        }
         j["lipschitz"] = m["lipschitz"];
         j["uncertainty"] = m["uncertainty"];
         j["blocks"] = static_cast<int>(model.file().blocks.size());
@@ -63,6 +70,11 @@ int main(int argc, char** argv) {
     const Box3f b = model.bounds();
     std::printf("  bounds   : [%.1f, %.1f, %.1f] .. [%.1f, %.1f, %.1f] m\n", b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z);
     std::printf("  blocks   : %zu float/tensor blocks\n", model.file().blocks.size());
+    if (model.isHierarchical()) {
+        std::printf("  branches : %zu (active:", model.hierarchicalBranchCount());
+        for (const auto& a : model.activeHierarchicalBranches()) std::printf(" %s", a.c_str());
+        std::printf(")\n");
+    }
     std::printf("  neural   : %s", model.hasNeural() ? "yes" : "no");
     if (model.hasNeural()) {
         std::printf(" (encoding=%s, dim=%d, layers=%zu, activation=%s, residual=%s%s)",

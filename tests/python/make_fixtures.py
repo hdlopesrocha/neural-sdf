@@ -92,6 +92,65 @@ def main() -> int:
     export_model(pc, OUT / "tiny_plane_coarse.tslm", "fixture_plane_coarse",
                  {"note": "coarse planar neural partner for fused Vulkan LoD tests"})
 
+    # compact hierarchical model fixture for Python/C++ hierarchical TSLM parity
+    from terrain_learning.models.hierarchical import HierarchicalNeuralSdf
+    hh = HierarchicalNeuralSdf({
+        "global": {"encoding": "fourier",
+                   "fourier": {"num_frequencies": 2, "include_input": True, "sigma": 1.0,
+                               "axis_aligned": False, "seed": 5},
+                   "mlp": {"width": 8, "depth_hidden": 1, "activation": "silu", "final_scale": 0.5},
+                   "residual": {"enabled": False, "amplitude": 0.0}, "seed": 7},
+        "medium": {"encoding": "fourier",
+                   "fourier": {"num_frequencies": 2, "include_input": True, "sigma": 1.0,
+                               "axis_aligned": False, "seed": 8},
+                   "mlp": {"width": 8, "depth_hidden": 1, "activation": "silu", "final_scale": 0.2},
+                   "residual": {"enabled": True, "amplitude": 5.0}, "seed": 9},
+        "fine": {"encoding": "fourier_hash",
+                 "fourier": {"num_frequencies": 1, "include_input": True, "sigma": 1.0,
+                             "axis_aligned": True, "seed": 10},
+                 "hash": {"num_levels": 2, "base_resolution": 4, "max_resolution": 8,
+                          "features_per_level": 2, "table_size": 32},
+                 "mlp": {"width": 6, "depth_hidden": 1, "activation": "silu", "final_scale": 0.1},
+                 "residual": {"enabled": True, "amplitude": 1.0}, "seed": 11},
+    }, dmin, dmax)
+    export_model(hh, OUT / "tiny_hierarchical.tslm", "fixture_hierarchical")
+    hpts = dmin + rng_plane.random((32, 3)) * (dmax - dmin)
+    fixtures["hierarchical"] = {"points": hpts.tolist(),
+                                "values": eval_tslm(str(OUT / "tiny_hierarchical.tslm"), hpts).tolist(),
+                                "bounds_min": dmin.tolist(), "bounds_max": dmax.tolist(),
+                                "active_branches": hh.active_branches}
+
+    # trained heteroscedastic fixture (mean field + variance head) for export,
+    # calibration and native-mean parity tests
+    from terrain_learning.models.heteroscedastic import HeteroscedasticNeuralSdf
+    hm = HeteroscedasticNeuralSdf({
+        "encoding": "fourier",
+        "fourier": {"num_frequencies": 2, "include_input": True, "sigma": 1.0,
+                    "axis_aligned": False, "seed": 13},
+        "mlp": {"width": 10, "depth_hidden": 1, "activation": "silu", "final_scale": 0.5},
+        "variance": {"width": 8, "depth_hidden": 1, "final_scale": 0.05, "seed": 14},
+        "seed": 15,
+    }, dmin, dmax)
+    export_model(hm, OUT / "tiny_hetero.tslm", "fixture_hetero")
+    from terrain_learning.export.tslm import eval_tslm_sigma
+    hpts2 = dmin + rng_plane.random((24, 3)) * (dmax - dmin)
+    fixtures["hetero"] = {"points": hpts2.tolist(),
+                          "values": eval_tslm(str(OUT / "tiny_hetero.tslm"), hpts2).tolist(),
+                          "sigma": eval_tslm_sigma(str(OUT / "tiny_hetero.tslm"), hpts2).tolist(),
+                          "bounds_min": dmin.tolist(), "bounds_max": dmax.tolist()}
+
+    # spatial LoD octree fixture aligned with the planar renderer fixture
+    from terrain_learning.lod.octree import NeuralOctree
+    from terrain_learning.export.tslm import read_tslm_raw
+    pman, pblocks = read_tslm_raw(OUT / "tiny_plane.tslm", verify=True)
+    oct_plane = NeuralOctree()
+    oct_plane.build_adaptive(lambda p: eval_tslm(pman, p, pblocks), dmin, dmax,
+                             max_depth=3, node_budget=80, error_threshold=0.2,
+                             min_leaf_size=10.0, loD=0)
+    oct_plane.save(OUT / "tiny_plane_octree.tslo")
+    fixtures["plane_octree"] = {"file": "tiny_plane_octree.tslo", "nodes": len(oct_plane.nodes),
+                                "leaves": oct_plane.leaf_count()}
+
     # ladder metadata fixture for runtime LoD selection tests
     export_model(nm, OUT / "ladder_neural.tslm", "fixture_ladder_neural",
                  {"lod_levels": [

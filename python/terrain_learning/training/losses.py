@@ -47,6 +47,7 @@ class LossConfig:
     curvature_fd_eps_m: float = 0.25
     surface_loss_band_m: float = 2.0
     topology_margin: float = 0.0
+    lambda_heteroscedastic: float = 0.0  # Gaussian NLL for trained uncertainty heads
 
     def __post_init__(self) -> None:
         mode = str(self.eikonal_mode).lower()
@@ -83,6 +84,7 @@ class LossConfig:
             curvature_fd_eps_m=float(d.get("curvature_fd_eps_m", 0.25)),
             surface_loss_band_m=float(d.get("surface_loss_band_m", 2.0)),
             topology_margin=float(d.get("topology_margin", 0.0)),
+            lambda_heteroscedastic=float(d.get("lambda_heteroscedastic", 0.0)),
         )
 
 
@@ -339,9 +341,19 @@ def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True)
         raw_reg = ((d / amp) ** 2 * w).sum() / wsum
         total = total + raw_reg * float(cfg.lambda_residual_amp)
         values["residual_reg"] = float(raw_reg.data)
+    # --- heteroscedastic Gaussian negative log-likelihood -----------------
+    if cfg.lambda_heteroscedastic > 0.0 and hasattr(model, "forward_variance"):
+        log_var = model.forward_variance(batch.points)
+        inv_var = T.exp(T.neg(log_var))
+        nll = (diff * diff * inv_var + log_var) * 0.5
+        hnll = (w * nll).sum() / wsum
+        total = total + hnll * float(cfg.lambda_heteroscedastic)
+        values["heteroscedastic"] = float(hnll.data)
+        sig = T.exp(log_var * 0.5)
+        values["sigma_mean_m"] = float((w * sig).sum().data / wsum.data * scale)
     # always log every loss independently (zero when disabled/inapplicable)
     for _key in ("sdf", "eikonal", "normal", "surface", "curvature", "feature",
-                 "multiscale", "gradient_consistency", "topology"):
+                 "multiscale", "gradient_consistency", "topology", "heteroscedastic"):
         values.setdefault(_key, 0.0)
     values["total"] = float(total.data)
     return LossBreakdown(total=total, values=values)

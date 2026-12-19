@@ -6,6 +6,7 @@
 // Vulkan backend.
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,9 @@ public:
 
     bool hasNeural() const { return hasNeural_; }
     bool hasGraph() const { return hasGraph_; }
+    bool isHierarchical() const { return hierarchical_; }
+    const std::vector<std::string>& activeHierarchicalBranches() const { return hierarchicalActive_; }
+    size_t hierarchicalBranchCount() const { return hierarchicalBranches_.size(); }
     const NeuralSdf& neural() const { return neural_; }
     const SdfGraph& graph() const { return graph_; }
 
@@ -47,6 +51,17 @@ public:
     bool validatedLipschitz() const { return lipschitzGuaranteed_; }
     float lipschitzBound() const { return lipschitzValue_; }
     float empiricalUncertainty() const { return uncertaintyValue_; }
+    struct LocalLipschitzInfo {
+        bool supported = false;
+        float bound = 0.0f;
+        float intervalBound = 0.0f;
+        float globalBound = 0.0f;
+        float gradAbsMax[3] = {0.0f, 0.0f, 0.0f};
+        std::string reason;
+    };
+    // Certified local interval-arithmetic Lipschitz bound over a physical box
+    // (Fourier/plain single neural models; hash/hierarchical/graph unsupported).
+    LocalLipschitzInfo localIntervalLipschitz(const Box3f& box) const;
     const Json& uncertaintyMetadata() const { return file_.manifest["uncertainty"]; }
 
     // Explicit mathematical field classification and distance-validity metadata.
@@ -80,6 +95,15 @@ private:
     std::string modelId_;
     NeuralSdf neural_;
     SdfGraph graph_;
+    struct HierarchicalBranch {
+        std::string name;
+        std::map<std::string, TensorBlock> blocks;
+        NeuralSdf neural;
+        bool active = true;
+    };
+    std::vector<HierarchicalBranch> hierarchicalBranches_;
+    std::vector<std::string> hierarchicalActive_;
+    bool hierarchical_ = false;
     bool hasNeural_ = false;
     bool hasGraph_ = false;
     bool loaded_ = false;

@@ -5,8 +5,74 @@
 #include <limits>
 
 #include "src/vulkan/VulkanInference.hpp"
+#include "src/octree/NeuralOctree.hpp"
 
 namespace tsl {
+
+
+SpatialLodGrid buildSpatialLodGridFromOctree(const NeuralOctree& octree, int nx, int ny, int nz) {
+    SpatialLodGrid grid;
+    grid.nx = std::min(std::max(nx, 1), 128);
+    grid.ny = std::min(std::max(ny, 1), 128);
+    grid.nz = std::min(std::max(nz, 1), 128);
+    const Box3f domain = octree.domain();
+    const Vec3f ext = domain.size();
+    if (!(ext.x > 0.0f && ext.y > 0.0f && ext.z > 0.0f)) return grid;
+    const float rootSide = std::max(ext.x, std::max(ext.y, ext.z));
+    const int maxDepth = std::max(1, octree.maxDepthReached());
+    std::vector<const NeuralOctreeNode*> leaves;
+    for (const auto& node : octree.nodes()) {
+        if (node.leaf()) leaves.push_back(&node);
+    }
+    grid.leavesConsidered = static_cast<int>(leaves.size());
+    grid.weights.assign(static_cast<size_t>(grid.nx) * grid.ny * grid.nz, 1.0f);
+    float sum = 0.0f, mn = 1.0f, mx = 0.0f;
+    for (int iz = 0; iz < grid.nz; ++iz) {
+        for (int iy = 0; iy < grid.ny; ++iy) {
+            for (int ix = 0; ix < grid.nx; ++ix) {
+                const Vec3f p{domain.min.x + (ix + 0.5f) / grid.nx * ext.x,
+                              domain.min.y + (iy + 0.5f) / grid.ny * ext.y,
+                              domain.min.z + (iz + 0.5f) / grid.nz * ext.z};
+                const NeuralOctreeNode* best = nullptr;
+                float bestSide = 1e30f;
+                for (const NeuralOctreeNode* nd : leaves) {
+                    const Vec3f nmin = nd->cube.min;
+                    const Vec3f nmax = nd->cube.max;
+                    const float tol = 1e-4f * std::max(1.0f, rootSide);
+                    if (p.x >= nmin.x - tol && p.x <= nmax.x + tol &&
+                        p.y >= nmin.y - tol && p.y <= nmax.y + tol &&
+                        p.z >= nmin.z - tol && p.z <= nmax.z + tol) {
+                        const float side = std::max(nd->cube.size().x,
+                                                    std::max(nd->cube.size().y, nd->cube.size().z));
+                        if (side < bestSide) { bestSide = side; best = nd; }
+                    }
+                }
+                float coarseW = 1.0f;
+                if (best != nullptr) {
+                    // Finer leaves (smaller cells) map to lower coarse weight.
+                    const float ratio = std::min(std::max(bestSide / std::max(rootSide, 1e-6f), 1e-6f), 1.0f);
+                    const float level = std::log2(1.0f / ratio);
+                    coarseW = 1.0f - std::min(std::max(level / static_cast<float>(maxDepth), 0.0f), 1.0f);
+                    if (best->flags & (kOctFlagUncertain | kOctFlagFeature | kOctFlagSurfaceContaining)) {
+                        coarseW *= 0.35f;  // preserve detail near uncertain/feature/surface cells
+                    }
+                    if (best->flags & kOctFlagCertifiedEmpty) coarseW = 1.0f;
+                    if (best->uncertainty > 0.5f) coarseW *= 0.5f;
+                }
+                coarseW = std::min(std::max(coarseW, 0.0f), 1.0f);
+                grid.weights[static_cast<size_t>((iz * grid.ny + iy) * grid.nx + ix)] = coarseW;
+                sum += coarseW;
+                mn = std::min(mn, coarseW);
+                mx = std::max(mx, coarseW);
+            }
+        }
+    }
+    const float n = static_cast<float>(grid.weights.size());
+    grid.meanWeight = n > 0 ? sum / n : 0.0f;
+    grid.minWeight = mn;
+    grid.maxWeight = mx;
+    return grid;
+}
 
 float spatialBlendWeight(const Vec3f& p, const LodBlendSettings& s) {
     const int axis = std::min(std::max(s.axis, 0), 2);

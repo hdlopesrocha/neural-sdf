@@ -210,4 +210,20 @@ budgets; synthetic high-resolution data are explicitly labelled synthetic and
 real-world high-resolution LiDAR experiments are reported as blocked when DGT
 data cannot be downloaded.  All reported numbers will be read from recorded
 artefacts, not estimated.
+
+\section{Implementation update (post-plan verification)}
+The public DGT CDD portal host was subsequently corrected to
+\code{https://cdd.dgterritorio.gov.pt}; its public STAC gateway
+\code{/dgt-be/v1/search} and collections were queried live (mainland
+collections MDT-50cm/MDT-2m/MDS-50cm/MDS-2m/LAZ, EPSG:3763, CC-BY-4.0,
+2024--2025 campaign metadata), while tile downloads require a CDD account
+session (302/401 login HTML without credentials).  The optional LAZ stack
+(laspy 2.7.0 + lazrs 0.9.0) was installed and verified with a real compressed
+LAS 1.4 format-8 round-trip.  The implementation also added native C++
+hierarchical TSLM evaluation, trained heteroscedastic log-variance heads,
+explicit geoid vertical conversion, non-rigid RBF alignment, certified
+interval local Lipschitz bounds in Python and C++, and octree-derived spatial
+LoD weights in the GPU renderer.  The final report records actual results and
+remaining limits.
+
 \end{document}

@@ -51,12 +51,24 @@ point clouds with average density about 10 points/$\mathrm{m}^2$ and MDT
 (bare-earth DTM) and MDS (surface DSM) GeoTIFFs at 50\,cm and 2\,m, under an
 open-data policy without use restrictions, with downloads capped at about
 $200\,\mathrm{km}^2$ per access; about 90\% of the mainland is available while
-the north-west is still in production.  The download portal
-\code{cdd.dgterritorio.pt} did not resolve from this environment, so no real
-DGT product was downloaded, and acquisition dates, per-tile CRS/vertical
-reference and checksums are deliberately marked as unverified until read from
-imported product metadata.  Madeira and the Azores are not assumed to be in
-the continental product.
+the north-west is still in production.  The correct public CDD portal was
+verified as \code{cdd.dgterritorio.gov.pt} (the earlier \code{.pt} host was a
+typo); its public STAC gateway
+\code{https://cdd.dgterritorio.gov.pt/dgt-be/v1/search} and
+\code{/collections} were queried successfully on 19 December 2026.  The live
+catalog returned collections MDT-50cm, MDT-2m, MDS-50cm, MDS-2m and LAZ with
+CRS \textbf{EPSG:3763} (ETRS89/PT-TM06, confirmed by collection projjson),
+licence CC-BY-4.0, temporal extent 2024-09-19 onwards, per-item bboxes,
+file sizes (e.g.\ 2\,m tiles $\sim1.0$\,MB, LAZ tiles $\sim200$--$260$\,MB),
+item datetimes (e.g.\ 2025-04-02) and collection notes confirming the
+north-west is unavailable (`Zona Noroeste ainda indisponivel').  Tile download
+endpoints were also tested: without a CDD account session they redirect to
+the Keycloak login page and return HTTP 401/HTML, not a GeoTIFF/LAZ stream.
+Consequently no real DGT product was downloaded (no account credentials were
+provided), vertical reference remains to be read from downloaded product
+metadata, and synthetic/local catalogue tests are used.  The verified live
+query and plan are recorded in \fpath{results/dgt_stac_catalog_live.json} and
+\fpath{results/dgt_stac_plan_live.json}.
 
 \section{Dataset acquisition and processing architecture}
 \subsection{DGT explicit import workflow}
@@ -107,12 +119,17 @@ actual LAS 1.0--1.4 record layouts:
   retained as per-point arrays.
 \item LAZ decompression is delegated to the maintained optional
   \code{laspy}+\code{lazrs} stack through a streaming \code{laspy.open} /
-  \code{chunk\_iterator} path.  When either optional package is missing,
-  \code{laz\_backend\_status()} reports explicit diagnostics and
+  \code{chunk\_iterator} path.  Real optional packages were installed in this
+  environment (laspy 2.7.0, lazrs 0.9.0) and the streaming path is tested
+  end-to-end by writing a real LAS 1.4 format-8 LAZ file with RGB/NIR/GPS/
+  classification and reading it back in chunks (XYZ, classification, RGB, NIR,
+  GPS time and chunk counts verified).  When either optional package is
+  missing, \code{laz\_backend\_status()} reports explicit diagnostics and
   \code{read\_las()} raises \code{NotImplementedError} with the install
-  instruction instead of pretending to decode LAZ.  The optional streaming
-  path is exercised in tests with an injected fake laspy backend because the
-  real packages are not installed in this environment.
+  instruction; this missing-dependency branch is also unit-tested via a
+  mocked availability status.  Mislabeled uncompressed LAS files carrying a
+  \code{.laz} suffix without a LASzip compression flag/VLR are rejected with
+  an explicit diagnostic rather than silently treated as valid LAZ.
 \item Point-cloud coordinate bug fixed: \code{grid\_points\_to\_heightfield()}
   now takes elevation from column~1 ($y$ up), never column~2 ($z$ south), and
   supports an explicit \code{origin\_z}.  \code{las\_to\_local\_points()}
@@ -216,6 +233,32 @@ is exact for its discretised mesh, not for the continuous terrain.  This
 quantifies why approximate heightfield targets are kept explicitly classified
 as \code{APPROXIMATE\_SDF} rather than exact.
 
+\section{Vertical datum conversion and non-rigid alignment}
+\code{datasets/vertical.py} implements explicit ellipsoidal/orthometric height
+conversion with a user-supplied geoid grid (geographic N(lat,lon) or projected
+N(easting,northing)): $H_{\mathrm{orth}}=h_{\mathrm{ell}}-N$ and
+$h_{\mathrm{ell}}=H_{\mathrm{orth}}+N$.  Geographic grids are sampled after
+inverse Transverse Mercator projection (WGS84 UTM and ETRS89/PT-TM06
+EPSG:3763 implemented in pure NumPy; optional pyproj for other CRSs).
+Heightfields and point clouds gain recorded source/target vertical references,
+formula, geoid description, undulation statistics, converted/uncovered cell
+counts and provenance; cells outside geoid coverage become NaN rather than
+being silently extrapolated.  Incompatible references without an explicit
+direction raise an error, and multi-region training refuses incompatible
+vertical references unless explicitly allowed.  Tests verify UTM/PT-TM06
+roundtrips ($<10^{-6}$ degrees), projected and geographic geoid conversions,
+roundtrip recovery and point-cloud attribute preservation.  The geoid grid
+itself is an explicit input (no EGM2008 grid file is bundled).
+
+\code{datasets/alignment.py} adds an explicit non-rigid RBF (Gaussian kernel
++ affine trend) displacement field for coordinate alignment when control
+points exist.  \code{nonrigid.apply_to_samples()} transforms points/normals,
+scales SDF targets by the local Jacobian metric factor and records
+\code{targets_approximate=True}, Jacobian determinant/scale statistics and fit
+residuals; rigid translations reproduce exact scaling 1.  This makes non-rigid
+alignment available and testable while documenting that general warps do not
+preserve Euclidean SDF metrics exactly and require validation/calibration.
+
 \section{Training sample generation, quality reports and cache keys}
 \code{heightfield\_ground\_truth()} now produces per-sample categories:
 dense surface, curvature-weighted surface, ridge/valley/cliff/channel/peak
@@ -257,23 +300,24 @@ triangulation, bands/categories/quality reports, cache fingerprints, loss
 terms, hierarchical model/progressive checkpoints, LoD validation and Studio
 visualizations.
 
-The full automated suites pass with \textbf{430 C++ checks (0 failures, 0
-skipped)} and \textbf{119 Python tests (0 failures, 0 skipped)}; counts are
+The full automated suites pass with \textbf{462 C++ checks (0 failures, 0
+skipped)} and \textbf{126 Python tests (0 failures, 0 skipped)}; counts are
 serialized to \fpath{results/test_summary.json}.
 
 \section{Limitations and blocked real-world work}
 \begin{itemize}
-\item Real DGT mainland LiDAR products could not be downloaded (portal
-  unresolved); no real high-resolution LiDAR experiment is reported.  The DGT
-  workflow is implemented and tested with synthetic/local catalogues only.
-  Acquisition dates, per-tile CRS/vertical reference and checksums remain to be
-  verified from actual downloaded metadata.
-\item \code{laspy} and \code{lazrs} are not installed in this environment;
-  their streaming LAZ path is implemented and exercised with a fake backend
-  test, while the fallback diagnostic is tested directly.
-\item Vertical datum conversion/geoid modelling and non-rigid coordinate
-  alignment are not implemented; incompatible vertical references require
-  explicit external conversion or uncertainty handling.
+\item Real DGT mainland LiDAR product files could not be downloaded because
+  no CDD account credentials/session were provided; the public STAC catalog
+  and product metadata were verified live and the explicit import workflow is
+  tested with local catalogues and an auth-failure diagnostic.  No real
+  high-resolution LiDAR training experiment is reported; acquisition dates
+  and per-tile CRS/vertical reference/checksums must be recorded from actual
+  authenticated downloads.
+\item Vertical geoid conversion and non-rigid RBF alignment are implemented
+  explicitly, but a real EGM2008 geoid grid is not bundled and non-rigid SDF
+  target scaling is approximate (flagged with Jacobian diagnostics); vertical
+  conversion requires the user to supply a suitable geoid model and to
+  validate coverage/uncertainty.
 \item Adaptive gridding preserves discontinuities but does not perform
   vector breakline extraction or full surface-reconstruction from classified
   point clouds; planes are fitted per cell only.

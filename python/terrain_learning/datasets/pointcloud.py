@@ -420,10 +420,13 @@ def _read_header(path: str | Path) -> dict[str, Any]:
             "scale": [sx, sy, sz], "offset": [ox, oy, oz],
             "bounds": {"min": [minx, miny, minz], "max": [maxx, maxy, maxz]},
             "compressed": bool(raw_fmt & 0x80) or p.suffix.lower() == ".laz",
+            "compression_flag": bool(raw_fmt & 0x80),
+            "suffix_laz": p.suffix.lower() == ".laz",
             "global_encoding": struct.unpack_from("<H", raw, 6)[0],
         }
         vlrs = _parse_vlrs(f, header_size, vlr_count, extended_count=evlr_count,
                            evlr_offset=evlr_offset)
+    header["has_laszip_vlr"] = any((v.user_id or "").lower() == "laszip encoded" or v.record_id == 22204 for v in vlrs)
     header["vlrs"] = [{"user_id": v.user_id, "record_id": v.record_id,
                        "description": v.description, "bytes": len(v.data),
                        "extended": v.extended} for v in vlrs]
@@ -623,6 +626,10 @@ def iter_las_chunks(path: str | Path, *, chunk_points: int = 500_000) -> Iterato
     p = Path(path)
     info = las_info(p)
     if info["compressed"]:
+        if not info.get("compression_flag") and not info.get("has_laszip_vlr"):
+            raise NotImplementedError(
+                f"{p.name}: file has .laz suffix but no LASzip compression flag/VLR "
+                "(mislabeled uncompressed LAS); cannot decode as a LAZ stream")
         # LAZ is delegated to the streaming laspy/lazrs backend.
         yield from iter_laz_chunks_laspy(p, chunk_points=chunk_points)
         return
@@ -699,6 +706,10 @@ def read_las(path: str | Path, *, max_points: int | None = None,
     p = Path(path)
     info = las_info(p)
     if info["compressed"]:
+        if not info.get("compression_flag") and not info.get("has_laszip_vlr"):
+            raise NotImplementedError(
+                f"{p.name}: file has .laz suffix but no LASzip compression flag/VLR "
+                "(mislabeled uncompressed LAS); cannot decode as a LAZ stream")
         return _read_laz_laspy(p, max_points=max_points, chunk_points=chunk_points)
     fmt = info["point_format"]
     if fmt not in _POINT_DTYPE:

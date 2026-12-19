@@ -197,7 +197,9 @@ class TestPointCloudAndSemantics(unittest.TestCase):
             p = Path(td) / "stream.las"
             write_las(p, cloud, point_format=8, version="1.4", crs_epsg=3763)
             laz_path = Path(td) / "stream.laz"
-            laz_path.write_bytes(p.read_bytes())  # fake compressed file for fake laspy
+            raw_fake = bytearray(p.read_bytes())
+            raw_fake[104] |= 0x80  # mark header compression flag for the fake laspy backend path
+            laz_path.write_bytes(bytes(raw_fake))  # fake compressed file for fake laspy
             n = len(cloud)
             class FakeRecord:
                 pass
@@ -244,6 +246,59 @@ class TestPointCloudAndSemantics(unittest.TestCase):
                     np.testing.assert_array_equal(back.classification, cloud.classification[:11])
                     np.testing.assert_array_equal(back.nir, cloud.nir[:11])
                     self.assertEqual(back.metadata["decompression_backend"], "laspy+lazrs")
+
+    def test_real_laz_roundtrip_with_laspy_lazrs(self):
+        status = laz_backend_status()
+        if not status["available"]:
+            self.skipTest("optional laspy/lazrs not installed")
+        import laspy  # type: ignore
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "real.laz"
+            header = laspy.LasHeader(point_format=8, version="1.4")
+            header.scales = [0.001, 0.001, 0.001]
+            header.offsets = [300000.0, 3600000.0, 0.0]
+            las = laspy.LasData(header)
+            rng = np.random.default_rng(7)
+            n = 70
+            las.x = 300000 + rng.uniform(0, 100, n)
+            las.y = 3600000 + rng.uniform(0, 100, n)
+            las.z = 100 + rng.uniform(0, 50, n)
+            cls = np.resize(np.array([2, 3, 6, 9], np.uint8), n)
+            las.classification = cls
+            las.return_number = np.ones(n, np.uint8)
+            las.number_of_returns = np.full(n, 2, np.uint8)
+            las.gps_time = np.linspace(0, 1, n)
+            las.red = rng.integers(0, 65535, n).astype(np.uint16)
+            las.green = rng.integers(0, 65535, n).astype(np.uint16)
+            las.blue = rng.integers(0, 65535, n).astype(np.uint16)
+            las.nir = rng.integers(0, 65535, n).astype(np.uint16)
+            las.write(str(p))
+            info = las_info(p)
+            self.assertTrue(info["compressed"])
+            self.assertEqual(info["point_format"], 8)
+            cloud = read_las(p, chunk_points=25)
+            self.assertEqual(len(cloud), n)
+            np.testing.assert_allclose(cloud.xyz[:, 0], las.x, atol=1e-6)
+            np.testing.assert_allclose(cloud.xyz[:, 1], las.y, atol=1e-6)
+            np.testing.assert_allclose(cloud.xyz[:, 2], las.z, atol=1e-5)
+            np.testing.assert_array_equal(cloud.classification, cls)
+            np.testing.assert_array_equal(cloud.rgb[:, 0], las.red)
+            np.testing.assert_array_equal(cloud.nir, las.nir)
+            np.testing.assert_allclose(cloud.gps_time, las.gps_time)
+            self.assertEqual(cloud.metadata["decompression_backend"], "laspy+lazrs")
+            chunks = list(iter_las_chunks(p, chunk_points=30))
+            self.assertEqual([len(c) for c in chunks], [30, 30, 10])
+            # ground/surface separation works on real decompressed records
+            self.assertEqual(len(cloud.ground()), int((cls == 2).sum()))
+            # explicit fallback diagnostic when the optional backend is missing
+            from unittest import mock
+            with mock.patch("terrain_learning.datasets.pointcloud.laz_backend_status",
+                            return_value={"laspy": False, "lazrs": False, "available": False,
+                                          "message": "missing"}):
+                with self.assertRaises(NotImplementedError) as ctx:
+                    read_las(p)
+                self.assertIn("laspy", str(ctx.exception))
+                self.assertIn("lazrs", str(ctx.exception))
 
     def test_axis_bug_fixed_and_adaptive_robust_gridding(self):
         pts = []
@@ -375,6 +430,46 @@ class TestDGTWorkflow(unittest.TestCase):
             self.assertTrue((td / "registry.json").exists())
             # corrupting an output cache checksum is detectable via recorded digest
             self.assertTrue(all(len(f["sha256"]) == 64 for f in prov["files"]))
+
+
+    def test_stac_catalog_parsing_and_public_endpoint_metadata(self):
+        from terrain_learning.datasets.dgt_lidar import (
+            DGT_DOWNLOAD_PORTAL, DGT_STAC_API, parse_dgt_stac_response,
+        )
+        self.assertIn("cdd.dgterritorio.gov.pt", DGT_DOWNLOAD_PORTAL)
+        self.assertIn("/dgt-be/v1", DGT_STAC_API)
+        payload = {"context": {"matched": 3}, "features": [
+            {"id": "MDT-2m-110196-07-2024", "collection": "MDT-2m",
+             "bbox": [-9.1680734, 38.7178964, -9.156447, 38.7270043],
+             "properties": {"file:size": 1001129, "datetime": "2025-04-02T00:00:00Z",
+                            "proj:projjson": {"id": {"authority": "EPSG", "code": 3763}},
+                            "proj:bbox": [30000.0, -120000.0, 31000.0, -119000.0]},
+             "assets": {"data": {"href": "https://example.invalid/mdt.tif", "type": "image/tiff"}}},
+            {"id": "MDS-2m-110196-07-2024", "collection": "MDS-2m",
+             "bbox": [-9.1680734, 38.7178964, -9.156447, 38.7270043],
+             "properties": {"file:size": 1002000, "datetime": "2025-04-02T00:00:00Z",
+                            "proj:projjson": {"id": {"authority": "EPSG", "code": 3763}}},
+             "assets": {"data": {"href": "https://example.invalid/mds.tif"}}},
+            {"id": "MDT-2m-999999-07-2024", "collection": "MDT-2m",
+             "bbox": [-8.0, 39.5, -7.9, 39.6],
+             "properties": {"file:size": 5},
+             "assets": {"data": {"href": "https://example.invalid/out.tif"}}},
+        ]}
+        tiles, meta = parse_dgt_stac_response(payload, products=("MDT", "MDS"), resolution_m=2.0)
+        self.assertEqual(len(tiles), 2)
+        byid = {t["id"]: t for t in tiles}
+        self.assertIn("110196-07-2024", byid)
+        tile = byid["110196-07-2024"]
+        self.assertEqual(set(tile["products"].keys()), {"MDT", "MDS"})
+        self.assertEqual(tile["products"]["MDT"]["2.0"]["size_bytes"], 1001129)
+        self.assertEqual(tile["metadata"]["crs_epsg"], 3763)
+        self.assertEqual(tile["metadata"]["licence"], "CC-BY-4.0")
+        self.assertEqual(tile["metadata"]["stac_bbox_native"][0], 30000.0)
+        req = DgtImportRequest(bounds_wgs84=(-9.17, 38.72, -9.16, 38.73),
+                               products=("MDT", "MDS"), resolution_m=2.0,
+                               max_download_bytes=5_000_000)
+        plan = plan_dgt_import(req, tiles)
+        self.assertEqual(plan["file_count"], 2)  # only the intersecting tile
 
 
 class TestGroundTruthGeometry(unittest.TestCase):
@@ -744,6 +839,241 @@ class TestHierarchicalModelAndLosses(unittest.TestCase):
             out = write_lod_validation_report(rep, td)
             self.assertTrue(Path(out["json"]).exists())
             self.assertTrue(Path(out["markdown"]).exists())
+
+
+class TestVerticalAndNonRigidAlignment(unittest.TestCase):
+    def test_utm_and_pt_tm06_inverse_and_geoid_heightfield_conversion(self):
+        from terrain_learning.datasets.vector import utm_forward
+        from terrain_learning.datasets.vertical import (
+            PT_TM06_LAT0, PT_TM06_LON0, GeoidGrid, convert_heightfield_vertical,
+            convert_pointcloud_vertical, pt_tm06_inverse, transverse_mercator_forward,
+            utm_inverse,
+        )
+        for lat, lon, zone in [(32.7586, -16.9422, 28), (38.79, -9.39, 29)]:
+            e, n = utm_forward(lat, lon, zone)
+            la, lo = utm_inverse(e, n, zone)
+            self.assertAlmostEqual(float(la), lat, places=7)
+            self.assertAlmostEqual(float(lo), lon, places=7)
+        la0, lo0 = pt_tm06_inverse(0.0, 0.0)
+        self.assertAlmostEqual(float(la0), PT_TM06_LAT0, places=4)
+        self.assertAlmostEqual(float(lo0), PT_TM06_LON0, places=4)
+        e_tm, n_tm = transverse_mercator_forward(38.79, -9.39, lat0_deg=PT_TM06_LAT0,
+                                                 lon0_deg=PT_TM06_LON0, k0=1.0,
+                                                 inv_f=298.257222101, false_e=0.0, false_n=0.0)
+        la_tm, lo_tm = pt_tm06_inverse(e_tm, n_tm)
+        self.assertAlmostEqual(float(la_tm), 38.79, places=6)
+        self.assertAlmostEqual(float(lo_tm), -9.39, places=6)
+        # projected geoid plane covering synthetic heightfield
+        hf = Heightfield(5, 4, 300000.0, 3600100.0, 10.0, 32628,
+                         np.full((4, 5), 100.0, np.float32),
+                         {"vertical_reference": "ellipsoidal WGS84 height"})
+        geoid = GeoidGrid.plane(kind="projected", refs=(300000.0, 3599900.0, 300100.0, 3600100.0),
+                                n0=50.0, grad=(0.01, -0.02), n=11)
+        out, rep = convert_heightfield_vertical(hf, geoid, target_reference="orthometric EGM2008")
+        self.assertEqual(rep["direction"], "ellipsoidal_to_orthometric")
+        self.assertIn("H_orth = h_ell - N", rep["formula"])
+        self.assertEqual(out.metadata["vertical_reference"], "orthometric EGM2008")
+        self.assertEqual(out.metadata["original_vertical_reference"], "ellipsoidal WGS84 height")
+        expected_N = geoid.sample_projected(
+            hf.origin_e + (np.arange(5) + 0.5)[None, :] * 10.0,
+            hf.origin_n - (np.arange(4) + 0.5)[:, None] * 10.0)
+        np.testing.assert_allclose(out.data, 100.0 - expected_N, atol=1e-5)
+        back, rep2 = convert_heightfield_vertical(
+            out, geoid, source_reference="orthometric EGM2008",
+            target_reference="ellipsoidal WGS84 height")
+        np.testing.assert_allclose(back.data, hf.data, atol=1e-5)
+        # geographic geoid grid over the UTM footprint
+        e0, e1 = hf.origin_e, hf.origin_e + hf.extent_x
+        n0_, n1_ = hf.origin_n - hf.extent_z, hf.origin_n
+        lats, lons = [], []
+        for e in (e0, e1):
+            for n in (n0_, n1_):
+                la, lo = utm_inverse(e, n, 28)
+                lats.append(la); lons.append(lo)
+        geoid_geo = GeoidGrid.from_latlon(
+            np.linspace(min(lats), max(lats), 9), np.linspace(min(lons), max(lons), 9),
+            np.full((9, 9), 55.0))
+        out_geo, rep_geo = convert_heightfield_vertical(
+            hf, geoid_geo, target_reference="orthometric EGM2008")
+        np.testing.assert_allclose(out_geo.data, 45.0, atol=0.1)
+        # incompatible references require explicit direction
+        with self.assertRaises(ValueError):
+            convert_heightfield_vertical(hf, geoid, source_reference="weird datum",
+                                         target_reference="other weird datum")
+        # point cloud conversion preserves layout/attributes
+        cloud = PointCloud(np.array([[300050.0, 3600050.0, 100.0]]), np.array([2], np.uint8),
+                           np.ones(1, np.uint16), np.ones(1, np.uint8), np.ones(1, np.uint8),
+                           vertical_reference="ellipsoidal WGS84 height", metadata={"epsg": 32628})
+        c2, info = convert_pointcloud_vertical(cloud, geoid, target_reference="orthometric EGM2008")
+        N0 = geoid.sample_projected(np.array([300050.0]), np.array([3600050.0]))[0]
+        self.assertAlmostEqual(float(c2.xyz[0, 2]), 100.0 - N0, places=6)
+        self.assertEqual(c2.vertical_reference, "orthometric EGM2008")
+        self.assertEqual(info["direction"], "ellipsoidal_to_orthometric")
+
+    def test_non_rigid_rbf_warp_and_target_scaling_caveat(self):
+        from terrain_learning.datasets.alignment import NonRigidWarp
+        rng = np.random.default_rng(0)
+        src = rng.uniform(0, 100, (40, 3))
+        true = np.column_stack([src[:, 0] + 2 + 0.02 * src[:, 2],
+                                src[:, 1] + 1 + 0.01 * src[:, 0],
+                                src[:, 2] - 1])
+        w = NonRigidWarp.fit(src, true, length_scale=40.0, smoothing=1e-8)
+        self.assertLess(w.fit_residual_max_m, 1e-4)
+        np.testing.assert_allclose(w.transform(src), true, atol=1e-3)
+        t = NonRigidWarp.translation([3.0, 4.0, 5.0])
+        np.testing.assert_allclose(t.transform([[1, 2, 3]]), [[4, 6, 8]], atol=1e-8)
+        np.testing.assert_allclose(t.local_metric_scale([[1, 2, 3]]), [1.0], atol=1e-6)
+        n = 30
+        p = rng.uniform(0, 100, (n, 3))
+        s = SampleSet(points=p, targets=rng.normal(size=n), target_type=np.full(n, "approx_heightfield"),
+                      confidence=np.ones(n, np.float32), provenance=np.full(n, "observed"),
+                      region=np.full(n, "src"), split=np.full(n, "train"),
+                      eikonal_weight=np.ones(n, np.float32), normal_weight=np.ones(n, np.float32),
+                      normals=np.tile([0.0, 1.0, 0.0], (n, 1)).astype(np.float32),
+                      metadata={"domain_min": [0, 0, 0], "domain_max": [100, 100, 100]})
+        out, info = w.apply_to_samples(s)
+        self.assertEqual(info["mode"], "non_rigid_rbf")
+        self.assertTrue(info["targets_approximate"])
+        self.assertIn("non_rigid_alignment", out.metadata)
+        np.testing.assert_allclose(out.points, w.transform(p), atol=1e-4)
+        scales = w.local_metric_scale(p)
+        np.testing.assert_allclose(out.targets, s.targets * scales, atol=1e-3)
+        np.testing.assert_allclose(np.linalg.norm(out.normals, axis=1), 1.0, atol=1e-5)
+        out_t, info_t = t.apply_to_samples(s)
+        np.testing.assert_allclose(out_t.points, p + np.array([3, 4, 5]), atol=1e-4)
+        np.testing.assert_allclose(out_t.targets, s.targets, atol=1e-4)
+
+
+class TestIntervalAndHeteroscedastic(unittest.TestCase):
+    def _samples(self, n=160, seed=0):
+        rng = np.random.default_rng(seed)
+        dmin = np.array([0.0, 0.0, 0.0]); dmax = np.array([100.0, 50.0, 100.0])
+        p = dmin + rng.random((n, 3)) * (dmax - dmin)
+        h = 25.0 + 0.05 * p[:, 0]
+        return SampleSet(points=p, targets=p[:, 1] - h, target_type=np.full(n, "exact_sdf"),
+                         confidence=np.ones(n, np.float32), provenance=np.full(n, "simulated"),
+                         region=np.full(n, "toy"), split=np.full(n, "train"),
+                         eikonal_weight=np.ones(n, np.float32),
+                         normal_weight=np.ones(n, np.float32),
+                         normals=np.tile([0.0, 1.0, 0.0], (n, 1)).astype(np.float32),
+                         metadata={"domain_min": dmin.tolist(), "domain_max": dmax.tolist()},
+                         category=np.full(n, "surface"), curvature=np.zeros(n, np.float32))
+
+    def test_interval_local_lipschitz_certification(self):
+        from terrain_learning.models.neural_sdf import NeuralSdf
+        from terrain_learning.training.interval_lipschitz import certified_march_step
+        rng = np.random.default_rng(3)
+        for act in ("silu", "tanh", "sigmoid", "sine", "softplus", "relu"):
+            m = NeuralSdf({"encoding": "fourier",
+                           "fourier": {"num_frequencies": 3, "include_input": True, "sigma": 1.0, "seed": 1},
+                           "mlp": {"width": 12, "depth_hidden": 2, "activation": act, "final_scale": 0.5},
+                           "seed": 2}, [0, 0, 0], [100, 40, 100])
+            bmin = np.array([20.0, 10.0, 30.0]); bmax = np.array([50.0, 25.0, 60.0])
+            res = m.local_interval_lipschitz(bmin, bmax)
+            self.assertTrue(res["supported"])
+            self.assertLessEqual(res["bound"], res["global_analytic_bound"] + 1e-6)
+            pts = bmin + rng.random((60, 3)) * (bmax - bmin)
+            eps = 1e-4; maxg = 0.0
+            for ax in range(3):
+                dq = np.zeros(3); dq[ax] = eps
+                g = (m.eval_numpy(pts + dq) - m.eval_numpy(pts - dq)) / (2 * eps)
+                g2 = g * g if ax == 0 else g2 + g * g
+            maxg = float(np.sqrt(g2).max())
+            self.assertGreaterEqual(res["bound"], maxg * 0.9999 - 1e-8, act)
+            step = certified_march_step(m, bmin + 1.0, bmin, bmax, 2.0, safety_factor=0.8)
+            self.assertTrue(step["supported"])
+            self.assertAlmostEqual(step["step"], 0.8 * 2.0 / res["bound"], places=6)
+        # plain encoding and tighter-than-global case
+        mp = NeuralSdf({"encoding": "fourier", "fourier": {"num_frequencies": 3, "include_input": True, "seed": 1},
+                        "mlp": {"width": 12, "depth_hidden": 2, "activation": "sigmoid", "final_scale": 0.5},
+                        "seed": 2}, [0, 0, 0], [100, 40, 100])
+        rp = mp.local_interval_lipschitz([20, 10, 30], [50, 25, 60])
+        self.assertLess(rp["bound"], rp["global_analytic_bound"])
+        # hash encodings are explicitly unsupported
+        mh = NeuralSdf({"encoding": "fourier_hash",
+                        "fourier": {"num_frequencies": 1, "include_input": True, "seed": 1},
+                        "hash": {"num_levels": 2, "base_resolution": 4, "max_resolution": 8,
+                                 "features_per_level": 2, "table_size": 32},
+                        "mlp": {"width": 8, "depth_hidden": 1, "activation": "silu", "final_scale": 0.2},
+                        "seed": 2}, [0, 0, 0], [100, 40, 100])
+        rh = mh.local_interval_lipschitz([20, 10, 30], [50, 25, 60])
+        self.assertFalse(rh["supported"])
+        self.assertIn("hash", rh["reason"])
+
+    def test_heteroscedastic_training_export_calibration_and_runtime_mean(self):
+        from terrain_learning.models.heteroscedastic import (
+            HeteroscedasticNeuralSdf, calibrate_heteroscedastic_sigma,
+        )
+        from terrain_learning.training.losses import LossConfig, compute_losses
+        from terrain_learning.training.sampler import Sampler
+        from terrain_learning.training.trainer import Trainer
+        from terrain_learning.export.tslm import (
+            eval_tslm, eval_tslm_sigma, export_model, read_tslm_raw,
+        )
+        s = self._samples(140, seed=1)
+        m = HeteroscedasticNeuralSdf({
+            "encoding": "fourier", "fourier": {"num_frequencies": 2, "include_input": True, "seed": 0},
+            "mlp": {"width": 10, "depth_hidden": 1, "activation": "silu", "final_scale": 0.5},
+            "variance": {"width": 8, "depth_hidden": 1, "final_scale": 0.05, "seed": 5},
+            "seed": 1,
+        }, [0, 0, 0], [100, 50, 100])
+        lc = LossConfig(lambda_sdf=1.0, lambda_eikonal=0.02, lambda_normal=0.02,
+                        lambda_heteroscedastic=1.0, distance_scale=50.0, eikonal_mode="unit")
+        smp = Sampler(s, strategy="uniform", seed=0)
+        tr = Trainer(m, lc, {"lr": 0.01, "lr_final_factor": 0.1}, seed=0)
+        tr.train_steps(smp, n_steps=12, total_steps=12, batch_size=32, eval_every=0, log_every=6)
+        rec = tr.history[-1]
+        self.assertIn("heteroscedastic", rec)
+        self.assertTrue(np.isfinite(rec["heteroscedastic"]))
+        self.assertGreater(rec.get("sigma_mean_m", 0.0), 0.0)
+        b = smp.draw(16)
+        bd = compute_losses(m, b, lc, need_grad=True)
+        self.assertTrue(np.isfinite(bd.values["heteroscedastic"]))
+        sig = m.eval_sigma_numpy(s.points)
+        self.assertTrue(np.all(np.isfinite(sig)))
+        self.assertTrue(np.all(sig > 0.0))
+        self.assertLessEqual(float(np.max(np.abs(m.eval_log_variance_numpy(s.points)))),
+                             4.0 + 1e-5)  # bounded variance head
+        cal = calibrate_heteroscedastic_sigma(m, s.points[:80], np.abs(np.random.default_rng(0).normal(0, 1, 80)))
+        self.assertGreater(cal["calibration_scale"], 0.0)
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "hetero.tslm"
+            export_model(m, p, "hetero_test")
+            man, blocks = read_tslm_raw(p)
+            self.assertEqual(man["kind"], "heteroscedastic_neural_mlp")
+            self.assertEqual(man["uncertainty_head"]["type"], "gaussian_log_variance")
+            q = s.points[:10]
+            np.testing.assert_allclose(eval_tslm(str(p), q), m.eval_numpy(q), atol=1e-4)
+            np.testing.assert_allclose(eval_tslm_sigma(str(p), q), m.eval_sigma_numpy(q), atol=1e-4)
+            tool = ProjectPaths().root / "bin" / "tsl-run"
+            if tool.exists():
+                import subprocess
+                pf = Path(td) / "pts.txt"; of = Path(td) / "out.txt"
+                np.savetxt(pf, q, fmt="%.9g")
+                proc = subprocess.run([str(tool), "eval", str(p), "--points", str(pf), "--out", str(of)],
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                got = np.loadtxt(of)[:, 3]
+                self.assertLess(float(np.max(np.abs(got - m.eval_numpy(q)))), 1e-3)
+
+    def test_hierarchical_native_cli_parity_if_fixture_built(self):
+        from terrain_learning.export.tslm import eval_tslm
+        tool = ProjectPaths().root / "bin" / "tsl-run"
+        fixture = Path(__file__).resolve().parent / "fixtures" / "tiny_hierarchical.tslm"
+        if not tool.exists() or not fixture.exists():
+            self.skipTest("native tools/fixture not built")
+        import subprocess
+        rng = np.random.default_rng(0)
+        pts = rng.uniform([0, 0, 0], [100, 40, 100], (20, 3))
+        with tempfile.TemporaryDirectory() as td:
+            pf = Path(td) / "pts.txt"; of = Path(td) / "out.txt"
+            np.savetxt(pf, pts, fmt="%.9g")
+            proc = subprocess.run([str(tool), "eval", str(fixture), "--points", str(pf), "--out", str(of)],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = np.loadtxt(of)[:, 3]
+            ref = eval_tslm(str(fixture), pts)
+            self.assertLess(float(np.max(np.abs(got - ref))), 1e-3)
 
 
 class TestStudioAndExperiments(unittest.TestCase):

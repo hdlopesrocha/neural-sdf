@@ -636,6 +636,10 @@ bool VulkanInference::initialized() const {
 }
 
 bool VulkanInference::supports(const Model& model, std::string* reason) const {
+    if (model.isHierarchical()) {
+        if (reason) *reason = "hierarchical_neural_mlp models are evaluated on the CPU runtime path (GPU multi-branch evaluation not implemented)";
+        return false;
+    }
     if (!model.hasNeural()) {
         if (reason) *reason = "model has no neural component";
         return false;
@@ -980,6 +984,23 @@ bool VulkanInference::renderImage(const Model& model, const RenderOptions& optio
         return false;
     }
     const Model* coarse = options.coarse;
+    const bool useSpatialLod = !options.spatialLodWeights.empty();
+    if (useSpatialLod) {
+        if (options.lodGridX <= 0 || options.lodGridY <= 0 || options.lodGridZ <= 0 ||
+            static_cast<size_t>(options.lodGridX) * options.lodGridY * options.lodGridZ !=
+                options.spatialLodWeights.size()) {
+            if (error) *error = "invalid spatial LoD grid dimensions/weights size";
+            return false;
+        }
+        if (coarse == nullptr) {
+            if (error) *error = "spatial LoD grid requires a coarse model";
+            return false;
+        }
+        if (options.lodGridX > 128 || options.lodGridY > 128 || options.lodGridZ > 128) {
+            if (error) *error = "spatial LoD grid dimensions exceed 128 limit";
+            return false;
+        }
+    }
     if (coarse != nullptr) {
         if (!coarse->loaded()) { if (error) *error = "coarse model is not loaded"; return false; }
         if (!supports(*coarse, &why)) { if (error) *error = "GPU renderer coarse model unsupported: " + why; return false; }
@@ -1030,9 +1051,9 @@ bool VulkanInference::renderImage(const Model& model, const RenderOptions& optio
         impl_->renderCapacityPixels = static_cast<uint32_t>(count);
         // descriptor ranges are updated below using the actual output buffer size
     }
-    if (!impl_->renderParamsBuf.mapped ||
-        impl_->renderParamsBuf.capacity < 12 * 16 + 4 * 4) {
-        if (!impl_->createHostBuffer(impl_->renderParamsBuf, 12 * 16 + 4 * 4, error)) return false;
+    const VkDeviceSize paramsBytes = 224 + (useSpatialLod ? options.spatialLodWeights.size() * sizeof(float) : 0);
+    if (!impl_->renderParamsBuf.mapped || impl_->renderParamsBuf.capacity < paramsBytes) {
+        if (!impl_->createHostBuffer(impl_->renderParamsBuf, paramsBytes, error)) return false;
     }
     std::memcpy(impl_->configBuf.mapped, &cfgA, sizeof(cfgA));
     std::memcpy(impl_->configBufB.mapped, &cfgB, sizeof(cfgB));
@@ -1070,6 +1091,7 @@ bool VulkanInference::renderImage(const Model& model, const RenderOptions& optio
 
     float params[52];
     std::memset(params, 0, sizeof(params));
+    std::memset(impl_->renderParamsBuf.mapped, 0, static_cast<size_t>(paramsBytes));
     auto set4 = [&](int idx, float a, float b_, float c, float d) {
         params[idx * 4 + 0] = a; params[idx * 4 + 1] = b_;
         params[idx * 4 + 2] = c; params[idx * 4 + 3] = d;
@@ -1086,7 +1108,26 @@ bool VulkanInference::renderImage(const Model& model, const RenderOptions& optio
     set4(9, options.sunIntensity, options.vignette, lodNear, lodFar);
     set4(10, coarse ? 1.0f : 0.0f, options.maxStep, 0.0f, 0.0f);
     std::memcpy(impl_->renderParamsBuf.mapped, params, sizeof(params));
-    // stats[4] at the end of the params buffer start zeroed (already zeroed above)
+    // spatial LoD grid header (4 uints) at byte offset 208, weights at 224
+    {
+        unsigned char* base = static_cast<unsigned char*>(impl_->renderParamsBuf.mapped);
+        uint32_t dims[4] = {0, 0, 0, 0};
+        if (useSpatialLod) {
+            dims[0] = static_cast<uint32_t>(options.lodGridX);
+            dims[1] = static_cast<uint32_t>(options.lodGridY);
+            dims[2] = static_cast<uint32_t>(options.lodGridZ);
+            dims[3] = 1u;
+            std::memcpy(base + 208, dims, sizeof(dims));
+            float* wdst = reinterpret_cast<float*>(base + 224);
+            for (size_t i = 0; i < options.spatialLodWeights.size(); ++i) {
+                float w = options.spatialLodWeights[i];
+                wdst[i] = std::isfinite(w) ? std::min(std::max(w, 0.0f), 1.0f) : 1.0f;
+            }
+        } else {
+            std::memcpy(base + 208, dims, sizeof(dims));
+        }
+    }
+    // stats[4] at the end of the header start zeroed (already zeroed above)
 
     // Update render descriptor set (binding 3 output, 7 params).
     {

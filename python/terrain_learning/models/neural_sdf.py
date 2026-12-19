@@ -313,6 +313,18 @@ class NeuralSdf:
         min_half = float(np.min(self.half_extent))
         return enc_lip * mlp_lip / max(min_half, 1e-12)
 
+    def local_interval_lipschitz(self, box_min, box_max) -> dict[str, Any]:
+        """Certified local upper bound on ||grad_p D|| over a physical box.
+
+        Uses interval propagation through the Fourier/plain MLP (see
+        training/interval_lipschitz.py); hash-grid encodings return an
+        explicit unsupported result.  This is a valid upper bound for exact
+        arithmetic, tighter than the global spectral-product bound on many
+        boxes, and can feed the runtime local-Lipschitz march callback.
+        """
+        from ..training.interval_lipschitz import interval_local_lipschitz_bound
+        return interval_local_lipschitz_bound(self, box_min, box_max)
+
     # ---- misc ------------------------------------------------------------
     def describe(self) -> dict[str, Any]:
         return {

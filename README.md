@@ -60,7 +60,10 @@ PYTHONPATH=python python3 scripts/render_landscape.py \
 # 8. Terrain-realism workflows:
 #    Explicit DGT LiDAR import plan (planning only; requires a local tile
 #    catalogue; never downloads at startup) and high-resolution configs
-PYTHONPATH=python python3 scripts/import_dgt_lidar.py --catalog dgt_catalog.json \
+#    (catalog can be a local JSON catalogue or queried live from the public DGT
+#    CDD STAC API with --stac; tile downloads require a CDD account cookie via
+#    --auth-cookie-file/DGT_CDD_COOKIE)
+PYTHONPATH=python python3 scripts/import_dgt_lidar.py --stac \
   --bounds-wgs84 -9.2 38.6 -9.0 38.8 --products MDT MDS --resolution 2.0 \
   --max-download-mb 250 --plan-out results/dgt_plan.json
 PYTHONPATH=python python3 -m terrain_learning benchmark run --config configs/terrain_feature_aware.json
@@ -73,6 +76,14 @@ PYTHONPATH=python python3 scripts/benchmark_raymarch.py
 ./bin/tsl-render results/realism_controlled/model_G_lod_distilled.tslm \
   --backend vulkan --coarse results/realism_controlled/model_A_baseline.tslm \
   --width 640 --height 360 --out renders/realism_terrain/gpu.ppm
+#    Optional octree-derived spatial LoD weight grid (per-sample blending)
+./bin/tsl-render tests/python/fixtures/tiny_plane.tslm --backend vulkan \
+  --coarse tests/python/fixtures/tiny_plane_coarse.tslm \
+  --lod-octree tests/python/fixtures/tiny_plane_octree.tslo --lod-grid 8 \
+  --width 640 --height 360 --out rendered_spatial_lod.ppm
+#    Automatic certified interval local Lipschitz bounds in conservative CPU march
+./bin/tsl-run march tests/python/fixtures/tiny_plane.tslm \
+  --origin 20,80,-20 --dir 0.3,-0.65,0.7 --cell-size 10 --certified-local
 
 #    Extended synchronized Studio comparison (reference/heatmaps/LoD/steps/render)
 PYTHONPATH=python python3 -m terrain_learning studio compare --region madeira_central \
@@ -206,15 +217,22 @@ benchmarks/                  benchmark notes; generated results live under resul
 - **Terrain realism implementation (see the five
   `docs/neural_terrain_*.tex` reports).**
   - *Datasets:* native streaming LAS 1.0-1.4 formats 0-10 (RGB/NIR, GPS,
-    scanner metadata, VLR/WKT/GeoTIFF CRS and vertical reference), optional
-    streaming `laspy`+`lazrs` LAZ with explicit diagnostics when unavailable;
+    scanner metadata, VLR/WKT/GeoTIFF CRS and vertical reference), streaming
+    `laspy`+`lazrs` LAZ (real packages/compressed LAZ roundtrip tested plus
+    explicit missing-dependency diagnostics and malformed-.laz rejection);
     fixed elevation-axis bug; explicit source-to-local axis contract;
     separate ground DTM / above-ground / surface DSM gridding; adaptive
     per-cell robust plane gridding with outlier rejection, nodata preservation,
     confidence/uncertainty and confidence-weighted tile merge; DGT mainland
-    catalog with explicit bounds/products/resolution/max-download-size
-    planning and checksum-verified local/file/HTTP import (`datasets/dgt_lidar.py`,
-    `scripts/import_dgt_lidar.py`; no automatic startup downloads).
+    public STAC catalog search (`search_dgt_stac`) verified live (portal
+    `cdd.dgterritorio.gov.pt`, EPSG:3763, CC-BY-4.0, collections MDT/MDS/LAZ)
+    with explicit bounds/products/resolution/max-download-size planning,
+    checksum-verified local/file/HTTP import and auth-cookie support
+    (`datasets/dgt_lidar.py`, `scripts/import_dgt_lidar.py --stac`; no automatic
+    startup downloads; tile downloads require a CDD account session); explicit
+    geoid/vertical-datum conversion (`datasets/vertical.py`) and non-rigid
+    Gaussian-RBF coordinate alignment (`datasets/alignment.py`, approximate SDF
+    target scaling flagged).
   - *Geomorphology and ground truth:* multiscale physical-metre slope, aspect,
     profile/plan/mean/Gaussian curvature, roughness, TPI, openness,
     ridge/valley/peak/channel likelihoods and normal/elevation variation with
@@ -232,22 +250,31 @@ benchmarks/                  benchmark notes; generated results live under resul
     resolution metadata, counts, seed, boxes and feature/band config.
   - *Training:* `HierarchicalNeuralSdf` (`D_global + R_medium + R_fine`,
     bounded residuals, progressive global->medium->fine->joint stages,
-    checkpoints, Python TSLM export/eval), extended configurable surface/
-    feature/curvature/multiscale/gradient-consistency/topology losses with
-    independent logging, sampler category/spatial/coverage strategies, and
-    dedicated `configs/terrain_*.json` configurations.
+    checkpoints, Python and native C++ hierarchical TSLM evaluation with
+    Python/C++ parity; Vulkan rejects hierarchical explicitly and uses CPU
+    fallback), trained heteroscedastic log-variance head
+    (`HeteroscedasticNeuralSdf`, Gaussian NLL, bounded log-variance, TSLM
+    export, Python sigma/calibration, native C++ mean parity), extended
+    configurable surface/feature/curvature/multiscale/gradient-consistency/
+    topology/heteroscedastic losses with independent logging, sampler
+    category/spatial/coverage strategies, and dedicated
+    `configs/terrain_*.json` configurations; certified interval-arithmetic
+    local Lipschitz bounds (Python + C++).
   - *LoD validation:* independent per-level checks for missing peaks,
     collapsed ridges, disconnected valleys/channels, surface holes, normal
     discontinuities, transition popping and abrupt geometry changes with
     JSON/Markdown reports.
   - *Rendering:* CPU marcher gains optional certified local Lipschitz callback,
     cell-boundary step clamping, adaptive geometric-normal epsilon and
-    geometric/material normal separation; complete Vulkan GPU renderer
-    `terrain_render.comp` performs camera rays, bounds intersection, neural
-    inference, adaptive marching/bisection, fused fine+coarse view-distance
-    LoD blend, normals, shadows, AO, geometry-derived materials, sky/clouds/
-    fog, ACES tone mapping and output readback in one dispatch with buffer
-    reuse; unsupported models fall back explicitly to CPU.
+    geometric/material normal separation, plus automatic per-cell certified
+    interval bounds (`Model::localIntervalLipschitz`,
+    `useCertifiedLocalLipschitz`, `tsl-run march --certified-local --cell-size`);
+    complete Vulkan GPU renderer `terrain_render.comp` performs camera rays,
+    bounds intersection, neural inference, adaptive marching/bisection, fused
+    fine+coarse view-distance LoD or octree-derived 3D spatial LoD weight grid
+    (`--lod-octree/--lod-grid`), normals, shadows, AO, geometry-derived
+    materials, sky/clouds/fog, ACES tone mapping and output readback in one
+    dispatch with buffer reuse; unsupported models fall back explicitly to CPU.
   - *Studio:* extended synchronized views (triangulated reference, normal/
     curvature error heatmaps, feature-preservation classes, sample density/
     uncertainty, LoD boundaries, ray-step diagnostics, CPU/Vulkan raymarched
@@ -323,8 +350,9 @@ omit `checksums`/field-classification metadata is preserved.
 | Shared SDF components | yes (TSLO v2 writer + loader) | n/a (octree runtime CPU) | Compact TSLO v2 stores one normalized corner table + shared-leaf references/overrides; Python/C++ write and load it (`save`/`saveCompact`, `tsl-run octree-build --compact`), and evaluate via `evalTrilinear` / `tsl-run eval-octree` |
 | Hierarchical/spatial LoD | C++ `SpatialLod` API | fused `lod_blend.comp` shader + batched grouping | `BlendedLodModel` smoothstep transition uses one fused Vulkan two-model dispatch for supported neural models (sequential Vulkan/CPU fallback otherwise); `BatchedLodRuntime` selects per-point levels with feature/topology importance and groups Vulkan evaluation; not yet wired into an external engine renderer |
 | LoD ladder models | yes | per-model | Each level is a separate TSLM; no batched GPU LoD transition |
-| Hierarchical model (`hierarchical_neural_mlp`) | Python training/eval only | no | Exported/evaluated in Python TSLM; native runtime consumes single-network distilled students (experiment G) |
-| Complete GPU ray-marcher (`terrain_render.comp`) | CPU reference `tsl-render` | yes (Fourier/plain MLP) | Single-dispatch GPU pipeline with optional fused fine+coarse view-distance LoD; `--backend cpu|vulkan|auto`; unsupported models fail explicitly and fall back to CPU unless `--require-gpu` |
+| Hierarchical model (`hierarchical_neural_mlp`) | yes (Python and C++ CPU runtime, parity tested) | no | Native C++ sums active branches; Vulkan rejects multi-branch explicitly and falls back to CPU; GPU deployments use single-network distilled students (experiment G) |
+| Complete GPU ray-marcher (`terrain_render.comp`) | CPU reference `tsl-render` | yes (Fourier/plain MLP) | Single-dispatch GPU pipeline with fused fine+coarse view-distance LoD and optional octree-derived 3D spatial LoD grid (`--lod-octree/--lod-grid`); `--backend cpu|vulkan|auto`; unsupported models fail explicitly and fall back to CPU unless `--require-gpu` |
+| Heteroscedastic model (`heteroscedastic_neural_mlp`) | mean field yes (Python/C++ parity) | mean field yes | Trained bounded log-variance head; Python `eval_tslm_sigma` + calibration; native runtime evaluates the SDF mean field |
 
 ## Data licensing
 
@@ -356,26 +384,38 @@ present locally).  See `docs/terrain_sdf_learning_dataset_strategy.tex` and
   evaluate only the neural residual on Vulkan and the symbolic base on CPU).
   `BlendedLodModel` uses a single fused Vulkan two-model LoD shader for
   supported models (sequential Vulkan/CPU fallback otherwise); the complete
-  GPU renderer blends fine+coarse models by view-distance, not per-cell octree
-  texture LoD, and is not wired into an external engine renderer.  The neural
-  analytic Lipschitz bound remains valid but loose even after tightening the
-  Fourier term, so validated conservative marching on the neural baseline
-  exhausts modest step budgets; an optional local-certified-Lipschitz callback
-  and cell clamping are implemented but automatic interval-Jacobian local
-  certification for arbitrary MLPs is not.  Opt-in empirical fallback reaches
-  surfaces but is explicitly flagged uncertain.
+  GPU renderer supports fine+coarse view-distance blending and an optional
+  octree-derived 3D spatial LoD weight grid (not full octree texture/trilinear
+  neural payload evaluation), and is not wired into an external engine
+  renderer.  The analytic Lipschitz bound remains valid but loose; automatic
+  certified interval local cell bounds are implemented for Fourier/plain MLPs
+  in Python and C++ and integrated as opt-in per-cell CPU marching
+  (`useCertifiedLocalLipschitz`), while hash grids remain excluded.  Opt-in
+  empirical fallback reaches surfaces but is explicitly flagged uncertain.
 - Persistent homology is an optional bounded-resolution utility, not a
   differentiable loss.
 - No engine-side loader for the bridge table is included; the original
   `vulkan-engine` is untouched.
-- Real DGT LiDAR tiles are not present locally (portal unresolved); the DGT
-  workflow and LAZ optional path are tested with synthetic/fake fixtures, not
-  real DGT downloads.  Hierarchical TSLM is Python-only at runtime; trained
-  heteroscedastic uncertainty heads and non-rigid/geoid alignment remain open.
-- Controlled A--G training results (350 steps, 30 m DEMs) are short-budget and
-  not converged; LoD validation at that budget still flags collapsed/
-  disconnected features and transition popping.  No real high-resolution
-  LiDAR accuracy claim is made.
+- Real DGT LiDAR product files still require a registered CDD account session;
+  the public STAC catalog/metadata and explicit planning workflow are verified
+  live, but no real DGT files are bundled/downloaded without user credentials.
+  Real LAZ streaming is verified with laspy+lazrs installed; missing optional
+  packages produce explicit diagnostics.
+- Hierarchical TSLM evaluates on the native C++ CPU runtime; the Vulkan GPU
+  path rejects multi-branch hierarchical models explicitly (CPU fallback).
+  Trained heteroscedastic sigma evaluation/calibration is Python-side while
+  native C++/Vulkan evaluate the mean field.  Geoid conversion and non-rigid
+  RBF alignment require explicit geoid grids/control points; non-rigid SDF
+  target scaling is approximate and flagged.  Interval local Lipschitz
+  certification covers Fourier/plain MLPs (hash grids excluded).
+- The spatial GPU LoD option samples an octree-derived 3D fine/coarse weight
+  grid (not full octree texture/trilinear neural payload evaluation); GPU
+  materials remain geometry/procedural without LiDAR attribute textures, and
+  external engine renderer integration is not performed (original
+  `vulkan-engine` untouched).  Controlled A--G training results (350 steps,
+  30 m DEMs) are short-budget and not converged; LoD validation at that budget
+  still flags collapsed/disconnected features and transition popping.  No real
+  high-resolution LiDAR accuracy claim is made.
 
 ## Recorded results and tests
 
@@ -384,7 +424,7 @@ The benchmark artefacts for the recorded run live under
 `docs/terrain_sdf_learning_final_report.tex` / `.pdf` (regenerate with
 `PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 && make docs`).  The automated suites pass with
-**430 C++ checks (0 failures, 0 skipped)** and **119 Python tests (0 failures,
+**462 C++ checks (0 failures, 0 skipped)** and **126 Python tests (0 failures,
 0 skipped)**; logs and parsed counts are written by
 `python3 scripts/run_tests.py` to `results/test_summary.json`.
 

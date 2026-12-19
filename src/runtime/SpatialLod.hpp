@@ -16,6 +16,7 @@
 namespace tsl {
 
 class VulkanInference;
+class NeuralOctree;
 
 struct LodBlendSettings {
     int axis = 0;          // 0=x, 1=y, 2=z
@@ -44,6 +45,25 @@ private:
     const Model& coarse_;
     LodBlendSettings settings_;
 };
+
+// Uniform 3D spatial LoD grid derived from octree leaf cell sizes/flags
+// (0 = fine/detailed leaf, 1 = coarse/large or certified-empty leaf).  The
+// GPU renderer uses it to blend fine/coarse SDF models per spatial cell/sample
+// instead of only by view distance.
+struct SpatialLodGrid {
+    int nx = 0;
+    int ny = 0;
+    int nz = 0;
+    std::vector<float> weights;  // x-fastest: ((iz*ny)+iy)*nx + ix
+    int leavesConsidered = 0;
+    float meanWeight = 0.0f;
+    float minWeight = 0.0f;
+    float maxWeight = 0.0f;
+    bool empty() const { return nx <= 0 || ny <= 0 || nz <= 0 || weights.empty(); }
+};
+
+SpatialLodGrid buildSpatialLodGridFromOctree(const NeuralOctree& octree, int nx = 16,
+                                             int ny = 16, int nz = 16);
 
 // Pure level selection: surfaceErrorsM ordered finest -> coarsest; importance
 // values > 1 tighten the effective target error (finer levels near important

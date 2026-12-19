@@ -26,6 +26,8 @@
 
 #include "src/core/Math.hpp"
 #include "src/runtime/Model.hpp"
+#include "src/runtime/SpatialLod.hpp"
+#include "src/octree/NeuralOctree.hpp"
 #include "src/vulkan/VulkanInference.hpp"
 
 using namespace tsl;
@@ -46,6 +48,8 @@ struct Options {
     std::string benchJson;
     float lodNear = 0.0f;
     float lodFar = 0.0f;
+    std::string lodOctree;
+    int lodGridSize = 16;
     int width = 1280;
     int height = 720;
     int ss = 1;             // supersampling factor per axis
@@ -512,7 +516,8 @@ int main(int argc, char** argv) {
             "  --coarse model.tslm               optional coarse LoD partner (Vulkan view-distance blend)\n"
             "  --require-gpu                     fail instead of falling back to CPU\n"
             "  --bench-frames N --bench-json F   extra timed frames (warmup excluded) and JSON stats\n"
-            "  --lod-near M --lod-far M          view-distance LoD blend thresholds for --coarse\n");
+            "  --lod-near M --lod-far M          view-distance LoD blend thresholds for --coarse\n"
+            "  --lod-octree file.tslo --lod-grid N  spatial octree-derived LoD grid for --coarse (Vulkan)\n");
         return argc < 2 ? 1 : 0;
     }
     Options opt;
@@ -525,6 +530,8 @@ int main(int argc, char** argv) {
     opt.benchJson = argValue(argc, argv, "--bench-json", "");
     opt.lodNear = std::strtof(argValue(argc, argv, "--lod-near", "0").c_str(), nullptr);
     opt.lodFar = std::strtof(argValue(argc, argv, "--lod-far", "0").c_str(), nullptr);
+    opt.lodOctree = argValue(argc, argv, "--lod-octree", "");
+    opt.lodGridSize = std::atoi(argValue(argc, argv, "--lod-grid", "16").c_str());
     opt.width = std::atoi(argValue(argc, argv, "--width", "1280").c_str());
     opt.height = std::atoi(argValue(argc, argv, "--height", "720").c_str());
     opt.ss = std::atoi(argValue(argc, argv, "--ss", "1").c_str());
@@ -643,6 +650,29 @@ int main(int argc, char** argv) {
             if (coarseModel.load(opt.coarseModel, &cerr)) haveCoarse = true;
             else std::fprintf(stderr, "[render] warning: coarse LoD model failed to load (%s); using fine only\n", cerr.c_str());
         }
+        SpatialLodGrid spatialGrid;
+        if (ok && !opt.lodOctree.empty()) {
+            if (!haveCoarse) {
+                std::fprintf(stderr, "[render] warning: --lod-octree requires --coarse for spatial fine/coarse blending; ignored\n");
+            } else {
+                NeuralOctree tree;
+                std::string terr;
+                if (!tree.load(opt.lodOctree, &terr)) {
+                    std::fprintf(stderr, "[render] warning: failed to load LoD octree %s (%s); using view-distance LoD\n",
+                                 opt.lodOctree.c_str(), terr.c_str());
+                } else {
+                    const int g = std::max(2, std::min(opt.lodGridSize, 64));
+                    spatialGrid = buildSpatialLodGridFromOctree(tree, g, g, g);
+                    if (spatialGrid.empty()) {
+                        std::fprintf(stderr, "[render] warning: spatial LoD grid empty; using view-distance LoD\n");
+                    } else if (opt.verbose) {
+                        std::fprintf(stderr, "[render] spatial LoD grid %dx%dx%d from %s: leaves=%d weights min/mean/max %.2f/%.2f/%.2f\n",
+                                     spatialGrid.nx, spatialGrid.ny, spatialGrid.nz, opt.lodOctree.c_str(),
+                                     spatialGrid.leavesConsidered, spatialGrid.minWeight, spatialGrid.meanWeight, spatialGrid.maxWeight);
+                    }
+                }
+            }
+        }
         if (ok) {
             const int gpuW = opt.width * opt.ss;
             const int gpuH = opt.height * opt.ss;
@@ -668,6 +698,12 @@ int main(int argc, char** argv) {
             ro.coarse = haveCoarse ? &coarseModel : nullptr;
             if (opt.lodNear > 0.0f) ro.lodNearDistance = opt.lodNear;
             if (opt.lodFar > 0.0f) ro.lodFarDistance = opt.lodFar;
+            if (!spatialGrid.empty() && haveCoarse) {
+                ro.spatialLodWeights = spatialGrid.weights;
+                ro.lodGridX = spatialGrid.nx;
+                ro.lodGridY = spatialGrid.ny;
+                ro.lodGridZ = spatialGrid.nz;
+            }
             std::vector<float> rgba;
             std::vector<double> frameTimes;
             double lastDispatchMs = 0.0;
@@ -748,7 +784,7 @@ int main(int argc, char** argv) {
                     const double rays = static_cast<double>(W) * H;
                     std::fprintf(stderr, "[render] backend=Vulkan GPU (%s) wrote %s (%dx%d, ss=%d, %s) dispatch %.2f ms; hits~%.1f%%\n",
                                  vk.device().name.c_str(), opt.out.c_str(), W, H, opt.ss,
-                                 haveCoarse ? "fused fine+coarse LoD" : "single model",
+                                 (haveCoarse ? (spatialGrid.empty() ? "fused view-distance fine+coarse LoD" : "fused spatial-octree fine+coarse LoD") : "single model"),
                                  lastDispatchMs, 100.0 * hits / std::max(rays, 1.0));
                 }
                 return 0;
