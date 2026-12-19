@@ -1,0 +1,142 @@
+#version 450
+// Terrain SDF Learning - Vulkan 1.3 compute inference for the neural SDF
+// (Fourier-encoded MLP with optional bounded residual output).  Points are
+// supplied in normalized coordinates q = (p - center) / half_extent; the host
+// adds the symbolic base graph for hybrid models.
+//
+// Bindings (set 0):
+//   0  ConfigBuf   uvec4 cfg (encoding_dim, num_layers, fourier_num_freq,
+//                  activation) + vec4 extra (residual_amplitude, flags, 0, 0)
+//                  flags bit0 = include raw coordinates (fourier include_input)
+//   1  WeightsBuf  float weights[]: fourier weight matrix (3L x 3, row-major)
+//                  followed by per-layer W (in x out row-major) and b
+//   2  LayersBuf   uvec4 layers[] (in, out, weight_offset, bias_offset)
+//   3  InputBuf    vec4 points[] (xyz = normalized query point)
+//   4  OutputBuf   float outv[]  (neural output in metres)
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ConfigBuf {
+    uvec4 cfg;
+    vec4 extra;
+} config;
+
+layout(std430, set = 0, binding = 1) readonly buffer WeightsBuf {
+    float weights[];
+} wbuf;
+
+layout(std430, set = 0, binding = 2) readonly buffer LayersBuf {
+    uvec4 layers[];
+} lbuf;
+
+layout(std430, set = 0, binding = 3) readonly buffer InputBuf {
+    vec4 points[];
+} inbuf;
+
+layout(std430, set = 0, binding = 4) writeonly buffer OutputBuf {
+    float outv[];
+} outbuf;
+
+layout(push_constant) uniform Push {
+    uint count;
+} pc;
+
+const uint MAX_DIM = 192u;
+const uint ACT_SILU = 0u;
+const uint ACT_TANH = 1u;
+const uint ACT_RELU = 2u;
+const uint ACT_SINE = 3u;
+const uint ACT_SIGMOID = 4u;
+const uint ACT_SOFTPLUS = 5u;
+
+float activate(float x, uint act) {
+    if (act == ACT_SILU) {
+        float c = clamp(x, -60.0, 60.0);
+        return x / (1.0 + exp(-c));
+    }
+    if (act == ACT_TANH) return tanh(x);
+    if (act == ACT_RELU) return max(x, 0.0);
+    if (act == ACT_SINE) return sin(x);
+    if (act == ACT_SIGMOID) {
+        float c = clamp(x, -60.0, 60.0);
+        return 1.0 / (1.0 + exp(-c));
+    }
+    if (act == ACT_SOFTPLUS) {
+        float ax = abs(x);
+        return log(1.0 + exp(-ax)) + max(x, 0.0);
+    }
+    return x;
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.count) return;
+
+    uint encDim = config.cfg.x;
+    uint numLayers = config.cfg.y;
+    uint nFreq = config.cfg.z;
+    uint act = config.cfg.w;
+    float residualAmp = config.extra.x;
+    uint flags = uint(config.extra.y + 0.5);
+
+    if (encDim > MAX_DIM) {
+        outbuf.outv[idx] = 0.0;
+        return;
+    }
+
+    vec3 q = inbuf.points[idx].xyz;
+    float h[MAX_DIM];
+    float nxt[MAX_DIM];
+
+    uint outIdx = 0u;
+    // Fourier features: [q (optional), sin(W q), cos(W q)] - the weight matrix
+    // lives at the start of the weight buffer with 3 floats per row.
+    uint m = 3u * nFreq;
+    if ((flags & 1u) != 0u) {
+        h[outIdx++] = q.x;
+        h[outIdx++] = q.y;
+        h[outIdx++] = q.z;
+    }
+    for (uint j = 0u; j < m; ++j) {
+        vec3 w = vec3(wbuf.weights[3u * j], wbuf.weights[3u * j + 1u], wbuf.weights[3u * j + 2u]);
+        float proj = dot(w, q);
+        h[outIdx + j] = sin(proj);
+        h[outIdx + m + j] = cos(proj);
+    }
+    outIdx += 2u * m;
+    if (outIdx != encDim) {
+        // Model shape mismatch between config and weights: refuse silently
+        // with a marked zero output (host validates shapes before dispatch).
+        outbuf.outv[idx] = 0.0;
+        return;
+    }
+
+    uint curDim = outIdx;
+    // Ping-pong between the two local arrays by copying only the active vector.
+    for (uint li = 0u; li < numLayers; ++li) {
+        uvec4 L = lbuf.layers[li];
+        uint inDim = L.x;
+        uint outDim = L.y;
+        uint wOff = L.z;
+        uint bOff = L.w;
+        if (curDim != inDim || outDim > MAX_DIM) {
+            outbuf.outv[idx] = 0.0;
+            return;
+        }
+        for (uint j = 0u; j < outDim; ++j) {
+            float acc = wbuf.weights[bOff + j];
+            for (uint i = 0u; i < curDim; ++i) {
+                acc += h[i] * wbuf.weights[wOff + i * outDim + j];
+            }
+            if (li + 1u < numLayers) acc = activate(acc, act);
+            nxt[j] = acc;
+        }
+        for (uint j = 0u; j < outDim; ++j) h[j] = nxt[j];
+        curDim = outDim;
+    }
+    float d = h[0];
+    if (residualAmp > 0.0) {
+        d = residualAmp * tanh(d / residualAmp);
+    }
+    outbuf.outv[idx] = d;
+}
