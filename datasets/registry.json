@@ -1,0 +1,498 @@
+{
+  "schema_version": 1,
+  "name": "terrain-sdf-learning dataset registry",
+  "generated": "2026-12-19",
+  "entries": [
+    {
+      "id": "madeira_copernicus_glo30",
+      "name": "Madeira Copernicus DEM GLO-30 DSM tiles",
+      "source_url": "https://copernicus-dem-30m.s3.amazonaws.com/",
+      "publisher": "ESA / Copernicus (AWS Open Data)",
+      "licence": "Copernicus DEM GLO-30: free use with attribution",
+      "attribution": "Generated using Copernicus DEM GLO-30 data (c) ESA / Copernicus. Data adapted.",
+      "download_date": "2026-12-19",
+      "acquisition_date": "unknown",
+      "bounds_wgs84": {
+        "lat_min": 32.0,
+        "lat_max": 34.0,
+        "lon_min": -18.0,
+        "lon_max": -16.0
+      },
+      "crs": "EPSG:4326 (WGS 84), 1 arc-second",
+      "vertical_reference": "EGM2008 geoid (metres)",
+      "resolution_m": 30.0,
+      "vertical_precision_m": 4.0,
+      "format": "GeoTIFF COG, Float32 metres, DEFLATE",
+      "classification": "DSM (includes vegetation, buildings and infrastructure; not bare-earth DTM)",
+      "data_type": "DSM",
+      "limitations": [
+        "DSM includes vegetation and man-made structures",
+        "30 m posting smooths cliffs and fine ridges",
+        "geoid-referenced heights",
+        "coastal pixels mix land and sea",
+        "no underground information"
+      ],
+      "checksum_sha256": "651fef5de8e59a9a39a82d011ca246f92b997b41c9c960f8065bc50d529e0dfa",
+      "files": [
+        {
+          "name": "N32W017.tif",
+          "bytes": 2066852,
+          "sha256": "62ef2f9c14116014768877ffa5479c46523918551fac879fd0e48b34048d5f57",
+          "cache_path": "datasets/cache/raw/madeira_glo30/N32W017.tif"
+        },
+        {
+          "name": "N32W018.tif",
+          "bytes": 1773524,
+          "sha256": "ce78a823717337b5e6b3bcc0c6cdd485327fb7ab885eb6ba52e02f4249075d9a",
+          "cache_path": "datasets/cache/raw/madeira_glo30/N32W018.tif"
+        },
+        {
+          "name": "N33W017.tif",
+          "bytes": 336142,
+          "sha256": "956b42f076703e3b566f9e0c06b8133c4212884c5ac3d2d6dcd4a6a67514c955",
+          "cache_path": "datasets/cache/raw/madeira_glo30/N33W017.tif"
+        }
+      ],
+      "local_path": "datasets/cache/raw/madeira_glo30",
+      "processing_status": "processed",
+      "notes": "Three tiles: N32W018, N32W017, N33W017 (3600x3600 each)."
+    },
+    {
+      "id": "lisbon_eudem_v11",
+      "name": "Lisbon EU-DEM v1.1 tiles (16 x 50 km LAEA subsets zipped)",
+      "source_url": "https://opendem.info/",
+      "publisher": "Copernicus / GMES (EU-DEM v1.1)",
+      "licence": "Free use with attribution; state that data was adapted",
+      "attribution": "Produced using Copernicus data and information funded by the European Union - EU-DEM layers. Data adapted.",
+      "download_date": "2026-12-19",
+      "acquisition_date": "unknown",
+      "bounds_wgs84": {
+        "lat_min": 37.0,
+        "lat_max": 40.0,
+        "lon_min": -10.0,
+        "lon_max": -7.0
+      },
+      "crs": "EPSG:3035 (ETRS89-LAEA), 25 m grid",
+      "vertical_reference": "as declared by EU-DEM v1.1 product documentation",
+      "resolution_m": 25.0,
+      "vertical_precision_m": null,
+      "format": "16 zipped GeoTIFF Float32 tiles (2000x2000, 25 m, nodata -3.4e38)",
+      "classification": "Hybrid DEM (fused from multiple sources); not a pure LiDAR DTM",
+      "data_type": "DEM",
+      "limitations": [
+        "hybrid DEM with interpolation smoothing",
+        "urban structures/vegetation may bias heights",
+        "local 16-tile subset does not cover western coast",
+        "no underground information"
+      ],
+      "checksum_sha256": "3c90d3490e6f95f59ce533cff2c0bdfec01c3eaeba7516fe202d152fa691a25e",
+      "files": [
+        {
+          "name": "N185E265.zip",
+          "bytes": 5923391,
+          "sha256": "2ee0bdef5c6c61a6b32b8bc64b56c6ad4d0c9ff1a7fcbf831d4d6a6b39b53b8d",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N185E265.zip"
+        },
+        {
+          "name": "N185E270.zip",
+          "bytes": 13853567,
+          "sha256": "3100c2e9a9bde6be9093ec8756d5868113ae86c340f2633896094d817b5aaf50",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N185E270.zip"
+        },
+        {
+          "name": "N185E275.zip",
+          "bytes": 13061487,
+          "sha256": "d2a2ffa80fa7f39046ee6cb270d022bd98b3a97f8f75d3e867c4e853a2b54fc8",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N185E275.zip"
+        },
+        {
+          "name": "N190E260.zip",
+          "bytes": 120386,
+          "sha256": "a48d92927c107fa1fa97a8c7ef0f3fe303244d1c8738de5ed0ecb82e37d8a8d5",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N190E260.zip"
+        },
+        {
+          "name": "N190E265.zip",
+          "bytes": 8463375,
+          "sha256": "9ad92745c15fc0ac02ebc56d9a0d3879cd15f9db541967a0a42519473cc36fbf",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N190E265.zip"
+        },
+        {
+          "name": "N190E275.zip",
+          "bytes": 13380308,
+          "sha256": "70964a14edd6d1ecab207a642c6d7d0aa5c3c70cd3eec07f94a64d755fcb2455",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N190E275.zip"
+        },
+        {
+          "name": "N195E260.zip",
+          "bytes": 1556162,
+          "sha256": "983a061423f537f1c0efcc7f9cb21a7163de38e948fa302ea55ff66f9d3e1909",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N195E260.zip"
+        },
+        {
+          "name": "N195E265.zip",
+          "bytes": 13468342,
+          "sha256": "db978a525e4cb3c0df52d9b54e5de8fa423f685f270e0d34fa73971d354e4e0c",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N195E265.zip"
+        },
+        {
+          "name": "N195E270.zip",
+          "bytes": 14156350,
+          "sha256": "83412b108651aa6320e7c38c5547d3a5a0fe675ea807ff17a113b7398824500b",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N195E270.zip"
+        },
+        {
+          "name": "N195E275.zip",
+          "bytes": 13497843,
+          "sha256": "1b19a029dcf3960bb624bbc18083e32afecb2fbcf4620d7b128671359b5b05ea",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N195E275.zip"
+        },
+        {
+          "name": "N200E265.zip",
+          "bytes": 6933823,
+          "sha256": "8e11af759df8f8f2ac19f9d3aea66bb7476937a0cf82cd5fe90c753d0981e5ee",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N200E265.zip"
+        },
+        {
+          "name": "N200E270.zip",
+          "bytes": 14057187,
+          "sha256": "d3086c32a808a41561b676446dd5e7ab8a5f12ee9e3e3446e4924ea231215eeb",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N200E270.zip"
+        },
+        {
+          "name": "N200E275.zip",
+          "bytes": 13685493,
+          "sha256": "bd7e124fcc53360ec716a3f9d7be8d8fa9074e7161f5c4c8c00627ca5018ee02",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N200E275.zip"
+        },
+        {
+          "name": "N205E265.zip",
+          "bytes": 80367,
+          "sha256": "ba55918f0dfe4d362fbea9b5ca1dffabb523bfd415eb9db01a20495d2c9e1587",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N205E265.zip"
+        },
+        {
+          "name": "N205E270.zip",
+          "bytes": 10696653,
+          "sha256": "c4c6e51e6fbcbef268c4bfe080cbe7bf786e910cdab405703d195cec2b28395c",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N205E270.zip"
+        },
+        {
+          "name": "N205E275.zip",
+          "bytes": 13968550,
+          "sha256": "7950162384ec885ce68af5935f8aedefd0f0ae78090abd92ac7ba771b6db99b6",
+          "cache_path": "datasets/cache/raw/lisbon_eudem/N205E275.zip"
+        }
+      ],
+      "local_path": "datasets/cache/raw/lisbon_eudem",
+      "processing_status": "processed",
+      "notes": "Tiles N185E265 .. N205E275 from opendem.info."
+    },
+    {
+      "id": "osm_water_madeira",
+      "name": "OSM inland water extract - Madeira",
+      "source_url": "https://www.openstreetmap.org/copyright",
+      "publisher": "OpenStreetMap contributors",
+      "licence": "ODbL 1.0",
+      "attribution": "(c) OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright",
+      "download_date": "2026-12-07",
+      "acquisition_date": "2026-12-07T22:24:45Z (Overpass query timestamp)",
+      "bounds_wgs84": {
+        "lat_min": 32.3,
+        "lat_max": 33.2,
+        "lon_min": -17.4,
+        "lon_max": -16.2
+      },
+      "crs": "WGS 84 / CRS84 degrees (GeoJSON RFC 7946)",
+      "vertical_reference": "none (2D vector)",
+      "resolution_m": null,
+      "vertical_precision_m": null,
+      "format": "GeoJSON FeatureCollection (1082 features: 58 lake polygons, 1024 river/stream/canal lines)",
+      "classification": "natural=water, landuse=reservoir, waterway=riverbank polygons; waterway=river/stream/canal centrelines",
+      "data_type": "vector",
+      "limitations": [
+        "river centrelines have no measured width, depth or water surface",
+        "width tags exist for a minority of features",
+        "completeness varies; 2D only",
+        "not measured 3D ground truth"
+      ],
+      "checksum_sha256": "279fb99e084c1240bdee2f9c480816e627fc5913a975ce73f56cef3b4c58feb6",
+      "files": [
+        {
+          "name": "madeira_water.geojson",
+          "bytes": 956744,
+          "sha256": "4ac8bdaa08c995ec2b7475e92041f186dea0093090b5baf2242316009634a0c8",
+          "cache_path": "datasets/cache/raw/vector/madeira_water.geojson"
+        }
+      ],
+      "local_path": "datasets/cache/raw/vector",
+      "processing_status": "imported",
+      "notes": "Adapted: riverbank rings assembled, clipped to scene crop, coords rounded to 6 decimals."
+    },
+    {
+      "id": "osm_water_lisbon",
+      "name": "OSM inland water extract - Lisbon",
+      "source_url": "https://www.openstreetmap.org/copyright",
+      "publisher": "OpenStreetMap contributors",
+      "licence": "ODbL 1.0",
+      "attribution": "(c) OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright",
+      "download_date": "2026-12-07",
+      "acquisition_date": "2026-12-07T22:20:48Z (Overpass query timestamp)",
+      "bounds_wgs84": {
+        "lat_min": 38.47,
+        "lat_max": 38.93,
+        "lon_min": -9.31,
+        "lon_max": -8.84
+      },
+      "crs": "WGS 84 / CRS84 degrees (GeoJSON RFC 7946)",
+      "vertical_reference": "none (2D vector)",
+      "resolution_m": null,
+      "vertical_precision_m": null,
+      "format": "GeoJSON FeatureCollection (1463 features)",
+      "classification": "water bodies and river/stream/canal centrelines",
+      "data_type": "vector",
+      "limitations": [
+        "2D vectors, no measured depth or water surface",
+        "estuary/ocean not included",
+        "urban water features include fountains/pools"
+      ],
+      "checksum_sha256": "2d263d9aa324cb73de874e7708d001618c88e941837ebfec095fc33d9e9ce7a2",
+      "files": [
+        {
+          "name": "lisbon_water.geojson",
+          "bytes": 1391602,
+          "sha256": "dea8e5de1120670b648359d784393cf4b219ac553ad7a347e8dbb04adbcb6d7a",
+          "cache_path": "datasets/cache/raw/vector/lisbon_water.geojson"
+        }
+      ],
+      "local_path": "datasets/cache/raw/vector",
+      "processing_status": "imported",
+      "notes": "Adapted OSM extract clipped to the Lisbon scene crop."
+    },
+    {
+      "id": "osm_forest_madeira",
+      "name": "OSM woodland extract - Madeira",
+      "source_url": "https://www.openstreetmap.org/copyright",
+      "publisher": "OpenStreetMap contributors",
+      "licence": "ODbL 1.0",
+      "attribution": "(c) OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright",
+      "download_date": "2026-12-07",
+      "acquisition_date": "2026-12-07T12:29:03Z (Overpass query timestamp)",
+      "bounds_wgs84": {
+        "lat_min": 32.3,
+        "lat_max": 33.2,
+        "lon_min": -17.4,
+        "lon_max": -16.2
+      },
+      "crs": "WGS 84 / CRS84 degrees",
+      "vertical_reference": "none (2D vector)",
+      "resolution_m": null,
+      "vertical_precision_m": null,
+      "format": "GeoJSON FeatureCollection (749 polygons)",
+      "classification": "landuse=forest / natural=wood",
+      "data_type": "vector",
+      "limitations": [
+        "land-cover context only, no geometry/height",
+        "approximate boundaries"
+      ],
+      "checksum_sha256": "ae42e28332dd839254942cfddc57c1a58b5356e86ffc1811d00859b5cf54ab25",
+      "files": [
+        {
+          "name": "madeira_forest.geojson",
+          "bytes": 892462,
+          "sha256": "457c2d33b59ec6adf2718242b5f75fe1d1333576cd5ed1892f05d050de0d0a21",
+          "cache_path": "datasets/cache/raw/vector/madeira_forest.geojson"
+        }
+      ],
+      "local_path": "datasets/cache/raw/vector",
+      "processing_status": "imported",
+      "notes": "Semantic/forest mask context."
+    },
+    {
+      "id": "osm_forest_lisbon",
+      "name": "OSM woodland extract - Lisbon",
+      "source_url": "https://www.openstreetmap.org/copyright",
+      "publisher": "OpenStreetMap contributors",
+      "licence": "ODbL 1.0",
+      "attribution": "(c) OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright",
+      "download_date": "2026-12-07",
+      "acquisition_date": "unknown",
+      "bounds_wgs84": {
+        "lat_min": 38.47,
+        "lat_max": 38.93,
+        "lon_min": -9.31,
+        "lon_max": -8.84
+      },
+      "crs": "WGS 84 / CRS84 degrees",
+      "vertical_reference": "none (2D vector)",
+      "resolution_m": null,
+      "vertical_precision_m": null,
+      "format": "GeoJSON FeatureCollection",
+      "classification": "landuse=forest / natural=wood",
+      "data_type": "vector",
+      "limitations": [
+        "land-cover context only"
+      ],
+      "checksum_sha256": "4e4603b6e5e6cf35efb2da887a10875787cc81e9232c96fbf125e26e1915d714",
+      "files": [
+        {
+          "name": "lisbon_forest.geojson",
+          "bytes": 2987353,
+          "sha256": "e5bc312a82fa7d5ab83b8deb09051ff448c777274e238c1a1e0f47e227c61024",
+          "cache_path": "datasets/cache/raw/vector/lisbon_forest.geojson"
+        }
+      ],
+      "local_path": "datasets/cache/raw/vector",
+      "processing_status": "imported",
+      "notes": ""
+    },
+    {
+      "id": "usgs_3dep_dem",
+      "name": "USGS 3DEP elevation (seamless 1/3 and 1 arc-second DEMs)",
+      "source_url": "https://www.usgs.gov/3d-elevation-program",
+      "publisher": "USGS",
+      "licence": "Public domain (US Government work)",
+      "attribution": "U.S. Geological Survey, 3D Elevation Program",
+      "download_date": null,
+      "acquisition_date": null,
+      "bounds_wgs84": {
+        "lat_min": 24.0,
+        "lat_max": 50.0,
+        "lon_min": -125.0,
+        "lon_max": -66.0
+      },
+      "crs": "various UTM / geographic products (GeoTIFF)",
+      "vertical_reference": "NAVD88 (product dependent)",
+      "resolution_m": 10.0,
+      "vertical_precision_m": null,
+      "format": "GeoTIFF, IMG, LAZ tiles",
+      "classification": "bare-earth DEM (LiDAR-derived) and LiDAR point clouds",
+      "data_type": "DEM",
+      "limitations": [
+        "not downloaded in this environment (large, US-only)",
+        "tile access via The National Map; some products need retrieval tooling"
+      ],
+      "checksum_sha256": "",
+      "files": [],
+      "local_path": null,
+      "processing_status": "catalogued",
+      "notes": "Supported by the generic GeoTIFF/GDAL warp pipeline once tiles are supplied."
+    },
+    {
+      "id": "usgs_3dep_lidar",
+      "name": "USGS 3DEP LiDAR point clouds (LAS/LAZ)",
+      "source_url": "https://www.usgs.gov/3d-elevation-program",
+      "publisher": "USGS",
+      "licence": "Public domain (US Government work)",
+      "attribution": "U.S. Geological Survey, 3D Elevation Program",
+      "download_date": null,
+      "acquisition_date": null,
+      "bounds_wgs84": {
+        "lat_min": 24.0,
+        "lat_max": 50.0,
+        "lon_min": -125.0,
+        "lon_max": -66.0
+      },
+      "crs": "UTM zones, LAS 1.2/1.4",
+      "vertical_reference": "NAVD88 / ellipsoidal (product dependent)",
+      "resolution_m": null,
+      "vertical_precision_m": 0.1,
+      "format": "LAS 1.2/1.4, LAZ",
+      "classification": "ASPRS classes (2 = ground, 3-5 vegetation, 6 building, ...)",
+      "data_type": "lidar",
+      "limitations": [
+        "LAZ requires external decompression",
+        "very large volumes",
+        "not downloaded here"
+      ],
+      "checksum_sha256": "",
+      "files": [],
+      "local_path": null,
+      "processing_status": "catalogued",
+      "notes": "LAS formats 0-3 parser implemented in datasets/pointcloud.py."
+    },
+    {
+      "id": "opentopography_lidar",
+      "name": "OpenTopography hosted LiDAR datasets (illustrative)",
+      "source_url": "https://opentopography.org/",
+      "publisher": "OpenTopography / contributing agencies",
+      "licence": "Varies per dataset (often CC-BY); some require an API key/account",
+      "attribution": "Per dataset",
+      "download_date": null,
+      "acquisition_date": null,
+      "bounds_wgs84": null,
+      "crs": "per dataset",
+      "vertical_reference": "per dataset",
+      "resolution_m": null,
+      "vertical_precision_m": null,
+      "format": "LAS/LAZ, DEM GeoTIFF",
+      "classification": "classified point clouds",
+      "data_type": "lidar",
+      "limitations": [
+        "requires user account/API key for most datasets",
+        "not downloaded",
+        "licence review per dataset"
+      ],
+      "checksum_sha256": "",
+      "files": [],
+      "local_path": null,
+      "processing_status": "catalogued",
+      "notes": "No credentials are stored by the project."
+    },
+    {
+      "id": "cave_scans_generic",
+      "name": "Cave / underground scans (generic volumetric source)",
+      "source_url": "https://www.nps.gov/subjects/caves/index.htm",
+      "publisher": "Various agencies and survey groups",
+      "licence": "Varies; many survey datasets are restricted or request-based",
+      "attribution": "Per source dataset",
+      "download_date": null,
+      "acquisition_date": null,
+      "bounds_wgs84": null,
+      "crs": "local survey coordinates",
+      "vertical_reference": "local",
+      "resolution_m": null,
+      "vertical_precision_m": null,
+      "format": "PLY, OBJ, LAS, XYZ, voxel volumes",
+      "classification": "cave passages, chambers, tunnels",
+      "data_type": "volume",
+      "limitations": [
+        "no measured cave dataset present locally",
+        "volumetric experiments use explicitly simulated cave geometry",
+        "surface-only DEMs say nothing about caves"
+      ],
+      "checksum_sha256": "",
+      "files": [],
+      "local_path": null,
+      "processing_status": "catalogued",
+      "notes": "Mesh/point-cloud/voxel ingestion implemented and tested with simulated geometry."
+    },
+    {
+      "id": "terrain_evolution_series",
+      "name": "Terrain evolution / historical DEM series (interface)",
+      "source_url": null,
+      "publisher": "Various",
+      "licence": "Varies",
+      "attribution": "Per source dataset",
+      "download_date": null,
+      "acquisition_date": null,
+      "bounds_wgs84": null,
+      "crs": "per dataset",
+      "vertical_reference": "per dataset",
+      "resolution_m": null,
+      "vertical_precision_m": null,
+      "format": "multi-epoch DEM GeoTIFF",
+      "classification": "measured or simulated terrain change",
+      "data_type": "volume",
+      "limitations": [
+        "no measured series present",
+        "simulation outputs must be labelled simulated"
+      ],
+      "checksum_sha256": "",
+      "files": [],
+      "local_path": null,
+      "processing_status": "catalogued",
+      "notes": "Interface only; does not block the initial geometric pipeline."
+    }
+  ]
+}

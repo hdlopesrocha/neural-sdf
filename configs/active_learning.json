@@ -1,0 +1,51 @@
+{
+  "name": "active_learning",
+  "region": "madeira_central",
+  "sample_seed": 21,
+  "val_box_local": [
+    2550.0,
+    2550.0,
+    3450.0,
+    3450.0
+  ],
+  "counts": {
+    "surface": 4200,
+    "near": 2200,
+    "interior": 800,
+    "exterior": 800,
+    "uniform": 700
+  },
+  "val_counts": {
+    "surface": 700,
+    "near": 400,
+    "interior": 200,
+    "exterior": 200,
+    "uniform": 150
+  },
+  "comparison": {
+    "total_steps": 480,
+    "rounds": 6,
+    "batch_size": 1024,
+    "lr": 0.008,
+    "seed": 0,
+    "coverage_cell_m": 300.0,
+    "coverage_min_per_cell": 1,
+    "neural": {
+      "encoding": "fourier",
+      "fourier": {
+        "num_frequencies": 5,
+        "include_input": true,
+        "sigma": 1.0,
+        "axis_aligned": false,
+        "seed": 0
+      },
+      "mlp": {
+        "width": 48,
+        "depth_hidden": 3,
+        "activation": "silu",
+        "final_scale": 1.0
+      },
+      "seed": 4
+    }
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "regions": [
+    {
+      "id": "madeira_central",
+      "name": "Madeira central massif",
+      "source_id": "madeira_copernicus_glo30",
+      "epsg": 32628,
+      "bounds_utm": [
+        315000.0,
+        3623000.0,
+        321000.0,
+        3629000.0
+      ],
+      "split": "train",
+      "pixel_size_m": 30.0,
+      "note": "High central massif: ridges, cliffs and valleys (396-1847 m)."
+    },
+    {
+      "id": "madeira_west",
+      "name": "Madeira western highlands",
+      "source_id": "madeira_copernicus_glo30",
+      "epsg": 32628,
+      "bounds_utm": [
+        303000.0,
+        3623000.0,
+        309000.0,
+        3629000.0
+      ],
+      "split": "validation",
+      "pixel_size_m": 30.0,
+      "note": "Western plateau/highlands, disjoint from central."
+    },
+    {
+      "id": "madeira_east",
+      "name": "Madeira eastern hills and coast",
+      "source_id": "madeira_copernicus_glo30",
+      "epsg": 32628,
+      "bounds_utm": [
+        328000.0,
+        3615000.0,
+        334000.0,
+        3621000.0
+      ],
+      "split": "test",
+      "pixel_size_m": 30.0,
+      "note": "Unseen geographic region inside the training source."
+    },
+    {
+      "id": "porto_santo",
+      "name": "Porto Santo island",
+      "source_id": "madeira_copernicus_glo30",
+      "epsg": 32628,
+      "bounds_utm": [
+        370000.0,
+        3655000.0,
+        376000.0,
+        3661000.0
+      ],
+      "split": "test_unseen",
+      "pixel_size_m": 30.0,
+      "note": "Separate island ~50 km away, unseen geography, lower relief."
+    },
+    {
+      "id": "lisbon_nw",
+      "name": "Lisbon north-west hills",
+      "source_id": "lisbon_eudem_v11",
+      "epsg": 32629,
+      "bounds_utm": [
+        474000.0,
+        4294000.0,
+        480000.0,
+        4300000.0
+      ],
+      "split": "test_source",
+      "pixel_size_m": 30.0,
+      "note": "Different elevation source and UTM zone (EU-DEM 25 m resampled to 30 m)."
+    }
+  ]
+}

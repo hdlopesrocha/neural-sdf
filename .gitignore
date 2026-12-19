@@ -1,0 +1,38 @@
+# Build outputs
+build/
+bin/
+*.o
+*.d
+*.spv
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+
+# Generated datasets, checkpoints, model files and benchmark outputs.
+# Large data live under datasets/cache/ and results/; docs PDFs are tracked
+# only if explicitly added (they are generated but small).
+datasets/cache/
+datasets/tmp/
+results/
+logs/
+*.npz
+*.npy
+*.tslm
+*.tslh
+*.tslo
+*.ckpt
+*.pt
+*.pth
+
+# Landscape renderer intermediate outputs
+*.ppm
+
+# Editor/OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+tests/python/fixtures/

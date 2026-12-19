@@ -1,0 +1,55 @@
+{
+  "name": "topology_cave",
+  "sample_seed": 3,
+  "n_surface": 3500,
+  "n_near": 2000,
+  "n_uniform": 1200,
+  "n_interior": 800,
+  "n_exterior": 800,
+  "topology_dims": [
+    48,
+    24,
+    40
+  ],
+  "val_split_x": 16.5,
+  "variants": [
+    {
+      "name": "full",
+      "neural": {
+        "fourier": {
+          "num_frequencies": 5
+        },
+        "mlp": {
+          "width": 64,
+          "depth_hidden": 3,
+          "activation": "silu"
+        }
+      },
+      "steps": 750,
+      "lr": 0.008,
+      "batch_size": 1024,
+      "lambda_eikonal": 0.06,
+      "lambda_normal": 0.04,
+      "seed": 101
+    },
+    {
+      "name": "compressed",
+      "neural": {
+        "fourier": {
+          "num_frequencies": 2
+        },
+        "mlp": {
+          "width": 16,
+          "depth_hidden": 1,
+          "activation": "silu"
+        }
+      },
+      "steps": 280,
+      "lr": 0.006,
+      "batch_size": 512,
+      "lambda_eikonal": 0.06,
+      "lambda_normal": 0.04,
+      "seed": 102
+    }
+  ]
+}

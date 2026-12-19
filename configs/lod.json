@@ -1,0 +1,30 @@
+{
+  "name": "lod",
+  "region": "madeira_central",
+  "teacher_run": null,
+  "sample_seed": 1,
+  "val_box_local": [
+    2550.0,
+    2550.0,
+    3450.0,
+    3450.0
+  ],
+  "lod": {
+    "seed": 0,
+    "topology_dims": [
+      12,
+      6,
+      12
+    ],
+    "feature_columns": 1400,
+    "octree_levels": [
+      0,
+      2
+    ],
+    "octree_max_depth": 3,
+    "octree_budget": 500,
+    "octree_error_threshold": 2.0,
+    "octree_min_leaf": 75.0,
+    "batch_size": 512
+  }
+}

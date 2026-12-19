@@ -1,0 +1,376 @@
+{
+  "name": "benchmark_full",
+  "stages": [
+    "baseline",
+    "grammar",
+    "hybrid",
+    "active",
+    "cave",
+    "evolution",
+    "discovery",
+    "lod",
+    "native",
+    "studio"
+  ],
+  "baseline": {
+    "name": "baseline_neural",
+    "region": "madeira_central",
+    "seed": 0,
+    "sample_seed": 1,
+    "val_box_local": [
+      2550.0,
+      2550.0,
+      3450.0,
+      3450.0
+    ],
+    "neural": {
+      "encoding": "fourier",
+      "fourier": {
+        "num_frequencies": 6,
+        "include_input": true,
+        "sigma": 1.0,
+        "axis_aligned": false,
+        "seed": 0
+      },
+      "mlp": {
+        "width": 64,
+        "depth_hidden": 3,
+        "activation": "silu",
+        "final_scale": 1.0
+      },
+      "seed": 0
+    },
+    "loss": {
+      "lambda_sdf": 1.0,
+      "lambda_eikonal": 0.1,
+      "lambda_normal": 0.1,
+      "distance_scale": 100.0
+    },
+    "training": {
+      "steps": 1400,
+      "batch_size": 2048,
+      "lr": 0.01,
+      "lr_final_factor": 0.05,
+      "schedule": "cosine",
+      "weight_decay": 0.0001,
+      "grad_clip": 20.0,
+      "decay_start_fraction": 0.15,
+      "eval_every": 100,
+      "early_stopping_patience": 10,
+      "log_every": 200
+    },
+    "sampling": {
+      "strategy": "mixed",
+      "mixture": {
+        "uniform": 0.4,
+        "surface": 0.25,
+        "error": 0.2,
+        "uncertainty": 0.1,
+        "feature": 0.05
+      },
+      "error_power": 2.0
+    },
+    "topology_dims": [
+      12,
+      6,
+      12
+    ],
+    "eval_columns": 1000,
+    "feature_columns": 1000,
+    "include_chamfer": true,
+    "cross_region": true
+  },
+  "grammar": {
+    "name": "grammar_fit",
+    "region": "madeira_central",
+    "seed": 0,
+    "sample_seed": 1,
+    "val_box_local": [
+      2550.0,
+      2550.0,
+      3450.0,
+      3450.0
+    ],
+    "builder": {
+      "n_ridges": 3,
+      "n_valleys": 2,
+      "patch_grid": [
+        5,
+        5
+      ],
+      "use_channels": true,
+      "smooth_k_ridge": 40.0,
+      "smooth_k_valley": 25.0,
+      "smooth_k_patch": 60.0,
+      "seed": 0
+    },
+    "fit_steps": 300,
+    "fit_points": 6000,
+    "fit_lr": 0.06,
+    "lr_final_factor": 0.05,
+    "eval_every": 60,
+    "topology_dims": [
+      12,
+      6,
+      12
+    ],
+    "eval_columns": 1000,
+    "feature_columns": 1000,
+    "include_chamfer": true
+  },
+  "hybrid": {
+    "name": "hybrid",
+    "region": "madeira_central",
+    "seed": 0,
+    "sample_seed": 1,
+    "val_box_local": [
+      2550.0,
+      2550.0,
+      3450.0,
+      3450.0
+    ],
+    "graph_path": null,
+    "builder": {
+      "n_ridges": 3,
+      "n_valleys": 2,
+      "patch_grid": [
+        5,
+        5
+      ],
+      "use_channels": true,
+      "seed": 0
+    },
+    "residual_amplitude_m": 25.0,
+    "neural": {
+      "encoding": "fourier",
+      "fourier": {
+        "num_frequencies": 5,
+        "include_input": true,
+        "sigma": 1.0,
+        "axis_aligned": false,
+        "seed": 0
+      },
+      "mlp": {
+        "width": 48,
+        "depth_hidden": 3,
+        "activation": "silu",
+        "final_scale": 1.0
+      },
+      "seed": 1
+    },
+    "loss": {
+      "lambda_sdf": 1.0,
+      "lambda_eikonal": 0.1,
+      "lambda_normal": 0.08,
+      "lambda_residual_amp": 0.02,
+      "distance_scale": 100.0
+    },
+    "training": {
+      "steps": 650,
+      "batch_size": 1024,
+      "lr": 0.008,
+      "lr_final_factor": 0.05,
+      "schedule": "cosine",
+      "weight_decay": 0.0001,
+      "grad_clip": 20.0,
+      "decay_start_fraction": 0.15,
+      "eval_every": 100,
+      "early_stopping_patience": 10,
+      "log_every": 150
+    },
+    "sampling": {
+      "strategy": "mixed",
+      "mixture": {
+        "uniform": 0.4,
+        "surface": 0.25,
+        "error": 0.2,
+        "uncertainty": 0.1,
+        "feature": 0.05
+      },
+      "error_power": 2.0
+    },
+    "topology_dims": [
+      12,
+      6,
+      12
+    ],
+    "eval_columns": 1000,
+    "feature_columns": 1000,
+    "include_chamfer": true
+  },
+  "active": {
+    "name": "active_learning",
+    "region": "madeira_central",
+    "sample_seed": 21,
+    "val_box_local": [
+      2550.0,
+      2550.0,
+      3450.0,
+      3450.0
+    ],
+    "counts": {
+      "surface": 4200,
+      "near": 2200,
+      "interior": 800,
+      "exterior": 800,
+      "uniform": 700
+    },
+    "val_counts": {
+      "surface": 700,
+      "near": 400,
+      "interior": 200,
+      "exterior": 200,
+      "uniform": 150
+    },
+    "comparison": {
+      "total_steps": 480,
+      "rounds": 6,
+      "batch_size": 1024,
+      "lr": 0.008,
+      "seed": 0,
+      "coverage_cell_m": 300.0,
+      "coverage_min_per_cell": 1,
+      "neural": {
+        "encoding": "fourier",
+        "fourier": {
+          "num_frequencies": 5,
+          "include_input": true,
+          "sigma": 1.0,
+          "axis_aligned": false,
+          "seed": 0
+        },
+        "mlp": {
+          "width": 48,
+          "depth_hidden": 3,
+          "activation": "silu",
+          "final_scale": 1.0
+        },
+        "seed": 4
+      }
+    }
+  },
+  "cave": {
+    "name": "topology_cave",
+    "sample_seed": 3,
+    "n_surface": 3500,
+    "n_near": 2000,
+    "n_uniform": 1200,
+    "n_interior": 800,
+    "n_exterior": 800,
+    "topology_dims": [
+      48,
+      24,
+      40
+    ],
+    "val_split_x": 16.5,
+    "variants": [
+      {
+        "name": "full",
+        "neural": {
+          "fourier": {
+            "num_frequencies": 5
+          },
+          "mlp": {
+            "width": 64,
+            "depth_hidden": 3,
+            "activation": "silu"
+          }
+        },
+        "steps": 750,
+        "lr": 0.008,
+        "batch_size": 1024,
+        "lambda_eikonal": 0.06,
+        "lambda_normal": 0.04,
+        "seed": 101
+      },
+      {
+        "name": "compressed",
+        "neural": {
+          "fourier": {
+            "num_frequencies": 2
+          },
+          "mlp": {
+            "width": 16,
+            "depth_hidden": 1,
+            "activation": "silu"
+          }
+        },
+        "steps": 280,
+        "lr": 0.006,
+        "batch_size": 512,
+        "lambda_eikonal": 0.06,
+        "lambda_normal": 0.04,
+        "seed": 102
+      }
+    ]
+  },
+  "evolution": {
+    "name": "evolution_small",
+    "region": "madeira_central",
+    "seed": 7,
+    "population_size": 6,
+    "generations": 3,
+    "elitism": 1,
+    "mutation_rate": 0.7,
+    "crossover_rate": 0.3,
+    "val_box_local": [
+      2550.0,
+      2550.0,
+      3450.0,
+      3450.0
+    ],
+    "sample_cache_tag": "evolution_small",
+    "graph_fit_steps": 45,
+    "graph_fit_points": 450,
+    "graph_fit_lr": 0.06,
+    "topology_dims": [
+      12,
+      6,
+      12
+    ],
+    "limits": {
+      "max_graph_nodes": 48,
+      "max_graph_parameters": 350
+    },
+    "objectives": [
+      "val_mae_m",
+      "topology_violations",
+      "graph_nodes",
+      "serialized_kb",
+      "inference_us_per_point",
+      "constraint_violations"
+    ]
+  },
+  "discovery": {
+    "min_occurrences": 2,
+    "max_pattern_nodes": 6,
+    "max_macros": 6,
+    "preservation_tolerance_m": 1e-06
+  },
+  "lod": {
+    "lod": {
+      "seed": 0,
+      "topology_dims": [
+        12,
+        6,
+        12
+      ],
+      "feature_columns": 1400,
+      "octree_levels": [
+        0,
+        2
+      ],
+      "octree_max_depth": 3,
+      "octree_budget": 500,
+      "octree_error_threshold": 2.0,
+      "octree_min_leaf": 75.0,
+      "batch_size": 512
+    }
+  },
+  "native": {
+    "device_name": "RADV",
+    "points": 4096,
+    "octree_budget": 500,
+    "march_rays": 12
+  }
+}

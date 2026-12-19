@@ -1,0 +1,80 @@
+{
+  "name": "hybrid",
+  "region": "madeira_central",
+  "seed": 0,
+  "sample_seed": 1,
+  "val_box_local": [
+    2550.0,
+    2550.0,
+    3450.0,
+    3450.0
+  ],
+  "graph_path": null,
+  "builder": {
+    "n_ridges": 3,
+    "n_valleys": 2,
+    "patch_grid": [
+      5,
+      5
+    ],
+    "use_channels": true,
+    "seed": 0
+  },
+  "residual_amplitude_m": 25.0,
+  "neural": {
+    "encoding": "fourier",
+    "fourier": {
+      "num_frequencies": 5,
+      "include_input": true,
+      "sigma": 1.0,
+      "axis_aligned": false,
+      "seed": 0
+    },
+    "mlp": {
+      "width": 48,
+      "depth_hidden": 3,
+      "activation": "silu",
+      "final_scale": 1.0
+    },
+    "seed": 1
+  },
+  "loss": {
+    "lambda_sdf": 1.0,
+    "lambda_eikonal": 0.1,
+    "lambda_normal": 0.08,
+    "lambda_residual_amp": 0.02,
+    "distance_scale": 100.0
+  },
+  "training": {
+    "steps": 650,
+    "batch_size": 1024,
+    "lr": 0.008,
+    "lr_final_factor": 0.05,
+    "schedule": "cosine",
+    "weight_decay": 0.0001,
+    "grad_clip": 20.0,
+    "decay_start_fraction": 0.15,
+    "eval_every": 100,
+    "early_stopping_patience": 10,
+    "log_every": 150
+  },
+  "sampling": {
+    "strategy": "mixed",
+    "mixture": {
+      "uniform": 0.4,
+      "surface": 0.25,
+      "error": 0.2,
+      "uncertainty": 0.1,
+      "feature": 0.05
+    },
+    "error_power": 2.0
+  },
+  "topology_dims": [
+    12,
+    6,
+    12
+  ],
+  "eval_columns": 1000,
+  "feature_columns": 1000,
+  "include_chamfer": true
+}

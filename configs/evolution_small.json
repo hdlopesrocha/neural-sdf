@@ -1,0 +1,37 @@
+{
+  "name": "evolution_small",
+  "region": "madeira_central",
+  "seed": 7,
+  "population_size": 6,
+  "generations": 3,
+  "elitism": 1,
+  "mutation_rate": 0.7,
+  "crossover_rate": 0.3,
+  "val_box_local": [
+    2550.0,
+    2550.0,
+    3450.0,
+    3450.0
+  ],
+  "sample_cache_tag": "evolution_small",
+  "graph_fit_steps": 45,
+  "graph_fit_points": 450,
+  "graph_fit_lr": 0.06,
+  "topology_dims": [
+    12,
+    6,
+    12
+  ],
+  "limits": {
+    "max_graph_nodes": 48,
+    "max_graph_parameters": 350
+  },
+  "objectives": [
+    "val_mae_m",
+    "topology_violations",
+    "graph_nodes",
+    "serialized_kb",
+    "inference_us_per_point",
+    "constraint_violations"
+  ]
+}
