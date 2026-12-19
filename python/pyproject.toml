@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "terrain-learning"
+version = "0.1.0"
+description = "Machine learning of compact signed-distance representations of real-world terrain"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+# PyTorch is optional: the project ships a complete NumPy (CPU) autodiff
+# engine so training works without torch, CUDA or ROCm.
+torch = ["torch>=2.0"]
+# Interactive studio shell (the CLI and offscreen renderer need no GUI toolkit).
+gui = ["PyQt6"]
+
+[project.scripts]
+terrain-learning = "terrain_learning.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["terrain_learning*"]

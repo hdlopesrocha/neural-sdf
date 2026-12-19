@@ -1,0 +1,433 @@
+"""TSLM portable model format: manifest JSON + aligned binary blocks + SHA-256.
+
+File layout (little-endian):
+  0   4   magic "TSLM"
+  4   4   uint32 format version (1)
+  8   4   uint32 flags (0)
+  12  4   uint32 manifest_json_length
+  16  8   uint64 created_unix_seconds
+  24  N   manifest JSON (UTF-8)
+  ...     zero padding to the next 16-byte boundary
+  ...     binary blocks, each starting at the offset listed in the manifest
+          (all offsets 16-byte aligned, all payloads little-endian)
+  end-32  32-byte SHA-256 of every preceding byte
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import hashlib
+import json
+import struct
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+MAGIC = b"TSLM"
+FORMAT_VERSION = 1
+FILE_HEADER = struct.Struct("<4sIIIQ")  # 24 bytes
+
+
+def _align16(n: int) -> int:
+    return (n + 15) & ~15
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class BlockWriter:
+    def __init__(self) -> None:
+        self._blocks: list[dict[str, Any]] = []
+
+    def add(self, name: str, array: np.ndarray, dtype: str = "float32") -> dict[str, Any]:
+        arr = np.asarray(array)
+        if dtype == "float32":
+            payload = arr.astype("<f4", copy=False).tobytes()
+        elif dtype == "int32":
+            payload = arr.astype("<i4", copy=False).tobytes()
+        elif dtype == "uint8":
+            payload = arr.astype("u1", copy=False).tobytes()
+        else:
+            raise ValueError(dtype)
+        entry = {"name": name, "dtype": dtype, "shape": list(arr.shape), "nbytes": len(payload), "payload": payload}
+        self._blocks.append(entry)
+        return entry
+
+    def entries(self) -> list[dict[str, Any]]:
+        return self._blocks
+
+
+def write_tslm(path: str | Path, manifest: dict[str, Any], blocks: list[tuple[str, np.ndarray, str]]) -> Path:
+    """Write a TSLM file and return its path.  The manifest is augmented with
+    block offsets, per-block SHA-256 and the final file checksum."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    writer = BlockWriter()
+    for name, arr, dtype in blocks:
+        writer.add(name, arr, dtype)
+    entries = writer.entries()
+    manifest = json.loads(json.dumps(manifest))
+    manifest["format"] = "TSLM"
+    manifest["format_version"] = FORMAT_VERSION
+    created = int(manifest.get("created_unix", time.time()))
+    manifest["created_unix"] = created
+    manifest["blocks"] = []
+    data_start = 0
+    # Iterate layout to a fixed point: block offsets depend on the manifest
+    # length (which contains the offsets).
+    for _ in range(10):
+        manifest_bytes = json.dumps(manifest, indent=1).encode("utf-8")
+        new_start = _align16(FILE_HEADER.size + len(manifest_bytes))
+        off = new_start
+        descr = []
+        for e in entries:
+            descr.append({
+                "name": e["name"], "dtype": e["dtype"], "shape": e["shape"],
+                "offset": off, "nbytes": e["nbytes"], "sha256": _sha256(e["payload"]),
+            })
+            off = _align16(off + e["nbytes"])
+        manifest["blocks"] = descr
+        if new_start == data_start:
+            break
+        data_start = new_start
+    manifest_bytes = json.dumps(manifest, indent=1).encode("utf-8")
+    # Final verification of the fixed point (raise instead of writing a bad file).
+    check_start = _align16(FILE_HEADER.size + len(manifest_bytes))
+    if check_start != data_start or (manifest["blocks"] and manifest["blocks"][0]["offset"] != check_start):
+        raise RuntimeError("TSLM layout did not converge")
+    out = bytearray()
+    out += FILE_HEADER.pack(MAGIC, FORMAT_VERSION, int(manifest.get("flags", 0)), len(manifest_bytes), created)
+    out += manifest_bytes
+    out += b"\x00" * (data_start - len(out))
+    for d, e in zip(manifest["blocks"], entries):
+        assert len(out) == d["offset"], (len(out), d["offset"])
+        out += e["payload"]
+        out += b"\x00" * (_align16(len(out)) - len(out))
+    digest = hashlib.sha256(bytes(out)).digest()
+    out += digest
+    manifest["checksums"] = {"file_sha256": digest.hex(), "algorithm": "SHA-256 over all bytes before the trailing digest"}
+    p.write_bytes(bytes(out))
+    return p
+
+
+def read_tslm_raw(path: str | Path, verify: bool = True) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    raw = Path(path).read_bytes()
+    if len(raw) < FILE_HEADER.size + 32:
+        raise ValueError("TSLM file too small")
+    magic, version, flags, header_len, created = FILE_HEADER.unpack_from(raw, 0)
+    if magic != MAGIC:
+        raise ValueError("bad TSLM magic")
+    if version != FORMAT_VERSION:
+        raise ValueError(f"unsupported TSLM version {version}")
+    if verify:
+        if hashlib.sha256(raw[:-32]).digest() != raw[-32:]:
+            raise ValueError("TSLM file checksum mismatch")
+    manifest = json.loads(raw[FILE_HEADER.size:FILE_HEADER.size + header_len].decode("utf-8"))
+    blocks: dict[str, np.ndarray] = {}
+    end = len(raw) - 32
+    for b in manifest.get("blocks", []):
+        off = int(b["offset"]); n = int(b["nbytes"])
+        if off % 16 != 0 or off < FILE_HEADER.size + header_len or off + n > end:
+            raise ValueError(f"invalid block layout for {b.get('name')}")
+        payload = raw[off:off + n]
+        if verify and _sha256(payload) != b["sha256"]:
+            raise ValueError(f"block checksum mismatch: {b.get('name')}")
+        dt = {"float32": "<f4", "int32": "<i4", "uint8": "u1"}[b["dtype"]]
+        blocks[b["name"]] = np.frombuffer(payload, dtype=dt).reshape(b["shape"]).copy()
+    return manifest, blocks
+
+
+def read_manifest(path: str | Path, verify: bool = False) -> dict[str, Any]:
+    manifest, _ = read_tslm_raw(path, verify=verify)
+    return manifest
+
+
+# ---------------------------------------------------------------------------
+# Independent reference evaluator (operates only on the TSLM file contents)
+# ---------------------------------------------------------------------------
+
+def _activation_np(x: np.ndarray, name: str) -> np.ndarray:
+    if name == "silu":
+        return x / (1.0 + np.exp(-np.clip(x, -60.0, 60.0)))
+    if name == "tanh":
+        return np.tanh(x)
+    if name == "relu":
+        return np.maximum(x, 0.0)
+    if name == "sine":
+        return np.sin(x)
+    if name == "sigmoid":
+        return 1.0 / (1.0 + np.exp(-np.clip(x, -60.0, 60.0)))
+    if name == "softplus":
+        return np.log1p(np.exp(-np.abs(x))) + np.maximum(x, 0.0)
+    raise ValueError(name)
+
+
+def eval_neural_from_manifest(manifest: dict[str, Any], blocks: dict[str, np.ndarray],
+                              points: np.ndarray) -> np.ndarray:
+    """Evaluate the neural part of a TSLM model using float32-stored weights
+    (the same weights the C++ runtime reads)."""
+    neural = manifest.get("neural")
+    if neural is None:
+        raise ValueError("model has no neural component")
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    bmin = np.asarray(manifest["bounds_min"], dtype=np.float64)
+    bmax = np.asarray(manifest["bounds_max"], dtype=np.float64)
+    center = 0.5 * (bmin + bmax)
+    half = 0.5 * (bmax - bmin)
+    q = (pts - center) / half
+    enc = neural["encoding"]
+    parts = []
+    if enc in ("fourier", "fourier_hash"):
+        f = neural["fourier"]
+        W = blocks["encoding.fourier.weight"].astype(np.float64)
+        if f.get("include_input", True):
+            parts.append(q)
+        if W.shape[0] > 0:
+            proj = q @ W.T
+            parts.append(np.sin(proj))
+            parts.append(np.cos(proj))
+    if enc in ("hash", "fourier_hash"):
+        h = neural["hash"]
+        table = blocks["hash.table"].astype(np.float64)
+        table_size = int(h["table_size"])
+        corners = np.array([[0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1],
+                            [1, 0, 0], [1, 0, 1], [1, 1, 0], [1, 1, 1]], dtype=np.int64)
+        p1, p2, p3 = np.uint64(1), np.uint64(2654435761), np.uint64(805459861)
+        for res in h["resolutions"]:
+            s = q * float(res)
+            i0 = np.floor(s).astype(np.int64)
+            f = s - i0
+            fx, fy, fz = f[:, 0], f[:, 1], f[:, 2]
+            out = np.zeros((q.shape[0], table.shape[1]), dtype=np.float64)
+            for c in range(8):
+                ix = i0[:, 0] + corners[c, 0]
+                iy = i0[:, 1] + corners[c, 1]
+                iz = i0[:, 2] + corners[c, 2]
+                wx = fx if corners[c, 0] else (1.0 - fx)
+                wy = fy if corners[c, 1] else (1.0 - fy)
+                wz = fz if corners[c, 2] else (1.0 - fz)
+                w = wx * wy * wz
+                idx = (((ix.astype(np.uint64) * p1) ^ (iy.astype(np.uint64) * p2) ^
+                        (iz.astype(np.uint64) * p3)) % np.uint64(table_size)).astype(np.int64)
+                out += table[idx] * w[:, None]
+            parts.append(out)
+    if enc == "none":
+        parts.append(q)
+    hvec = np.concatenate(parts, axis=-1) if len(parts) > 1 else parts[0]
+    act = neural["mlp"]["activation"]
+    n_layers = len(neural["mlp"]["layers"])
+    for i, layer in enumerate(neural["mlp"]["layers"]):
+        W = blocks[layer["weight_block"]].astype(np.float64)
+        b = blocks[layer["bias_block"]].astype(np.float64)
+        hvec = hvec @ W + b
+        if i < n_layers - 1:
+            hvec = _activation_np(hvec, act)
+    d = hvec.reshape(-1)
+    residual = neural.get("residual") or {}
+    if residual.get("enabled", False):
+        amp = float(residual.get("amplitude", 0.0))
+        if amp > 0:
+            d = amp * np.tanh(d / amp)
+    return d
+
+
+def eval_tslm(path_or_manifest, points: np.ndarray, blocks: dict[str, np.ndarray] | None = None) -> np.ndarray:
+    """Evaluate any TSLM model file (neural_mlp, symbolic_graph, hybrid) on
+    local metric points.  For hybrid, graph base + neural residual."""
+    if isinstance(path_or_manifest, (str, Path)):
+        manifest, blocks = read_tslm_raw(path_or_manifest, verify=True)
+    else:
+        manifest = path_or_manifest
+        if blocks is None:
+            raise ValueError("blocks required with a manifest dict")
+    kind = manifest["kind"]
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    if kind == "neural_mlp":
+        return eval_neural_from_manifest(manifest, blocks, pts)
+    if kind == "symbolic_graph":
+        from ..grammar.evaluate import eval_graph_dict
+        return eval_graph_dict(manifest["graph"], pts)
+    if kind == "hybrid":
+        from ..grammar.evaluate import eval_graph_dict
+        base = eval_graph_dict(manifest["graph"], pts)
+        res = eval_neural_from_manifest(manifest, blocks, pts)
+        return base + res
+    raise ValueError(f"unsupported TSLM model kind: {kind}")
+
+
+def _neural_manifest_and_blocks(model, model_id: str | None = None):
+    cfg = model.config
+    blocks: list[tuple[str, np.ndarray, str]] = []
+    neural: dict[str, Any] = {"encoding": cfg.encoding, "input_dim": 3, "encoding_dim": cfg.encoding_dim()}
+    if model.fourier is not None:
+        blocks.append(("encoding.fourier.weight", model.fourier.weight.astype(np.float32), "float32"))
+        neural["fourier"] = {
+            "num_frequencies": model.fourier.num_frequencies,
+            "include_input": model.fourier.include_input,
+            "weight_block": "encoding.fourier.weight",
+            "weight_shape": [int(model.fourier.weight.shape[0]), 3],
+        }
+    if model.hash is not None:
+        h = model.hash
+        blocks.append(("hash.table", h.table.data.astype(np.float32), "float32"))
+        neural["hash"] = {
+            "num_levels": h.num_levels, "base_resolution": h.base_resolution,
+            "max_resolution": h.max_resolution, "features_per_level": h.features_per_level,
+            "table_size": h.table_size, "resolutions": [float(r) for r in h.resolutions],
+            "table_block": "hash.table",
+        }
+    layers = []
+    state = model.param_state()
+    for i in range(len(model.mlp.layers)):
+        wk = f"mlp.layer{i}.W"; bk = f"mlp.layer{i}.b"
+        W = state[wk]; b = state[bk]
+        blocks.append((wk, W.astype(np.float32), "float32"))
+        blocks.append((bk, b.astype(np.float32), "float32"))
+        layers.append({"in": int(W.shape[0]), "out": int(W.shape[1]), "weight_block": wk, "bias_block": bk})
+    neural["mlp"] = {"activation": cfg.activation, "layers": layers}
+    neural["residual"] = {"enabled": bool(model.amplitude is not None),
+                          "amplitude": float(model.amplitude) if model.amplitude is not None else None}
+    return neural, blocks
+
+
+def build_neural_manifest(model, model_id: str, extra: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[tuple[str, np.ndarray, str]]]:
+    """Build (manifest, blocks) for a NeuralSdf (kind neural_mlp)."""
+    neural, blocks = _neural_manifest_and_blocks(model, model_id)
+    manifest: dict[str, Any] = {
+        "format": "TSLM", "format_version": FORMAT_VERSION,
+        "model_id": model_id,
+        "created_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "units": "metres",
+        "sign_convention": "negative inside solid, zero on surface, positive outside",
+        "coordinate_frame": "local metric frame: x east, y up, z south (metres); q = (p - center) / half_extent",
+        "bounds_min": model.bounds_min.tolist(), "bounds_max": model.bounds_max.tolist(),
+        "center": model.center.tolist(), "half_extent": model.half_extent.tolist(),
+        "kind": "neural_mlp",
+        "neural": neural,
+        "graph": None,
+        "lipschitz": {
+            "type": "validated_analytic_bound",
+            "value": float(model.analytic_lipschitz_bound()),
+            "method": "product of weight spectral norms, activation derivative bound and encoding gradient bound, converted to physical metres; conservative upper bound on ||grad D||",
+            "guaranteed": True,
+            "note": "valid upper bound for exact arithmetic; float32 rounding is covered by the runtime's 1.001 safety factor",
+        },
+        "uncertainty": {
+            "type": "empirical", "value": None, "guaranteed_error_bound": False,
+            "note": "No empirical uncertainty estimate is stored unless provided; empirical uncertainty is never a guaranteed error bound.",
+        },
+        "error_metadata": {"validated_error_bound_m": None,
+                           "note": "no proven global error bound is claimed for learned fields"},
+        "lod_levels": [],
+        "checksums": {},
+    }
+    if extra:
+        for k, v in extra.items():
+            manifest[k] = v
+    return manifest, blocks
+
+
+def export_neural_sdf(model, path: str | Path, model_id: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    manifest, blocks = build_neural_manifest(model, model_id, extra)
+    write_tslm(path, manifest, blocks)
+    return read_manifest(path)
+
+
+# ---------------------------------------------------------------------------
+# Symbolic and hybrid exports
+# ---------------------------------------------------------------------------
+
+def _expanded_graph_dict(graph, library=None):
+    g = graph.expand_macros(library) if (library is not None and graph.macro_names()) else graph
+    return g.to_dict(), g
+
+
+def export_symbolic_model(model, path: str | Path, model_id: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    graph_dict, g = _expanded_graph_dict(model.graph)
+    lip, _ = g.infer_lipschitz()
+    manifest: dict[str, Any] = {
+        "format": "TSLM", "format_version": FORMAT_VERSION,
+        "model_id": model_id,
+        "created_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "units": "metres",
+        "sign_convention": "negative inside solid, zero on surface, positive outside",
+        "coordinate_frame": "local metric frame: x east, y up, z south (metres)",
+        "bounds_min": model.bounds_min.tolist(), "bounds_max": model.bounds_max.tolist(),
+        "center": model.center.tolist(), "half_extent": model.half_extent.tolist(),
+        "kind": "symbolic_graph",
+        "neural": None,
+        "graph": graph_dict,
+        "lipschitz": {
+            "type": "conservative_operator_bound", "value": float(lip), "guaranteed": False,
+            "method": "operator-rule propagation over the SDF graph",
+            "note": "graph bound is conservative for exact primitives; terrain primitives (patch/ridge/valley/channel) are approximate SDFs, so the runtime treats this bound as unvalidated",
+        },
+        "uncertainty": {"type": "empirical", "value": None, "guaranteed_error_bound": False,
+                        "note": "no empirical uncertainty stored"},
+        "error_metadata": {"validated_error_bound_m": None},
+        "lod_levels": [],
+        "macro_refs": list(getattr(model, "macro_refs", [])),
+        "checksums": {},
+    }
+    if extra:
+        manifest.update(extra)
+    write_tslm(path, manifest, [])
+    return read_manifest(path)
+
+
+def export_hybrid_model(model, path: str | Path, model_id: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    base = model.base
+    residual = model.residual
+    graph_dict, g = _expanded_graph_dict(base.graph)
+    neural, blocks = _neural_manifest_and_blocks(residual, model_id)
+    base_lip, _ = g.infer_lipschitz()
+    res_lip = float(residual.analytic_lipschitz_bound())
+    manifest: dict[str, Any] = {
+        "format": "TSLM", "format_version": FORMAT_VERSION,
+        "model_id": model_id,
+        "created_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "units": "metres",
+        "sign_convention": "negative inside solid, zero on surface, positive outside",
+        "coordinate_frame": "local metric frame: x east, y up, z south (metres); q = (p - center)/half_extent",
+        "bounds_min": model.bounds_min.tolist(), "bounds_max": model.bounds_max.tolist(),
+        "center": model.center.tolist(), "half_extent": model.half_extent.tolist(),
+        "kind": "hybrid",
+        "neural": neural,
+        "graph": graph_dict,
+        "residual": {
+            "formula": "D_final(p) = D_base(p) + R_theta(p), |R_theta(p)| <= amplitude",
+            "amplitude_m": float(residual.amplitude or 0.0),
+            "base": "symbolic_graph",
+        },
+        "lipschitz": {
+            "type": "mixed_bound", "value": float(base_lip + res_lip), "guaranteed": False,
+            "components": {"base_graph_operator_bound": float(base_lip), "residual_analytic_bound": res_lip},
+            "method": "sum of residual analytic Lipschitz bound and graph operator bound",
+            "note": "the residual component is a validated analytic bound; the graph component uses conservative operator rules with approximate terrain primitives, so the combined bound is not claimed as fully validated",
+        },
+        "uncertainty": {"type": "empirical", "value": None, "guaranteed_error_bound": False,
+                        "note": "empirical uncertainty is not a guaranteed error bound"},
+        "error_metadata": {"validated_error_bound_m": None},
+        "lod_levels": [],
+        "macro_refs": list(getattr(base, "macro_refs", [])),
+        "checksums": {},
+    }
+    if extra:
+        manifest.update(extra)
+    write_tslm(path, manifest, blocks)
+    return read_manifest(path)
+
+
+def export_model(model, path: str | Path, model_id: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Dispatch export by model kind: neural_mlp, symbolic_graph or hybrid."""
+    kind = getattr(model, "kind", None)
+    if kind == "neural_mlp" or (kind is None and hasattr(model, "mlp")):
+        return export_neural_sdf(model, path, model_id, extra)
+    if kind == "symbolic_graph":
+        return export_symbolic_model(model, path, model_id, extra)
+    if kind == "hybrid":
+        return export_hybrid_model(model, path, model_id, extra)
+    raise ValueError(f"cannot export model of kind {kind!r}")
