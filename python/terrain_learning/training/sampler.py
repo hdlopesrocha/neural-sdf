@@ -24,6 +24,12 @@ class Batch:
     category: np.ndarray | None = None
     feature_weight: np.ndarray | None = None
     curvature_target: np.ndarray | None = None
+    condition_numeric: np.ndarray | None = None
+    condition_valid: np.ndarray | None = None
+    condition_categorical: np.ndarray | None = None
+    condition_categorical_valid: np.ndarray | None = None
+    aux_targets: dict[str, np.ndarray] | None = None
+    aux_masks: dict[str, np.ndarray] | None = None
 
 
 def _normalize(w: np.ndarray) -> np.ndarray:
@@ -210,4 +216,10 @@ class Sampler:
             category=np.asarray(getattr(s, "category", s.target_type)[idx], dtype=str),
             feature_weight=fw,
             curvature_target=np.asarray(getattr(s, "curvature", np.zeros(len(s))))[idx].astype(np.float64) if getattr(s, "curvature", None) is not None else None,
+            condition_numeric=None if getattr(s, "condition_numeric", None) is None else np.asarray(s.condition_numeric)[idx].astype(np.float64),
+            condition_valid=None if getattr(s, "condition_valid", None) is None else np.asarray(s.condition_valid)[idx].astype(bool),
+            condition_categorical=None if getattr(s, "condition_categorical", None) is None else np.asarray(s.condition_categorical)[idx].astype(np.int64),
+            condition_categorical_valid=None if getattr(s, "condition_categorical_valid", None) is None else np.asarray(s.condition_categorical_valid)[idx].astype(bool),
+            aux_targets={k: np.asarray(v)[idx].astype(np.float64) for k, v in dict(getattr(s, "aux_targets", {}) or {}).items()},
+            aux_masks={k: np.asarray(v)[idx].astype(bool) for k, v in dict(getattr(s, "aux_masks", {}) or {}).items()},
         )

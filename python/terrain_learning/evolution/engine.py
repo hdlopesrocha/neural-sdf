@@ -53,6 +53,8 @@ EXTENDED_OBJECTIVE_NAMES = [
     "generalisation_error", "cross_region_generalisation",
     "geological_feature_error", "geological_feature_preservation",
     "gpu_inference_cost", "lod_transition_error", "uncertainty",
+    "naturalness_error", "spectral_consistency_error", "hydrological_consistency_error",
+    "model_memory_kb",
 ]
 SUPPORTED_OBJECTIVES = list(dict.fromkeys(OBJECTIVE_NAMES + EXTENDED_OBJECTIVE_NAMES))
 CALLBACK_OBJECTIVES = ("gpu_inference_cost", "lod_transition_error", "uncertainty")
@@ -263,6 +265,14 @@ class EvolutionEngine:
             value = m.get("lod_transition_error", m.get("lod_transition_error_m"))
         elif name == "uncertainty":
             value = m.get("uncertainty", m.get("uncertainty_m"))
+        elif name == "naturalness_error":
+            value = m.get("naturalness_error")
+        elif name == "spectral_consistency_error":
+            value = m.get("spectral_consistency_error")
+        elif name == "hydrological_consistency_error":
+            value = m.get("hydrological_consistency_error")
+        elif name == "model_memory_kb":
+            value = m.get("model_memory_kb", float(m.get("parameter_count", 0)) * 4.0 / 1024.0)
         else:
             raise ValueError(f"unsupported objective: {name}")
         if value is None:
@@ -298,7 +308,12 @@ class EvolutionEngine:
             "gpu_inference_cost": m.get("gpu_inference_cost", m.get("gpu_inference_cost_us")),
             "lod_transition_error": m.get("lod_transition_error", m.get("lod_transition_error_m")),
             "uncertainty": m.get("uncertainty", m.get("uncertainty_m")),
+            "naturalness_error": m.get("naturalness_error"),
+            "spectral_consistency_error": m.get("spectral_consistency_error"),
+            "hydrological_consistency_error": m.get("hydrological_consistency_error"),
+            "model_memory_kb": float(m.get("parameter_count", 0)) * 4.0 / 1024.0,
         })
+        m["model_memory_kb"] = all_metrics["model_memory_kb"]
         m["objectives"] = all_metrics
         m["objective_vector"] = [self._resolve_objective_value(name, m, genome) for name in self.objectives]
         m["objective_names"] = list(self.objectives)
@@ -308,6 +323,8 @@ class EvolutionEngine:
             "cross_region_generalisation": "zero-shot weighted MAE on samples from a different geographic region (not trained on it)",
             "geological_feature_error": "1 - critical feature preservation score (ridge/peak/derived water height tolerance)",
             "gpu_inference_cost/lod_transition_error/uncertainty": "only available when engine.set_extra_objective_measure provides them",
+            "naturalness_error/spectral_consistency_error/hydrological_consistency_error": "coarse held-out-block Naturalness Score components; naturalness_error = 1 - mean available core component scores; inspect components independently",
+            "model_memory_kb": "float32 parameter memory estimate = parameter_count * 4 bytes / 1024 (weights only, excludes runtime/octree buffers)",
         }
 
     # ---- data ------------------------------------------------------------
@@ -590,6 +607,20 @@ class EvolutionEngine:
             except Exception as exc:
                 log.warning("LoD transition objective measurement failed: %s", exc)
                 m["lod_transition_error_error"] = str(exc)
+        if any(o in need for o in ("naturalness_error", "spectral_consistency_error", "hydrological_consistency_error")):
+            try:
+                from ..evaluation.objectives import measure_model_naturalness
+                res = measure_model_naturalness(
+                    model, self.region_id,
+                    nx=int(self.cfg.get("naturalness_grid", 12)),
+                    nz=int(self.cfg.get("naturalness_grid", 12)),
+                    include_topology=bool(self.cfg.get("naturalness_topology", False)))
+                m.update({k: v for k, v in res.items() if k != "error"})
+                if "error" in res:
+                    m["naturalness_measurement_note"] = res["error"]
+            except Exception as exc:
+                log.warning("Naturalness objective measurement failed: %s", exc)
+                m["naturalness_measurement_error"] = str(exc)
         if "uncertainty" in need:
             try:
                 if ensemble_models:

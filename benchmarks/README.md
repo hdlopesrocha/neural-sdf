@@ -95,3 +95,21 @@ in the C++ tests (`tests/cpp/tsl_tests.cpp`).
   recorded artefacts into `docs/figures/`.
 - `scripts/import_dgt_lidar.py` is the explicit DGT planning/import CLI; it
   never downloads at startup and requires a local catalogue and explicit size cap.
+
+## Earth System Benchmark (2026-12-19)
+
+`scripts/run_earth_intelligence_benchmark.py` runs the reproducible Earth
+Intelligence benchmark using `configs/earth_benchmark.json` and the
+`configs/earth_*.json` component configurations.  It writes the tracked
+summary to `benchmarks/earth_system_benchmark.json` and the human-readable
+Markdown plus full artefacts under `results/earth_benchmark/`.  Sections: reconstruction/runtime
+summary of the recorded controlled A--G run, multimodal/provenance and
+land--ocean demo (synthetic bathymetry prior, explicitly labelled), NPL
+process simulations and budgets, equal-budget synthetic conditioned/multi-task
+comparison, simulated temporal 4D snapshots, resolution-aware spectral and
+Naturalness components (including real held-out model evaluation), conditional
+VAE generation with a spectral-loss ablation, natural feature discovery,
+geological causal graph interventions, layered subsurface/separate water
+semantics and measured few-shot cross-region adaptation cost.  No external
+data is downloaded; catalogue-only entries and all synthetic/simulated data
+are clearly distinguished from the pre-existing local real DEMs.

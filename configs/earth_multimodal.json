@@ -1,0 +1,31 @@
+{
+  "name": "earth_multimodal",
+  "description": "Multimodal Earth dataset foundation: provenance, conditioning, land-ocean continuous solid field and quality checks. Real local DEMs are measured; bathymetry demo below is explicitly synthetic_prior because no GEBCO/EMODnet files were downloaded.",
+  "region": "madeira_central",
+  "conditioning": {
+    "geomorphology_scale_m": 25.0,
+    "include_geometry": true
+  },
+  "land_ocean_demo": {
+    "bathymetry_source": "synthetic_prior_not_measured_bathymetry",
+    "bathymetry_units": "depth_m",
+    "sea_level_m": 0.0,
+    "intertidal_half_band_m": 2.0,
+    "nearshore_max_depth_m": 120.0,
+    "shelf_max_depth_m": 300.0,
+    "slope_max_depth_m": 2000.0,
+    "grid_size": [
+      48,
+      48
+    ],
+    "pixel_size_m": 50.0
+  },
+  "quality_checks": [
+    "missing_nodata",
+    "invalid_coordinates",
+    "resolution_mismatch",
+    "vertical_reference",
+    "duplicate_conflicts",
+    "spatial_leakage"
+  ]
+}

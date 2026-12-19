@@ -11,25 +11,48 @@ from ..datasets.groundtruth import SampleSet
 from ..datasets.raster import Heightfield
 
 
-def eval_model(model, points: np.ndarray) -> np.ndarray:
-    """Evaluate any model exposing ``eval_numpy`` (NeuralSdf, Hybrid, graph)."""
+def eval_model(model, points: np.ndarray, **condition) -> np.ndarray:
+    """Evaluate any model exposing ``eval_numpy`` (NeuralSdf, Hybrid, graph,
+    conditioned models with optional condition arrays)."""
     pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
     out = np.empty(pts.shape[0], dtype=np.float64)
     chunk = 65536
+    if condition and not getattr(model, "uses_conditioning", False):
+        condition = {}
     for s in range(0, pts.shape[0], chunk):
-        out[s:s + chunk] = np.asarray(model.eval_numpy(pts[s:s + chunk]), dtype=np.float64).reshape(-1)
+        sl = slice(s, min(s + chunk, pts.shape[0]))
+        kw = {}
+        for k, v in condition.items():
+            if v is not None:
+                kw[k] = np.asarray(v)[sl]
+        if kw:
+            out[sl] = np.asarray(model.eval_numpy(pts[sl], **kw), dtype=np.float64).reshape(-1)
+        else:
+            out[sl] = np.asarray(model.eval_numpy(pts[sl]), dtype=np.float64).reshape(-1)
     return out
 
 
-def finite_difference_gradient(model, points: np.ndarray, eps: float) -> np.ndarray:
+def finite_difference_gradient(model, points: np.ndarray, eps: float, **condition) -> np.ndarray:
     """Central-difference spatial gradient of the model field (metres/metre)."""
     pts = np.asarray(points, dtype=np.float64)
     g = np.zeros_like(pts)
     for ax in range(3):
         dq = np.zeros(3)
         dq[ax] = eps
-        g[:, ax] = (eval_model(model, pts + dq) - eval_model(model, pts - dq)) / (2.0 * eps)
+        g[:, ax] = (eval_model(model, pts + dq, **condition) - eval_model(model, pts - dq, **condition)) / (2.0 * eps)
     return g
+
+
+def condition_kwargs_from_samples(samples: SampleSet, idx=None) -> dict[str, np.ndarray]:
+    """Extract optional conditioning columns from a SampleSet (for validation)."""
+    out: dict[str, np.ndarray] = {}
+    for attr, key in (("condition_numeric", "numeric"), ("condition_valid", "valid"),
+                      ("condition_categorical", "categorical"),
+                      ("condition_categorical_valid", "categorical_valid")):
+        arr = getattr(samples, attr, None)
+        if arr is not None:
+            out[key] = arr if idx is None else arr[idx]
+    return out
 
 
 def evaluate_samples(model, samples: SampleSet, max_points: int | None = 20000,
@@ -48,7 +71,8 @@ def evaluate_samples(model, samples: SampleSet, max_points: int | None = 20000,
     valid = w > 0
     if not valid.any():
         raise ValueError("no valid samples for evaluation")
-    pred = eval_model(model, pts)
+    cond_all = condition_kwargs_from_samples(sub) if getattr(model, "uses_conditioning", False) else {}
+    pred = eval_model(model, pts, **cond_all)
     err = (pred - tgt)[valid]
     wv = w[valid]
     out: dict[str, Any] = {
@@ -77,7 +101,8 @@ def evaluate_samples(model, samples: SampleSet, max_points: int | None = 20000,
     sub_n = min(pts.shape[0], 4000)
     gidx = rng.choice(pts.shape[0], size=sub_n, replace=False)
     gpts = pts[gidx]
-    grad = finite_difference_gradient(model, gpts, eps_m)
+    cond_g = condition_kwargs_from_samples(sub, gidx) if cond_all else {}
+    grad = finite_difference_gradient(model, gpts, eps_m, **cond_g)
     gn = np.linalg.norm(grad, axis=1)
     out["grad_norm_mean"] = float(gn.mean())
     out["grad_norm_median"] = float(np.median(gn))

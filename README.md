@@ -90,7 +90,7 @@ PYTHONPATH=python python3 -m terrain_learning studio compare --region madeira_ce
   --models final=results/realism_controlled/model_G_lod_distilled.tslm \
   --extended --lod-boundaries --ray-steps --raymarch-backend vulkan --out-dir renders/studio_ext
 
-# 9. Build the LaTeX reports (includes the five neural_terrain_* reports)
+# 9. Build the LaTeX reports (includes the five neural_terrain_* reports and the Earth Intelligence report)
 make docs
 ```
 
@@ -109,7 +109,7 @@ and GDAL; `glslc` or `glslangValidator` for shaders; `pdflatex` for docs.
 
 ```
 Makefile                     native build, shaders, tests, docs
-configs/                     versioned experiment configurations (JSON)
+configs/                     versioned experiment configurations (JSON) incl. earth_*.json
 datasets/registry.json       versioned dataset manifest (metadata + checksums)
 datasets/splits.json         geographic train/validation/test regions
 datasets/cache/              git-ignored raw/processed data and sample caches
@@ -122,7 +122,16 @@ python/terrain_learning/
                              exact ground truth, OBJ/PLY meshes, ground truth, cave, splits
   grammar/                   typed SDF graph, primitives/operators, evaluator, fit,
                              macro discovery, versioned primitive library
-  models/                    NeuralSdf, HierarchicalNeuralSdf, HybridModel, SymbolicModel
+  models/                    NeuralSdf, HierarchicalNeuralSdf, HybridModel, SymbolicModel,
+                             conditioned/multi-task, temporal 4D and conditional VAE models
+  processes/                 Natural Process Learning reference simulations + budgets
+  geology/                   geological causal graph, layered subsurface, separate water
+  datasets/multimodal.py     provenance contract, land--ocean field, conditioning provider
+  datasets/temporal.py       temporal terrain dataset with measured/derived/simulated provenance
+  spectral.py                resolution-aware spectral/anisotropic/wavelet/variogram analysis
+  natural_features.py        self-supervised contrastive feature discovery / prototypes
+  evaluation/naturalness.py  12-component Naturalness Score + sensitivity
+  evaluation/transfer.py     measured few-shot cross-region adaptation
   training/                  losses, trainer, samplers, active learning, metrics
   evolution/                 genome, NSGA-II/Pareto archive, genetic operators, engine, CLI
   topology/                  voxel metrics, river connectivity, cubical persistent homology
@@ -338,6 +347,87 @@ at or after the padded manifest end, non-overlapping block payloads, per-block
 digests and trailing file digest.  Backward compatibility with v1 files that
 omit `checksums`/field-classification metadata is preserved.
 
+## Earth Intelligence extension (multimodal, NPL, 4D, spectral, generative)
+
+This extension adds optional Earth-system research components on top of the
+existing SDF stack (see `docs/neural_sdf_earth_intelligence_report.tex` and
+the tracked benchmark `benchmarks/earth_system_benchmark.json`; Markdown summary under `results/earth_benchmark/`):
+
+- **Multimodal dataset & provenance** (`datasets/multimodal.py`,
+  `datasets/conditioning.py`): required layer provenance contract, explicit
+  CRS/vertical-reference/resolution checks, duplicate/conflict and
+  spatial-leakage checks, TSLH/NPY/GeoTIFF layer loading, conditioning
+  provider (masked numeric + categorical embeddings), continuous land--ocean
+  solid field (`LandOceanField`) with separate ocean/lake/river water
+  semantics.  GEBCO, EMODnet, LNEG geological maps, WorldClim, ERA5-Land,
+  Sentinel-2 and Landsat are added to the registry as **catalogued only**;
+  no external product is downloaded.  Real local Madeira/Lisbon data remain
+  the only measured terrain sources; the land--ocean benchmark demo uses an
+  explicitly synthetic bathymetry prior.
+- **Natural Process Learning** (`processes/npl.py`): deterministic
+  stream-power landscape evolution with D8 drainage, sediment routing and
+  deposition, thermal diffusion/talus, uplift/fold/fault fields, coastal
+  wave/beach/delta/dune, volcanic cone/lava channels and karst dissolution/
+  sinkholes.  Snapshots, parameters, mass/volume budgets and simulated
+  `SampleSet`s are saved with synthetic/simulated provenance; SPH/phase-field
+  and D-infinity/SWE solvers were evaluated and not selected.
+- **Conditioned hierarchical & multi-task models**
+  (`models/conditioned.py`, `models/multitask.py`): zero-initialised bounded
+  FiLM gates on medium/fine branches, bounded Fourier condition residual,
+  masked numeric validity and missing-category embedding, fixed-condition
+  analytic Lipschitz bound, separate masked regression/classification heads
+  and extended conditioned/multi-task `SampleSet` persistence.  These are
+  Python research architectures (no native/Vulkan claim).
+- **Temporal 4D model** (`models/temporal.py`, `datasets/temporal.py`):
+  `D(x,y,z,t,c)` with Fourier time features or learned keyframe latent
+  interpolation, spatial-only Eikonal constraints, temporal smoothness,
+  per-epoch measured/derived/simulated provenance and fixed-time snapshot
+  distillation to a standard exportable `NeuralSdf` student.
+- **Spectral & Naturalness** (`spectral.py`, `evaluation/naturalness.py`):
+  resolution-aware radial/directional power spectra, Haar wavelets,
+  structure tensor, variograms, scale roughness, fractal proxy, spectral loss
+  and a 12-component Naturalness Score with measured/statistical/simulated
+  reference separation, unavailable-label handling, optional diagnostic
+  aggregate and weight sensitivity.  Evolution objectives add
+  `naturalness_error`, `spectral_consistency_error`,
+  `hydrological_consistency_error` and `model_memory_kb`.
+- **Generative & feature discovery** (`models/generative.py`,
+  `natural_features.py`): lightweight conditional VAE over synthetic
+  process-conditioned presets with differentiable resolved-band DFT spectral
+  auxiliary loss, diversity/memorisation/condition-response evaluation;
+  self-supervised InfoNCE patch projection, deterministic prototype clustering
+  (`cluster_NN` non-authoritative labels), similarity search and provenance-
+  linked prototype tokens/sheets.  No 3D diffusion model is claimed.
+- **Geological causal graph & subsurface semantics**
+  (`geology/causal.py`, `geology/subsurface.py`): inspectable hypothesis/
+  process-model DAG with paired deterministic NPL `do` interventions;
+  approximate layered interfaces/units with explicit synthetic-prior vs
+  measured provenance; separate water/solid fields.  Surface DEMs are never
+  presented as observed underground geology.
+- **Cross-region transfer** (`evaluation/transfer.py`): measured few-shot
+  adaptation cost and held-out block/region evaluation using real cached
+  regions with geographic splits and explicit local-frame translation.
+
+Reproduce the Earth System Benchmark (all sections in ~8 s on the shared CPU):
+
+```bash
+python3 scripts/run_earth_intelligence_benchmark.py
+python3 scripts/run_earth_intelligence_benchmark.py --sections multimodal,npl,conditioned,temporal
+cat results/earth_benchmark/earth_system_benchmark.md
+make docs   # builds docs/neural_sdf_earth_intelligence_report.pdf
+```
+
+Benchmark improvements are reported only when measured: for example, the
+Fourier temporal model reduced held-out simulated-snapshot weighted MAE from
+1.762 m to 0.961 m versus a static baseline of 1.020 m; the short conditioned/
+multi-task synthetic comparison did not improve geometric wMAE over the
+hierarchical baseline (15.54 vs 15.58/15.59 m) but exposes condition response
+(~2.1 m) and masked task errors; the spectral-auxiliary VAE run regressed
+reconstruction/spectral metrics versus its ablation.  Real-data reconstruction
+metrics still come from the short-budget controlled A--G run.  Unsupported
+models are explicitly marked Python-only; CPU/Vulkan support below is
+unchanged.
+
 ### CPU / Vulkan compatibility matrix
 
 | Model / feature | CPU C++ `Model` | Vulkan compute | Notes |
@@ -424,7 +514,7 @@ The benchmark artefacts for the recorded run live under
 `docs/terrain_sdf_learning_final_report.tex` / `.pdf` (regenerate with
 `PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 && make docs`).  The automated suites pass with
-**462 C++ checks (0 failures, 0 skipped)** and **126 Python tests (0 failures,
+**462 C++ checks (0 failures, 0 skipped)** and **150 Python tests (0 failures,
 0 skipped)**; logs and parsed counts are written by
 `python3 scripts/run_tests.py` to `results/test_summary.json`.
 
@@ -448,8 +538,12 @@ terrain-realism implementation is documented in
 `docs/neural_terrain_realism_plan.tex`,
 `docs/neural_terrain_dataset_report.tex`,
 `docs/neural_terrain_training_report.tex`,
-`docs/neural_terrain_raymarch_report.tex` and
-`docs/neural_terrain_final_report.tex`.  Recorded control/benchmark artefacts
+`docs/neural_terrain_raymarch_report.tex`,
+`docs/neural_terrain_final_report.tex` and the Earth Intelligence extension in
+`docs/neural_sdf_earth_intelligence_report.tex` (tracked benchmark summary
+`benchmarks/earth_system_benchmark.json`; figures
+`docs/figures/earth_generation_samples.png` and
+`docs/figures/earth_feature_prototypes.png`).  Recorded control/benchmark artefacts
 and visual comparisons live under `results/realism_controlled/`,
 `results/raymarch_benchmark.*` and `renders/realism_terrain/`.
 Reproducible benchmarks live in `scripts/benchmark_suite.py` and

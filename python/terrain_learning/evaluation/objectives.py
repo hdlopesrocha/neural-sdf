@@ -143,3 +143,88 @@ def measure_lod_transition_error(teacher, train: SampleSet, val: SampleSet, *,
         "note": ("fast LoD transition proxy: near-surface field disagreement between the candidate "
                  "and a tiny distilled student; not a full ladder or runtime transition guarantee"),
     }
+
+
+def measure_model_naturalness(model, region_id: str = "madeira_central", *,
+                              nx: int = 12, nz: int = 12, include_topology: bool = False,
+                              y_bounds: tuple[float, float] | None = None,
+                              reference_fraction: float = 1.0, seed: int = 0) -> dict[str, Any]:
+    """Measure Naturalness Score components for a model on a held-out block.
+
+    The predicted surface is extracted from the SDF evaluator on a square
+    geographic block inside the region's validation box (never random sample
+    leakage) and compared with the reference heightfield there.  Spectral and
+    anisotropic components are statistical-reference metrics; hydrological /
+    geometric / normal / curvature components use the measured reference DEM.
+    ``naturalness_error`` is ``1 - mean(available component scores)`` and is
+    intended only as an optional evolutionary objective; component metrics
+    should be inspected alongside it.
+    """
+    from ..datasets.prepare import load_region
+    from ..datasets.splits import get_region
+    from .data import DEFAULT_VAL_BOX
+    from .naturalness import evaluate_naturalness, NaturalnessConfig
+    from ..training.metrics import eval_model, extract_surface_height
+    from ..datasets.raster import Heightfield
+    hf_full = load_region(region_id)
+    reg = get_region(region_id)
+    vb = tuple(float(v) for v in reg.get("default_val_box_local", DEFAULT_VAL_BOX))
+    x0, z0, x1, z1 = vb
+    cx, cz = 0.5 * (x0 + x1), 0.5 * (z0 + z1)
+    half = float(reference_fraction) * 0.5 * min(x1 - x0, z1 - z0)
+    side = 2.0 * half
+    if side <= 0:
+        raise ValueError("reference_fraction must be positive")
+    # square evaluation block in local metres -> square pixels for spectral analysis
+    bx0 = max(0.0, cx - half); bz0 = max(0.0, cz - half)
+    bx1 = min(hf_full.extent_x, bx0 + side); bz1 = min(hf_full.extent_z, bz0 + side)
+    if abs((bx1 - bx0) - (bz1 - bz0)) > 1e-6:
+        # adjust lower bound if clipped at domain edge
+        bx0 = max(0.0, bx1 - min(bx1 - bx0, bz1 - bz0)); bz0 = max(0.0, bz1 - (bx1 - bx0))
+    box = (bx0, bz0, bx1, bz1)
+    nx = max(6, int(nx)); nz = max(6, int(nz))
+    px = float((bx1 - bx0) / nx)
+    if abs(px - (bz1 - bz0) / nz) > 1e-9:
+        # choose nz so pixel size matches in x and z
+        nz = max(6, int(round((bz1 - bz0) / px)))
+    xs = bx0 + (np.arange(nx) + 0.5) * px
+    zs = bz0 + (np.arange(nz) + 0.5) * ((bz1 - bz0) / nz)
+    gx, gz = np.meshgrid(xs, zs)
+    ref_vals = hf_full.sample(gx, gz).astype(np.float64)
+    valid = np.isfinite(ref_vals)
+    if not valid.any():
+        return {"naturalness_error": 1.0, "naturalness": None, "error": "no valid reference cells in evaluation block"}
+    if y_bounds is None:
+        vals = ref_vals[valid]
+        span = max(float(vals.max() - vals.min()), 20.0)
+        y_bounds = (float(vals.min()) - 0.25 * span, float(vals.max()) + 0.35 * span)
+    pred = extract_surface_height(lambda p: eval_model(model, p), gx.ravel(), gz.ravel(),
+                                  float(y_bounds[0]), float(y_bounds[1]), levels=72, iters=16).reshape(nz, nx)
+    hf_ref = Heightfield(nx, nz, bx0, bz1, px, hf_full.epsg, ref_vals.astype(np.float32),
+                         {**hf_full.metadata, "region_id": region_id, "evaluation_block_local": list(box)})
+    rep = evaluate_naturalness(pred, hf_ref, pixel_size_m=px,
+                               config=NaturalnessConfig(include_aggregate=False, topology_dims=(12, 6, 12)),
+                               reference_source="measured DEM reference", reference_is_measured=True,
+                               compute_topology=bool(include_topology))
+    core = ["geometric_accuracy", "normal_accuracy", "curvature_consistency", "spectral_similarity",
+            "anisotropic_consistency", "hydrological_consistency", "topological_consistency"]
+    avail = [c for c in core if rep["components"][c]["available"] and rep["components"][c]["score"] is not None]
+    nat_error = float(1.0 - np.mean([rep["components"][c]["score"] for c in avail])) if avail else 1.0
+    out = {
+        "naturalness_error": nat_error,
+        "spectral_consistency_error": (None if not rep["components"]["spectral_similarity"]["available"]
+                                       else float(1.0 - rep["components"]["spectral_similarity"]["score"])),
+        "hydrological_consistency_error": (None if not rep["components"]["hydrological_consistency"]["available"]
+                                           else float(1.0 - rep["components"]["hydrological_consistency"]["score"])),
+        "naturalness_available_components": avail,
+        "naturalness_unavailable_components": rep["unavailable_components"],
+        "naturalness_components": {k: {"score": rep["components"][k]["score"],
+                                       "available": rep["components"][k]["available"],
+                                       "reference_type": rep["components"][k]["reference_type"],
+                                       "measured_ground_truth": rep["components"][k]["measured_ground_truth"]}
+                                   for k in rep["component_order"]},
+        "naturalness_evaluation_block_local": list(box),
+        "grid": [nx, nz],
+        "note": "coarse held-out-block surface extraction; naturalness_error = 1 - mean available core components; inspect components independently; synthetic/statistical-reference components flagged per component",
+    }
+    return out

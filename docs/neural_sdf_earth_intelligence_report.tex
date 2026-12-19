@@ -1,0 +1,702 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1.8cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.3em}
+\setlist[enumerate]{leftmargin=1.6em}
+\title{Neural-SDF --- Earth Intelligence, Natural Process Learning, 4D Geomorphology and Generative Terrain\\\large Audit, architecture, implementation and benchmark report}
+\author{neural-sdf project}
+\date{19 December 2026}
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Current architecture and implementation audit}
+The repository \fpath{/home/hdlrocha/neural-sdf} was inspected at source level
+(implementation, tests, configurations, fixtures and recorded artefacts), not
+only from reports.  The pre-existing baseline was commit \code{b46e1b6}; this
+extension is additive and keeps existing APIs, TSLM/TSLO formats and tests.
+
+\subsection{Python research stack}
+\begin{itemize}
+\item \textbf{Datasets.} Georeferenced TSLH heightfields, GDAL CLI warp/crop,
+local Copernicus GLO-30 and EU-DEM regional DEMs and OSM water/forest extracts,
+five geographic splits, native streaming LAS 1.0--1.4 formats 0--10 with
+RGB/NIR/GPS/VLR CRS handling, optional streaming \code{laspy}+\code{lazrs} LAZ
+(verified on a real compressed LAS 1.4 format-8 file), DGT public STAC
+catalogue search/planning (tile downloads blocked by CDD account login),
+explicit geoid/vertical conversion, non-rigid Gaussian-RBF alignment, adaptive
+outlier-robust point gridding and tile merge.
+\item \textbf{Geomorphology and hydrology.} Multiscale slope/aspect/curvature/
+roughness/TPI/openness/ridge-valley-peak-channel likelihoods, D8 flow
+direction/accumulation, channels, watersheds, sinks/lakes, and derived masks.
+\item \textbf{Ground truth.} Approximate slope-scaled heightfield SDF, analytic
+primitives, voxel occupancy SDF, adaptive crack-free triangulation with BVH
+exact unsigned distance and watertight closed terrain-solid exact signed SDF;
+explicit target/field classes separate exact SDF, approximate SDF and implicit
+fields.
+\item \textbf{Models.} \code{NeuralSdf} (Fourier/hash/combined/plain MLP with
+bounded residual), \code{HierarchicalNeuralSdf} ($D_{\mathrm{global}}+
+R_{\mathrm{medium}}+R_{\mathrm{fine}}$, progressive training, native C++ CPU
+evaluation), \code{HeteroscedasticNeuralSdf} (trained bounded log-variance
+head and calibration), \code{HybridModel}, \code{SymbolicModel}.
+\item \textbf{Training.} NumPy reverse-mode autodiff, Adam/cosine schedules,
+checkpoints, Huber SDF, field-aware Eikonal/normal/surface/curvature/feature/
+multiscale/gradient/topology/heteroscedastic losses, feature/spatial sampling,
+active learning, empirical calibrated uncertainty and interval-arithmetic local
+Lipschitz certification.
+\item \textbf{LoD, evolution and evaluation.} Adaptive octree, compact TSLO v2
+with shared representations, feature-aware LoD distillation/validation,
+NSGA-II/Pareto evolutionary engine with extended objectives, realism A--G
+experiments, topology metrics and Studio visualisations.
+\end{itemize}
+
+\subsection{C++20/Vulkan runtime}
+C++20 validates/loads TSLM (neural, hybrid, symbolic, hierarchical CPU,
+heteroscedastic mean), evaluates batches, supports adaptive conservative
+marching with validated analytic and optional certified interval local
+Lipschitz per-cell bounds, sign-change bisection and uncertainty flags.
+\code{terrain_render.comp} implements a single-dispatch Vulkan 1.3 GPU ray
+marcher with fused fine+coarse view-distance and octree-derived 3D spatial
+weight-grid LoD, geometry-derived materials, shadows, AO, sky/fog, ACES tone
+mapping and RGB+depth output.  Multi-branch hierarchical and other
+unsupported architectures are explicitly rejected by Vulkan with CPU fallback;
+no silent backend substitution is claimed.  Existing C++ tests remain green
+(462 checks); the external \fpath{~/vulkan-engine} repository was never
+modified.
+
+\section{Existing capabilities and missing features}
+The audit identified the following gaps relative to the Earth Intelligence
+brief and their actual state after this pass.
+
+\begin{longtable}{L{2.7cm}L{4.8cm}L{7.1cm}}
+\toprule
+Area & Verified state before this pass & Implemented in this pass / remaining gap \\
+\midrule
+Multimodal data & DEM, LAS/LAZ, OSM, geoid conversion, alignment, registry. & Added provenance contract, alignment/QC/leakage checks, TSLH/NPY/GeoTIFF layer loading, conditioning provider, land--ocean solid field, separate water fields and catalogue entries (GEBCO, EMODnet, geology, climate, Sentinel-2, Landsat). No external product was downloaded; entries remain \code{catalogued}. \\
+Land--ocean & Surface DEM only. & Continuous land DTM + solid seabed field and separate ocean/lake/river water semantics implemented; real bathymetry still unavailable locally. Demo uses explicitly synthetic bathymetry prior. \\
+Hydrology & D8 flow/accumulation/channels/watersheds/lakes. & Reused in NPL, conditioning targets and Naturalness; D$\infty$ routing and coupled shallow-water/delta hydrodynamics were evaluated but not selected (cost/complexity). \\
+NPL processes & None (only ground-truth generators). & Deterministic stream-power LEM with drainage/sediment routing, thermal diffusion/talus, uplift/fold/fault fields, coastal wave/beach/delta/dune, volcanic cone/lava channels, karst dissolution/sinkholes; budgets and synthetic labels. SPH/phase-field not selected. \\
+Conditioning & Hierarchical and uncertainty models existed. & \code{ConditionedHierarchicalNeuralSdf}: masked numeric + learned categorical embeddings, zero-initialised FiLM gates on medium/fine branches, bounded Fourier conditional residual, fixed-condition Lipschitz bound. \\
+Multi-task & SDF-only models. & \code{MultiTaskConditionedSDF} with per-task regression/classification heads (slope, aspect, curvature, roughness, ridge/valley, flow, land/geology classes, water, uncertainty), masked losses and conditioned SampleSet persistence. \\
+4D temporal & None. & \code{TemporalNeuralSdf} ($D(p,t,c)$) with Fourier time features or learned keyframe latent interpolation, bounded temporal residual, temporal-only smoothness regularisation, \code{TemporalTerrainDataset} provenance, snapshot distillation to supported CPU/Vulkan students. No measured multi-epoch history exists locally. \\
+Spectral & None. & Resolution-aware radial/directional power spectra, Haar wavelets, structure tensor, variograms, scale roughness, fractal-dimension proxy, spectral similarity and configurable spectral loss; differentiable resolved-band DFT auxiliary loss for VAE patches. \\
+Generative & None beyond deterministic fits. & Lightweight conditional VAE over synthetic process-conditioned patches; no 3D diffusion (not justified by local data/compute). Diversity, condition separation, near-duplicate checks and spectral ablation measured. \\
+Feature discovery & Grammar macro discovery only. & Interpretable patch descriptors, InfoNCE contrastive projection on dihedral augmentations, deterministic k-means prototypes (\code{cluster_NN} only), similarity search, provenance, soft prototype tokens and prototype sheets. No claim of improved reconstruction/compression yet. \\
+Causal & None. & Explicit inspectable geological CausalGraph with \code{process_model}/\code{hypothesis} evidence tags and paired deterministic NPL \code{do} interventions. Responses are simulated, not proven observational causality. \\
+Subsurface & Surface-only. & \code{LayeredSubsurfaceModel} with explicit approximate interfaces, units and per-layer provenance; default/synthetic priors clearly flagged. \code{SeparateWaterField} separates water volumes/surfaces from solid terrain/seabed. Surface DEM is never treated as underground geology. \\
+Naturalness & Feature/topology/realism metrics. & 12-component Naturalness Score with independent normalization, measured-vs-statistical/simulated reference separation, unavailable labels left unavailable, optional diagnostic aggregate with weight sensitivity. \\
+Evolution & NSGA-II/Pareto engine with extended objectives. & Added \code{naturalness_error}, \code{spectral_consistency_error}, \code{hydrological_consistency_error} and \code{model_memory_kb} objectives with built-in measurement/caveats. \\
+Benchmark & Existing benchmark/audit/realism suites. & Added tracked reproducible Earth System Benchmark \fpath{benchmarks/earth_system_benchmark.json} and \fpath{scripts/run_earth_intelligence_benchmark.py} with equal-budget experiments and honest limitations. \\
+Runtime & CPU hierarchical/heteroscedastic mean; Vulkan Fourier/plain + spatial LoD. & New conditioned/multi-task/temporal/generative models are Python research components; compact snapshot distillation to \code{neural_mlp} is tested. No unverified Vulkan support is claimed. \\
+\bottomrule
+\end{longtable}
+
+\section{Proposed and implemented Earth Intelligence architecture}
+The extension preserves the SDF/autodiff/Tensor/TSLM/TSLO/Studio core and adds
+modular research layers:
+\begin{verbatim}
+ MultimodalTerrainDataset / LandOceanField / SeparateWaterField
+   | provenance, CRS/vertical checks, quality/leakage reports
+   +--> ConditioningProvider (numeric masked + categorical ids) --> SampleSet
+   |                                                                |
+   v                                                                v
+ NPL processes (LEM, coastal/delta, volcanic, karst)         ConditionedHierarchicalNeuralSdf
+   | snapshots, budgets, synthetic labels                      + FiLM gates + bounded residual
+   |                                                                |
+   +--> TemporalTerrainDataset --> TemporalNeuralSdf (4D)           +--> MultiTaskConditionedSDF
+   |                                                                |       (masked aux heads)
+   +--> NaturalFeatureDiscoveryIndex (contrastive/clustering)       |
+   |                                                                +--> fixed-time/snapshot
+   +--> NaturalnessScore (12 components) + evolution objectives          distillation -> TSLM
+   |                                                                      CPU/Vulkan student
+   +--> ConditionalVAE synthetic generator + resolved-band spectral loss
+   +--> Geological CausalGraph + controlled NPL interventions
+\end{verbatim}
+All new components are optional and selectable; untouched legacy
+configurations and formats continue to work.  Models not supported by the
+native runtime explicitly report \code{native_cpp=false} / \code{vulkan=false}
+in their descriptors rather than silently falling back.
+
+\section{Natural Process Learning design}
+\subsection{Selected reference algorithms}
+Selection prioritised deterministic CPU stability, volume/sediment accounting,
+synthetic-data compatibility and reuse of heightfield/D8/SDF infrastructure.
+Implemented in \fpath{python/terrain_learning/processes/npl.py}:
+\begin{itemize}
+\item \textbf{Stream-power fluvial LEM:} D8 receivers, accumulation, local slope
+$S$, $E = \Delta t K A^m S^n$ limited by a maximum fraction of local drop per
+step, downstream sediment routing and sink/coastal deposition with a configured
+fraction, explicit rainfall/runoff volume proxy.
+\item \textbf{Thermal diffusion and talus:} non-wrapping NaN-aware explicit
+diffusion with stability clamp; volume-conserving steepest-neighbour talus
+transfers when slope exceeds $\tan\theta_c$.
+\item \textbf{Tectonic fields:} scalar uplift, tilted uplift, sinusoidal fold
+displacement and discontinuous linear fault throw with optional damage width.
+\item \textbf{Coastal/delta:} sea-level rise, wave erosion near wet-adjacent
+cells, volume-conserving beach profile redistribution, sediment-supply-capped
+river-mouth delta fans, optional dunes and volume-conserving pairwise
+alongshore diffusion.
+\item \textbf{Volcanic and karst references:} shield/stratocone construction
+with radial lava channels/levees and flank erosion; dissolution/fracture
+weathering plus sinkhole subsidence from explicit bowl targets.
+\end{itemize}
+SPH and phase-field solvers were evaluated and not selected for this stage
+(high cost/complexity relative to local CPU training-data needs); D$\infty$
+routing and shallow-water hydrodynamics remain future alternatives.
+\subsection{Geometry and stability equations}
+The stream-power erosion update is flux-limited as
+\[
+E_i = \min\!\left(\Delta t\,K_i A_i^m S_i^n,\;
+f_{\max}\max(h_i-h_{r(i)},0)\right),
+\]
+and talus transfer between neighbouring cells is symmetric, moving
+$m_{ij}=\min(\Delta t\,k_t(\text{slope}_{ij}-S_c)\Delta x,\,
+\tfrac14\max(h_i-h_j,0))$ from high to low cells.
+The sediment budget closes as
+\[
+V_{\rm final}+V_{\rm exported}=V_{\rm init}+V_{\rm uplift}
+-V_{\rm eroded}+V_{\rm deposited},
+\]
+with $V_{\rm exported}$ explicitly accounting for positive domain deficit and
+the reported residual against a numerical tolerance.  Budgets record eroded,
+wave-eroded, deposited (beach/delta/dune), exported, uplift and rainfall/runoff
+proxy volumes; they are approximate, not physically exact.
+
+\subsection{Process datasets}
+\code{ProcessSequence} stores snapshots, times, step indices, parameters,
+budgets and grid metadata; \code{generate_process_dataset} writes snapshots,
+manifest and simulated \code{SampleSet} files that enter the existing
+Sampler/Trainer/NeuralSdf pipeline.  Every generated sample carries
+\code{provenance="simulated"}, \code{synthetic=True} and full process
+parameters.  Measured and synthetic samples are never silently mixed.
+Benchmark results on a 28-cell real Madeira DSM crop initial condition (15
+simulated steps, 3 snapshot intervals) gave mean elevation change
+$-0.553$ m, eroded volume $7.91\times10^6$ m$^3$, deposited
+$7.31\times10^6$ m$^3$ and mass residual $0.0$ m$^3$ (tolerance
+$2.44\times10^4$ m$^3$; simulated evolution of a measured initial crop, not
+measured history).  A synthetic coastal run gave wave erosion $1244.8$ m$^3$,
+beach deposition $296.9$ m$^3$, delta deposition $515.2$ m$^3$ (below the
+$800$ m$^3$ supply), internal beach redistribution $2625.2$ m$^3$ and volume
+residual $5.7\times10^{-11}$ m$^3$.
+
+\section{Geological, hydrological and ecological conditioning}
+\subsection{Modular conditioning inputs}
+\fpath{datasets/multimodal.py} defines a required \code{LayerMetadata} contract
+(source, version, licence, CRS, vertical reference, resolution, acquisition or
+temporal coverage, uncertainty, transformation history, provenance kind,
+role, units).  \code{ConditioningProvider} combines derived geomorphometric
+fields (slope, roughness, curvature, TPI, ridge/valley/channel likelihoods,
+aspect sin/cos) with caller-supplied numeric/categorical layers (climate,
+geology, land cover, etc.) on the reference grid.  Numeric fields are
+standardised with stored mean/std; missing samples produce value 0 with
+\code{valid=False}; categorical fields use explicit vocabularies and a reserved
+missing embedding index.  Missing conditioning is never fabricated.
+
+\subsection{Hierarchical conditional model}
+\code{ConditionedHierarchicalNeuralSdf} extends the existing hierarchical
+branches:
+\[
+D(p\mid c)=D_{\rm global}(p)+g_m(c)R_{\rm medium}(p)+g_f(c)R_{\rm fine}(p)
++A_c\tanh\!\left(F_\theta(p,z_c)/A_c\right),
+\]
+where $g_{m,f}(c)=1+s_g\tanh(W_{m,f}e(c)+b_{m,f})$ are FiLM-style gates,
+$e(c)$ is a shared masked numeric + categorical embedding, and $z_c$ is that
+embedding projected to the residual hidden width.  Gate final weights and
+residual final layer are zero-initialised, so a new model is exactly the base
+hierarchy.  Gates are bounded to $[1-s_g,1+s_g]$; the conditional residual is
+bounded by $A_c$.  Conditioning operations depend only on $c$ and add no
+spatial derivative; for fixed $c$ an analytic Lipschitz bound is computed from
+the scaled branch bounds plus the Fourier residual spectral bound, and is
+verified against sampled forward-mode gradients.  Hash/conditional operations
+are not claimed as certified beyond this fixed-condition analytic bound.
+
+\subsection{Masked multi-task heads}
+\code{MultiTaskConditionedSDF} attaches separate small regression or
+classification heads over Fourier spatial features and the condition
+embedding.  \code{LossConfig} supports \code{lambda_multitask} and per-task
+weights; \code{compute_losses} computes losses only on valid/non-masked
+targets (masked rows contribute neither loss nor gradient).  Auxiliary targets
+from \code{geomorphology_task_targets} are explicitly tagged
+\code{derived:geomorphometry} or \code{derived:hydrology}; optional land-cover
+classification uses caller-provided labels and provenance.  Existing
+\code{SampleSet} format is extended with optional conditioning columns and
+\code{aux_targets}/\code{aux_masks} dictionaries, padded invalid when
+concatenating mixed sets; legacy files load unchanged.
+
+\section{Temporal landscape learning}
+The experimental 4D model is
+\[
+D(p,t,c)=D_{\rm spatial}(p)+A_t\tanh\!\left(F_\theta(p,z(t),e(c))/A_t\right).
+\]
+Two time representations are implemented and compared:
+(i) \code{fourier} features of normalised $t$; (ii) \code{latent_keyframes},
+where learned per-keyframe latent vectors are linearly interpolated in time
+(shared spatial representation with temporal latent interpolation).
+Only the \emph{spatial} gradient enters SDF/Eikonal terms; temporal derivatives
+are never forced to unit gradient.  Temporal smoothness is a separate
+finite-difference penalty on the field and optional second-difference penalty on
+keyframe latents.  \code{train_temporal_sdf} respects field-class masks for
+Eikonal supervision (approximate heightfield targets receive zero unit-Eikonal
+weight by default).
+
+\code{TemporalTerrainDataset} accepts explicit snapshot grids, strictly
+increasing times and required per-epoch provenance
+(\code{measured}/\code{derived}/\code{simulated}).  Simulated process sequences
+are constructed through \code{from_process_sequence} and flagged
+\code{measured_historical=False}; mixing provenance is explicit.  No measured
+historical multi-epoch elevation dataset exists locally, so all temporal
+experiments are simulations and never reported as observed history.
+\code{snapshot_teacher}/\code{distill_temporal_snapshot} convert a fixed-time
+snapshot into a compact standard \code{NeuralSdf} student (tested at 4 gradient
+steps and exportable as \code{neural_mlp} TSLM).
+
+\section{Multimodal data architecture}
+\subsection{Provenance, roles and quality checks}
+\code{MultimodalTerrainDataset} stores layers keyed by name with per-layer SHA-256
+and a manifest.  It validates shape, CRS, resolution and vertical-reference
+compatibility for elevation roles; mismatches raise unless explicitly allowed
+and recorded.  Quality reports flag missing/nodata fractions, all-nodata
+layers, resolution/CRS mismatches, vertical-reference conflicts, sparse layers
+and pairwise duplicate/conflicting elevation observations.  Spatial leakage
+checks compare train/validation boxes including a buffer.  Loaders support
+TSLH, NPY (with reference grid) and GeoTIFF through explicit GDAL warp to a
+reference grid; unsupported formats and missing GDAL raise clearly.  \code{DTM}
+(\code{land_elevation}) and \code{DSM} roles are distinct, as are land
+elevation, solid-seabed bathymetry and water surfaces.
+
+\subsection{Land--ocean and water semantics}
+\code{LandOceanField} combines terrestrial elevation and solid-seabed
+bathymetry (positive depth or negative seabed elevation, with explicit
+conversion) into a solid elevation field, with intertidal blending only where
+both sources genuinely cover a point; one-sided bilinear bleed across a
+coverage boundary is resolved by dominant source coverage.  Classes span
+\code{land}, \code{beach_intertidal}, \code{nearshore},
+\code{continental_shelf}, \code{continental_slope}, \code{deep_ocean} and
+\code{unknown}.  \code{water_surface_elevation} returns the ocean surface
+only on wet ocean cells; surface and solid seabed are separate fields.
+\code{SeparateWaterField} further separates ocean water volume, lake surfaces
+and river levels from the solid terrain/seabed, with explicit semantics.
+No real GEBCO/EMODnet bathymetry was downloaded: the benchmark land--ocean demo
+is explicitly a synthetic land strip plus synthetic bathymetry prior; its zone
+counts are land 1536, intertidal 512, nearshore 128, shelf 128, slope 1472 and
+deep ocean 320 on a 64$\times$64 sample grid.
+
+\subsection{Data availability and catalogue}
+Real local data are the pre-existing Copernicus GLO-30 Madeira regions
+(\code{DSM}, vertical reference \code{EGM2008 geoid (metres)} in metadata) and
+the local EU-DEM Lisbon region, plus OSM extracts; all are measured/local
+imports and are \emph{not} downloads performed in this pass.  New registry
+entries for GEBCO, EMODnet, Portuguese geological maps (LNEG catalogue),
+WorldClim, ERA5-Land, Sentinel-2 and Landsat are \code{catalogued} with
+explicit limitations (no files, no fake checksums).  DGT LiDAR tiles remain
+blocked by CDD account authentication.  No real bathymetry, geology, climate or
+satellite product was downloaded.
+
+\section{Spectral and anisotropic terrain learning}
+\fpath{python/terrain_learning/spectral.py} implements Hann-windowed,
+plane-detrended radial power spectra with explicit Nyquist
+$f_{\rm Nyq}=1/(2\Delta x)$ and minimum resolved frequency; directional power
+spectra over resolved frequencies; multi-level 2D Haar wavelet energies;
+structure-tensor orientation/coherence; directional multi-scale variograms;
+slope-detrended scale roughness (marking scales below resolution as limited);
+and a spectral-slope fractal-dimension proxy (clamped 2--3, empirical only).
+\code{spectral_similarity} reports log radial power MAE/correlation,
+directional energy $L_1$, anisotropy/dominant-direction difference, wavelet
+detail $L_1$, variogram relative difference and fractal proxies separately.
+\code{SpectralLossConfig}/\code{compute_spectral_loss} provide configurable
+resolved-band terms; frequencies above the source resolution band are excluded.
+For VAE patches, \code{dft_spectral_loss_tensor} builds an explicit
+real/imaginary DFT basis over frequencies up to a configured fraction of
+Nyquist and computes a differentiable log-power MSE through the Tensor
+autodiff graph.
+
+On the real Madeira DSM 64$\times$64 resampled crop (pixel 28.125 m after
+resampling a 1800 m square; Nyquist 0.01778 cycles/m), spectral analysis gave
+directional anisotropy 0.983, dominant direction 1.767 rad, mean structure
+coherence 0.906; scale roughness 2.78, 7.34, 17.57 and 39.31 m at effective
+scales 28.13, 56.25, 112.5 and 253.13 m (the 240 m request was
+resolution-limited to 253.13 m).  The fractal proxy saturated at the clamp
+value 2.0 ($\beta=5.915$), illustrating why it is reported only as an
+empirical diagnostic.
+
+\section{Generative model alternatives}
+A full 3D diffusion/neural-field generator is not justified by the locally
+available data/compute; the selected lightweight baseline is
+\code{ConditionalVAE} over coarse terrain patches with masked numeric
+conditioning, categorical preset embeddings, bounded log-variance, Gaussian
+KL, reconstruction MSE and optional differentiable spectral auxiliary loss.
+Twelve synthetic landscape presets (alpine range, volcanic island, glacial
+valley, arid canyon, tropical river basin, meandering plain, coastal cliff,
+beach/dune, estuary/delta, continental shelf, deep-ocean trench, middle
+plateau) are generated by a deterministic analytic process-structured prior
+labelled \code{synthetic}; they are not calibrated simulations or measured
+terrain.  Real patches included for context are kept separate and never
+assigned invented climate/geology conditions.
+
+\code{evaluate_conditional_generation} measures within-preset and overall
+diversity (pairwise RMSE, unique fraction, height variability), inter-preset
+centroid separation as a conditioning-response diagnostic, nearest-training-
+patch distances and near-duplicate fraction for memorisation, per-preset
+spectral summaries, and slope/roughness/channel statistics.  Generated
+heightfields convert to simulated \code{SampleSet}s with preserved condition
+and generator metadata.
+
+Benchmark (12 presets $\times$ 4 patches = 48 synthetic training patches, 8$\times$8
+at 20 m, 70 steps, identical seeds/data): the spectral-auxiliary run
+($\lambda_{\rm spectral}=0.15$) reached reconstruction RMSE 32.93 m,
+held-out synthetic spectral log-power MAE 4.21, within-preset pairwise RMSE
+14.81 m, inter-preset centroid RMSE 7.51 m and near-duplicate fraction 0.0,
+whereas the no-spectral-auxiliary ablation reached reconstruction RMSE 17.07 m,
+spectral log-power MAE 2.85, within-preset diversity 23.97 m and centroid
+separation 16.36 m (near-duplicate fraction 0.0).  Thus under this short
+budget the spectral auxiliary loss \emph{regressed} both reconstruction and
+held-out spectral similarity and reduced diversity; it remains experimental and
+is not presented as an improvement.  The checkpoint, sample figure
+(\fpath{docs/figures/earth_generation_samples.png}) and metrics are saved.
+
+\section{Geological causal modelling}
+\fpath{python/terrain_learning/geology/causal.py} defines an inspectable
+directed acyclic graph with 16 nodes and 20 edges tagged
+\code{process_model} (11) or \code{hypothesis} (9); edges are explicit
+mechanisms/hypotheses, never claimed as causality proven from observational
+correlations.  Controlled interventions run paired deterministic NPL
+simulations with identical initial terrain/times/seed and one condition
+changed (\code{precipitation}, \code{rock_resistance}, \code{uplift},
+\code{sea_level}, \code{erosion_intensity}), reporting parameter changes,
+metrics, budgets and response deltas.  Benchmark responses (synthetic initial
+terrain, 8 simulated steps): precipitation $\times2$ gave mean elevation
+$-0.0406$ m and slope $-0.153^\circ$; weaker rock (resistance factor $0.4$)
+gave $-0.116$ m and $-0.471^\circ$; uplift $\times2.5$ gave $+0.600$ m;
+sea-level rise $+25$ m gave flooded-fraction $+0.441$ and mean elevation
+$+0.070$ m; erosion intensity $\times2$ gave $-0.0806$ m and
+$-0.305^\circ$.  These are simulated process responses under model assumptions
+and are kept modular/evaluated independently of the SDF model.
+
+\section{Physical consistency constraints}
+Existing field-aware SDF Eikonal/normal/curvature/topology losses remain
+configurable and gated by field class; approximate heightfield targets are not
+forced to unit Eikonal.  New consistency mechanisms are: NPL mass/volume
+budget residuals and thresholds; sediment-supply-capped delta deposition and
+volume-conserving beach/alongshore transport; D8 channel consistency within
+the Naturalness Score; separate water-level/seabed fields; temporal smoothness
+regularisation separate from spatial Eikonal; and explicit vertical-reference /
+CRS / resolution checks before combining layers.  Where labels or physics
+models are approximate (NPL, hydrodynamics, geological priors, observation
+maps), limitations are exposed in result metadata rather than claimed as
+exact.
+
+\section{Natural Feature Discovery}
+\fpath{python/terrain_learning/natural_features.py} extracts fixed-length
+interpretable patch descriptors (elevation/gradient statistics, multi-scale
+roughness/curvature, resolved spectral slope/anisotropy/directional histogram,
+wavelet energies, hydrology summaries and extrema/curvature-sign fractions).
+\code{ContrastiveProjection} is a small Tensor-autodiff MLP trained with
+symmetric InfoNCE on deterministic dihedral (rotation/flip/transpose)
+augmentations; a non-contrastive standardised-descriptor path is also
+available.  Embeddings are L2-normalised and clustered by deterministic
+k-means++ (fixed-seed restarts); clusters are labelled only
+\code{cluster_00}, \code{cluster_01}, \ldots with explicit non-authoritative
+status, representative source links, region/provenance counts and mean
+descriptors.  Similarity search returns source-linked examples; soft prototype
+response tokens are exposed for optional conditioning experiments;
+\code{save_prototype_sheet} exports a visual inspection image.
+
+Benchmark: synthetic preset index (24 patches, 8$\times$8 at 20 m, 44-D
+descriptor, 12-D embedding, 6 clusters, contrastive InfoNCE final loss 0.103,
+inertia 13.58) had descriptive preset purity 0.483 (sanity check only); real
+Madeira block index (72 measured 12$\times$12 patches at 30 m from a 3 km crop,
+47-D descriptor, 12-D embedding, 6 clusters, final loss 0.365, inertia 39.61)
+preserved per-cluster provenance/source links.  Indexes and the synthetic
+prototype sheet (\fpath{docs/figures/earth_feature_prototypes.png}) are saved.
+No improvement in reconstruction, compression or generation is claimed without
+a dedicated ablation.
+
+\section{Naturalness Score and multi-objective optimisation}
+\fpath{evaluation/naturalness.py} reports 12 independent components: geometric
+accuracy, normal accuracy, curvature consistency, spectral similarity,
+anisotropic consistency, hydrological consistency, geological consistency,
+topological consistency, environmental consistency, process consistency,
+temporal consistency and uncertainty calibration.  Each component records
+score, error, reference type, whether measured ground truth backs it, details,
+normalisation and availability; missing labels return \code{available=False,
+score=None}.  Measured-reference components are separated from
+statistical-reference spectral/anisotropy terms and simulated process/temporal
+checks.  An optional aggregate is flagged \code{aggregate_diagnostic_only};
+it is computed over available components with user weights and accompanied by
+single-weight $\pm20\%$ perturbations and leave-one-out sensitivity.  It never
+replaces the component vector or hides regressions.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Component & Perfect reference & Controlled degraded prediction \\
+\midrule
+Geometric accuracy & 1.000 & 0.581 \\
+Normal accuracy & 1.000 & 0.955 \\
+Curvature consistency & 1.000 & 0.854 \\
+Spectral similarity & 1.000 & 0.264 \\
+Anisotropic consistency & 1.000 & 0.926 \\
+Hydrological consistency & 1.000 & 0.936 \\
+Topological consistency & 1.000 & 1.000 \\
+Geological / environmental / process / temporal / uncertainty & unavailable & unavailable \\
+\bottomrule
+\end{tabular}
+\caption{Naturalness on a real Madeira 64$\times$64 crop: exact reference vs
+controlled degraded copy.  The degraded aggregate is 0.788 with weight
+sensitivity range [0.7736, 0.8036] (diagnostic only).}
+\end{table}
+
+For the existing short-budget trained models evaluated on the held-out real
+Madeira block, Naturalness error was 0.4928 for A baseline and 0.4890 for G
+distilled final.  Component scores ($A \to G$) were: geometric
+0.015$\to$0.034, normal 0.559$\to$0.618, curvature 0.782$\to$0.797,
+spectral 0.264$\to$0.119 (regression), anisotropic 0.364$\to$0.391,
+hydrological 0.566$\to$0.619, topological 1.0$\to$1.0; geological,
+environmental, process, temporal and uncertainty components remain unavailable
+without corresponding labels/inputs.  The vector exposes the spectral
+regression that an aggregate would obscure.
+
+\fpath{evolution/engine.py} adds minimised objectives
+\code{naturalness_error}, \code{spectral_consistency_error},
+\code{hydrological_consistency_error} (coarse held-out-block surface
+extraction with component caveats) and \code{model_memory_kb}
+(\code{parameter_count * 4 / 1024}, float32 weights only).  Existing NSGA-II,
+Pareto archive, equal-budget evolution, constraints and seed handling remain
+unchanged; comparisons must keep explicit normalised budgets.
+
+\section{Training and validation methodology}
+All new architectures are deterministic given seeds and use explicit JSON
+configurations under \fpath{configs/earth_*.json}.  Real-data reconstruction
+comparisons reuse the existing geographic held-out A--G protocol (A--F 350
+gradient steps, G a separate 180-step distillation; 30 m real Madeira DEM, not
+converged).  Conditioned, multi-task and temporal experiments use equal
+gradient-step budgets across architectures on identical synthetic/simulated
+data and report measured regressions/improvements without assuming complexity
+helps.  Transfer evaluation uses support samples excluding a held-out block and
+buffer inside the target region, and a separate geographic region for zero-shot
+evaluation; local frames are aligned by translation (explicitly recorded, not
+geodetic datum conversion).  All synthetic, simulated, derived and measured
+provenance is carried through datasets, sample sets, checkpoints and benchmark
+artefacts.
+
+\section{Data requirements, licences, availability and provenance}
+\begin{itemize}
+\item \textbf{Actually present/used real local data:} Madeira Copernicus
+GLO-30 regional heightfields (source metadata records DSM semantics and
+\code{EGM2008 geoid (metres)} vertical reference), Lisbon EU-DEM processed
+region for held-out transfer, local OSM water/forest extracts and their
+registry checksums.  The Madeira central stats are 200$\times$200 at 30 m,
+elevation 395.8--1846.8 m, valid fraction 1.0; the derived slope layer is
+tagged derived and no quality errors were reported.
+\item \textbf{Catalogue only, no files downloaded in this pass:} DGT mainland
+MDT/MDS/LAZ (public STAC metadata verified previously; downloads require CDD
+account), GEBCO 2024, EMODnet bathymetry, Portuguese geological maps/LNEG,
+WorldClim, ERA5-Land, Sentinel-2 L2A, Landsat Collection 2.  Licences and
+limitations are recorded in \fpath{datasets/registry.json}; none are claimed as
+downloaded or used as measurements.
+\item \textbf{Synthetic/simulated data used for controlled experiments:} NPL
+process sequences, the land--ocean demo bathymetry/land strip, synthetic
+landscape presets and VAE training patches, uniform-thickness subsurface
+priors, and synthetic initial terrain for conditioned/causal/temporal tests.
+Every artifact carries \code{synthetic=True} or
+\code{provenance="simulated"} and generation parameters; synthetic data are
+never mixed silently with measured samples.
+\end{itemize}
+Geological map labels are 2D interpretative labels, not exact 3D ground truth;
+satellite/OSM/climate products are not treated as geometric truth.  Bathymetry
+sources use positive-down depth conventions that must be explicitly converted;
+geoid conversion requires a supplied grid.
+
+\section{CPU, GPU and Vulkan compatibility strategy}
+\begin{itemize}
+\item \textbf{Native C++ CPU:} existing neural/hybrid/symbolic/hierarchical/
+heteroscedastic-mean evaluation, conservative marching, LoD and TSLM loading
+remain operational and tested (462 C++ checks).  New Earth models do not
+silently change this runtime.
+\item \textbf{Vulkan GPU:} validated Fourier/plain single-network and hybrid
+residual inference with fused view-distance or octree-derived 3D spatial weight
+grid LoD, shadows/AO/materials remain as previously benchmarked.  Vulkan
+explicitly rejects multi-branch hierarchical models and CPU fallback behaviour
+is reported; no Vulkan support is claimed for conditioned, multi-task,
+temporal, generative, causal or layered-geology research graph evaluation.
+\item \textbf{Deployment path:} full Python models are trained/validated, then
+distilled/exported to deterministic compact TSLM (\code{neural_mlp},
+\code{hierarchical_neural_mlp}, heteroscedastic mean, etc.).  Snapshot
+distillation from the temporal model to a \code{NeuralSdf} student is
+implemented and tested.  CPU/Python numerical parity is tested for legacy and
+new Python paths; native parity is claimed only for supported exported models.
+\item \textbf{Measured runtime (existing tiny plane fixture, 400 max steps):}
+Vulkan single model at 1280$\times$720 is 437.6 mean ms (2.29 FPS, 2.11M
+rays/s), 1920$\times$1080 is 722.9 ms (1.38 FPS, 2.87M rays/s); fused
+fine+coarse view-distance LoD is 641.2 ms (720p) / 1164 ms (1080p); octree-grid
+spatial LoD is 623.4 ms at 720p.  Vulkan neural inference is 0.2265
+$\mu$s/point vs CPU 0.8279 $\mu$s/point with max abs difference
+$5.72\times10^{-6}$ m on an AMD Radeon Graphics (RADV REMBRANDT) integrated
+GPU.  CPU single-thread 1280$\times$720 is 17765 ms; 16-thread is 2045 ms.
+These are fixture measurements, not production terrain throughput.
+\end{itemize}
+
+\section{LoD and compression implications}
+Existing feature-aware octree, compact TSLO v2 shared representations, runtime
+octree spatial LoD grid and fusion shader remain functional.  Independent LoD
+validation on the controlled realism study still reports abrupt transition
+popping above tolerance (transitions 0$\to$1: mean jump 169.9 m, normalized
+p95 0.311, popping fraction 0.962), so runtime blending is not claimed to
+guarantee zero visual popping.  The controlled A--G models occupy 13.6, 13.6,
+13.6, 15.8, 21.5, 21.6 and 11.2 KB respectively; the distilled G student is
+1.92$\times$ smaller than the hierarchical parent F (1.21$\times$ smaller than
+A) while operating at about
+1.00 $\mu$s/point in the existing native benchmark.  Conditioned, multi-task
+and temporal models add parameters (benchmark: baseline hierarchy 1891,
+conditioned 2874, multi-task 6048; temporal Fourier 1890, latent 1938, static
+baseline 1153) and must be distilled before compact runtime deployment.
+Prototype tokens and geological/hydrological feature-aware refinement are
+available as experimental mechanisms, but no compression or LoD-stability
+improvement is claimed without further measured ablations.
+
+\section{Implementation phases and dependencies}
+\begin{enumerate}
+\item[A] Audit/report, provenance contract, multimodal dataset/QC, land--ocean
+and separate water semantics, catalogue entries: implemented and tested.
+\item[B] NPL stream-power/thermal/talus/coastal/delta/volcanic/karst
+reference simulations, process datasets and budgets: implemented and tested;
+SPH/phase-field and D$\infty$/SWE not selected.
+\item[C] Conditioning provider, conditioned hierarchical FiLM/residual model,
+masked multi-task heads/losses, conditioned sample persistence and geomorphology
+targets: implemented and tested; weak short-budget task accuracy measured.
+\item[D] Spectral/anisotropic/wavelet/variogram analyses, resolution-aware
+spectral loss, Naturalness Score components and evolution objectives:
+implemented and tested; spectral generative auxiliary loss measured as
+regression.
+\item[E] Temporal 4D model (Fourier and keyframe-latent), temporal dataset
+provenance, spatial-only Eikonal and temporal smoothness, snapshot
+distillation: implemented and tested on simulated sequences only.
+\item[F] Conditional VAE generation, diversity/memorisation/condition-response
+evaluation and self-supervised natural feature discovery: implemented and
+tested; 3D diffusion not selected.
+\item[G] Geological causal graph and paired NPL interventions: implemented and
+tested; causal claims limited to simulated process responses/hypotheses.
+\item[H] LoD/runtime preservation, runtime summary, tracked Earth System
+Benchmark, configs, tests, figures, README and reports: implemented.
+\end{enumerate}
+
+\section{Risks and computational costs}
+\begin{itemize}
+\item NumPy CPU training limits scale; conditioned/temporal/generative
+benchmarks are deliberately small and short-budget.  Larger real-data
+experiments would need profile-guided batching, possibly optional torch
+backend, and authenticated high-resolution tiles.
+\item NPL simulations are approximate (no shallow-water/SPH/phase-field
+solvers; sediment routing and budgets are simplified).  They are useful for
+labelled process data and controlled interventions, not calibrated forecasts.
+\item Multimodal real layers are largely absent; land--ocean demos depend on
+synthetic priors, and catalogue metadata must be verified per product before
+acquisition.  DGT downloads remain blocked by account authentication.
+\item Conditioning/generation/temporal models add parameters and training cost;
+conditioning did not improve geometric validation MAE in the short synthetic
+benchmark, and spectral auxiliary loss harmed VAE reconstruction in its
+ablation.  These negative results are preserved honestly.
+\item Spectral/fractal/prototype/Naturalness aggregate metrics are diagnostic
+proxies; resolution limits and statistical reference distributions must be
+considered.  Unsupported GPU paths must remain explicit and are not silently
+executed.
+\item Geological causal edges and subsurface layer priors are hypotheses or
+synthetic priors, not observations; surface DEMs cannot determine exact
+underground structures.
+\end{itemize}
+
+\section{Test and benchmark plan and measured results}
+\subsection{Automated tests}
+The pre-existing suites remain green: 462 C++ checks, 0 failures, 0 skipped.
+The Python suite is extended with 24 new tests in
+\fpath{tests/python/test_earth_intelligence.py} covering provenance/QC,
+land--ocean and water semantics, conditioning attachments, NPL
+determinism/budgets/synthetic labels/pipeline entry, conditioned model
+zero-init/parity/gates/gradients/Lipschitz, masked multi-task losses,
+temporal parity/Eikonal scope/training/dataset/distillation, spectral analysis
+and DFT loss, naturalness components/aggregate sensitivity/optional labels,
+generative VAE training/ablation/evaluation/roundtrip, feature discovery
+contrastive/clustering/search/provenance, causal graph/interventions,
+layered subsurface/separate water, few-shot transfer and evolution objective
+integration.  Final Python total is 150 tests, 0 failures, 0 skipped (see
+\fpath{results/test_summary.json} and the final run log).
+
+\subsection{Earth System Benchmark}
+\fpath{scripts/run_earth_intelligence_benchmark.py} runs the reproducible
+benchmark in about 8 s on the shared CPU and writes
+the tracked JSON \fpath{benchmarks/earth_system_benchmark.json} and Markdown
+summary plus result artefacts under \fpath{results/earth_benchmark/}.
+Measured headline results:
+
+\begin{longtable}{L{4.3cm}L{3.0cm}L{7.0cm}}
+\toprule
+Benchmark & Result & Honest interpretation \\
+\midrule
+Real A--G reconstruction (30 m Madeira, short budget) & A val wMAE 126.56 m, height-block MAE 333.08 m; G 126.18 m, 149.17 m; sizes 13.6 kB A, 11.2 kB G & Height-block error improves by 183.9 m A$\to$G; A--F share 350 steps, G 180 distillation steps; not converged, critical-feature preservation still false. \\
+Conditioned synthetic equal budget (90 steps) & Baseline 15.542 m wMAE; conditioned 15.576 m; multi-task 15.592 m; condition-swap response 2.12/2.17 m & Conditioning/multi-task did not improve short-budget SDF wMAE; model is trainable, condition-sensitive and exposes masked tasks. Multi-task derived MAE: slope 11.01$^\circ$, roughness 4.22 m, curvature 0.0071, ridge 0.270, valley 0.293, water 0.425. \\
+Temporal simulated sequence (4 snapshots, held-out time 6) & Fourier 1.762$\to$0.961 m held-out; all-snapshot mean 0.903 m; latent keyframes 1.038 m held-out / 0.889 m all; static baseline 1.020 m held-out / 0.953 m all & Temporal Fourier improves held-out interpolation by 0.060 m over static baseline; latent keyframes is slightly worse held-out but slightly better all-snapshot mean; simulated only, no measured history. \\
+Naturalness (real model, held-out block) & Naturalness error A 0.493, G 0.489; spectral component regressed 0.264$\to$0.119 & Component separation exposes the regression; 5 components unavailable due missing labels/inputs. Degradation demo aggregate 0.788 with sensitivity [0.774, 0.804]. \\
+Generative VAE (48 synthetic patches) & Spectral aux: recon RMSE 32.93 m, spectral log-power MAE 4.21, diversity 14.81 m; no aux: 17.07 m, 2.85, 23.97 m; near-dup 0.0 both & Spectral auxiliary loss regressed reconstruction/spectral/diversity in this short run; no diffusion model; synthetic outputs only. \\
+Feature discovery & Synthetic 24 patches: 6 clusters, InfoNCE loss 0.103, preset purity 0.483; real 72 patches: 6 clusters, loss 0.365 & Unsupervised motifs with provenance links only; no authoritative geological names or compression/reconstruction improvement claim. \\
+Causal NPL interventions & Precipitation $\times2$: $-0.041$ m; weak rock $0.4$: $-0.116$ m; uplift $\times2.5$: $+0.600$ m; sea level $+25$ m: flooded $+0.441$; erosion $\times2$: $-0.081$ m & Paired approximate simulations under fixed initial terrain; not empirical causal proof. \\
+Subsurface \& water & 3 synthetic-prior layers under real DSM crop; probe material [0,1,2,3,0] at depths [-1,1.5,6,18,45] m; inner water probe [1,0] & Layer priors are not observed geology; ocean water volume/surface kept separate from solid seabed. \\
+Few-shot transfer (real cached regions) & 85 support samples, 20 steps, 0.031 s; target held-out wMAE 204.976$\to$204.967 m; other-region zero-shot 57.641$\to$57.630 m & Cost measured; improvements are tiny under 20 steps; local-frame translation alignment only, different relief makes cross-region errors not directly comparable. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Original vs extended architecture summary}
+The original SDF/reconstruction stack remains the geometric baseline and is
+still the only CPU/Vulkan-exportable path for compact runtime models.  New
+components improve process/data understanding, temporal interpolation on
+simulated sequences, conditioning/task interfaces, spectral/naturalness
+diagnostics, generation diversity metrics and causal/sub surface semantics,
+while several short-budget results are neutral or regressive and are reported
+as measured.  No unmeasured improvement is claimed.
+
+\subsection{Reproducibility and files}
+Reproduce with:
+\begin{verbatim}
+make -j8 all
+PYTHONPATH=python python3 scripts/run_tests.py
+python3 scripts/run_earth_intelligence_benchmark.py
+make docs
+\end{verbatim}
+Key new/changed files: \fpath{python/terrain_learning/datasets/multimodal.py},
+\fpath{conditioning.py}, \fpath{temporal.py}, \fpath{datasets/registry.py},
+\fpath{datasets/groundtruth.py}, \fpath{datasets/__init__.py} (unchanged
+export surface), \fpath{processes/npl.py}, \fpath{models/conditioned.py},
+\fpath{models/multitask.py}, \fpath{models/temporal.py},
+\fpath{models/generative.py}, \fpath{training/losses.py},
+\fpath{training/sampler.py}, \fpath{training/metrics.py},
+\fpath{spectral.py}, \fpath{natural_features.py},
+\fpath{evaluation/naturalness.py}, \fpath{evaluation/objectives.py},
+\fpath{evaluation/transfer.py}, \fpath{evolution/engine.py},
+\fpath{geology/causal.py}, \fpath{geology/subsurface.py},
+\fpath{scripts/run_earth_intelligence_benchmark.py},
+\fpath{configs/earth_*.json}, \fpath{tests/python/test_earth_intelligence.py},
+\fpath{benchmarks/earth_system_benchmark.json},
+\fpath{docs/figures/earth_generation_samples.png},
+\fpath{docs/figures/earth_feature_prototypes.png}, \fpath{README.md} and this
+report.  Generated caches/results live under git-ignored \fpath{results/} and
+\fpath{datasets/cache/}.
+
+\end{document}

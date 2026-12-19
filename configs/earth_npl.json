@@ -1,0 +1,90 @@
+{
+  "name": "earth_npl",
+  "description": "Natural Process Learning reference simulations (approximate deterministic models; all outputs simulated/synthetic with budgets).",
+  "seed": 0,
+  "landscape_evolution_real_region": {
+    "region": "madeira_central",
+    "crop_size_cells": 28,
+    "crop_offset_cells": [
+      40,
+      40
+    ],
+    "steps": 15,
+    "snapshot_interval": 5,
+    "dt": 1.0,
+    "uplift_rate_m_per_step": 0.02,
+    "erosion_k": 0.01,
+    "stream_power_m": 0.5,
+    "stream_power_n": 1.0,
+    "thermal_diffusivity": 0.02,
+    "talus_angle_deg": 38.0,
+    "talus_rate": 0.05,
+    "rainfall_m_per_step": 0.002,
+    "runoff_fraction": 0.55
+  },
+  "synthetic_process_dataset": {
+    "process": "landscape_evolution",
+    "size": 24,
+    "pixel_size_m": 10.0,
+    "config": {
+      "steps": 6,
+      "snapshot_interval": 3,
+      "erosion_k": 0.01,
+      "uplift_rate_m_per_step": 0.02
+    },
+    "samples_per_snapshot": {
+      "n_surface": 30,
+      "n_near": 18,
+      "n_interior": 6,
+      "n_exterior": 6,
+      "n_uniform": 6
+    }
+  },
+  "coastal_delta": {
+    "size": 24,
+    "pixel_size_m": 10.0,
+    "steps": 10,
+    "snapshot_interval": 5,
+    "sea_level_m": 4.5,
+    "sea_level_rise_m_per_step": 0.01,
+    "wave_energy": 1.0,
+    "delta_sediment_rate_m3_per_step": 80.0,
+    "delta_channel_threshold": 8.0,
+    "dune_deposition_rate": 0.01
+  },
+  "volcanic": {
+    "size": 24,
+    "pixel_size_m": 10.0,
+    "steps": 8,
+    "snapshot_interval": 4,
+    "cone_height_m": 45.0,
+    "cone_radius_m": 80.0,
+    "lava_channels": 7
+  },
+  "karst": {
+    "size": 24,
+    "pixel_size_m": 10.0,
+    "steps": 8,
+    "snapshot_interval": 4,
+    "fracture_density": 3,
+    "dissolution_rate_m_per_step": 0.015,
+    "sinkholes": [
+      {
+        "x_fraction": 0.35,
+        "z_fraction": 0.4,
+        "radius_m": 30.0,
+        "depth_m": 5.0
+      },
+      {
+        "x_fraction": 0.65,
+        "z_fraction": 0.62,
+        "radius_m": 22.0,
+        "depth_m": 4.0
+      }
+    ]
+  },
+  "algorithms_not_selected": {
+    "SPH": "cost/complexity not justified for initial training-data generation",
+    "phase_field": "deferred; high cost relative to lightweight reference models"
+  }
+}

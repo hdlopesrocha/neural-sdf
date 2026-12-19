@@ -1,0 +1,88 @@
+{
+  "name": "earth_system_benchmark",
+  "description": "Reproducible Earth System Benchmark: reconstruction (real Madeira controlled run), multimodal/provenance, NPL budgets, conditioned/multitask equal-budget synthetic comparison, temporal snapshots, naturalness components, generative diversity/memorisation, feature discovery, causal interventions, compression/runtime summaries and honest limitations.",
+  "out_dir": "results/earth_benchmark",
+  "tracked_out": "benchmarks/earth_system_benchmark.json",
+  "configs": {
+    "multimodal": "configs/earth_multimodal.json",
+    "npl": "configs/earth_npl.json",
+    "conditioned": "configs/earth_conditioned.json",
+    "temporal": "configs/earth_temporal.json",
+    "generative": "configs/earth_generative.json"
+  },
+  "reconstruction_source": "results/realism_controlled/controlled_comparison.json",
+  "naturalness_model": "results/realism_controlled/model_G_lod_distilled.tslm",
+  "raymarch_source": "results/raymarch_benchmark.json",
+  "feature_discovery": {
+    "n_clusters": 6,
+    "contrastive_steps": 30,
+    "embed_dim": 12,
+    "hidden_dim": 24,
+    "augmentations": 4,
+    "real_patch_size": 12,
+    "real_patch_stride": 6,
+    "synthetic_patch_size": 8,
+    "synthetic_patch_stride": 4,
+    "max_real_patches": 72,
+    "save_prototype_sheet": "docs/figures/earth_feature_prototypes.png"
+  },
+  "causal": {
+    "interventions": {
+      "precipitation": 2.0,
+      "rock_resistance": 0.4,
+      "uplift": 2.5,
+      "sea_level": 25.0,
+      "erosion_intensity": 2.0
+    },
+    "config": {
+      "steps": 8,
+      "erosion_k": 0.02,
+      "uplift_rate_m_per_step": 0.05,
+      "dt": 1.0
+    }
+  },
+  "subsurface": {
+    "thicknesses_m": [
+      2.0,
+      8.0,
+      20.0
+    ],
+    "material_classes": [
+      1,
+      2,
+      3
+    ],
+    "names": [
+      "soil",
+      "sediment",
+      "bedrock"
+    ],
+    "uncertainty_m": 10.0
+  },
+  "transfer": {
+    "support_samples": {
+      "surface": 40,
+      "near": 24,
+      "interior": 8,
+      "exterior": 8,
+      "uniform": 8
+    },
+    "steps": 20,
+    "batch_size": 48,
+    "lr": 0.004,
+    "use_real_region": true,
+    "target_region": "madeira_west",
+    "source_region": "lisbon_nw"
+  },
+  "limitations": [
+    "No real DGT LiDAR tiles, GEBCO/EMODnet bathymetry, geological maps, climate reanalysis or satellite imagery were downloaded; catalogue metadata only.",
+    "Bathymetry in the land-ocean demo is a synthetic prior; land is synthetic for the semantics test. Real Madeira DEM is used for quality/conditioning/spectral/naturalness checks.",
+    "NPL simulations are approximate deterministic reference models, not physically exact; all NPL/generative samples are simulated/synthetic.",
+    "Conditioned, multi-task and temporal models are Python research architectures with no native C++/Vulkan execution; distillation to supported compact TSLM students is the deployment path.",
+    "Controlled real-data reconstruction A-G remains short-budget and not converged.",
+    "Feature-discovery clusters are unsupervised motif ids, not authoritative geological classes; benefit for reconstruction/compression/generation is not claimed without further ablations."
+  ],
+  "generative": {
+    "sample_figure": "docs/figures/earth_generation_samples.png"
+  }
+}

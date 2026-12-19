@@ -1,0 +1,4933 @@
+{
+  "schema_version": 1,
+  "name": "earth_system_benchmark",
+  "timestamp": "2026-12-19T16:25:44Z",
+  "environment": {
+    "python": "3.12.4",
+    "platform": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
+    "numpy": "2.5.3"
+  },
+  "config": {
+    "name": "earth_system_benchmark",
+    "description": "Reproducible Earth System Benchmark: reconstruction (real Madeira controlled run), multimodal/provenance, NPL budgets, conditioned/multitask equal-budget synthetic comparison, temporal snapshots, naturalness components, generative diversity/memorisation, feature discovery, causal interventions, compression/runtime summaries and honest limitations.",
+    "out_dir": "results/earth_benchmark",
+    "tracked_out": "benchmarks/earth_system_benchmark.json",
+    "configs": {
+      "multimodal": "configs/earth_multimodal.json",
+      "npl": "configs/earth_npl.json",
+      "conditioned": "configs/earth_conditioned.json",
+      "temporal": "configs/earth_temporal.json",
+      "generative": "configs/earth_generative.json"
+    },
+    "reconstruction_source": "results/realism_controlled/controlled_comparison.json",
+    "naturalness_model": "results/realism_controlled/model_G_lod_distilled.tslm",
+    "raymarch_source": "results/raymarch_benchmark.json",
+    "feature_discovery": {
+      "n_clusters": 6,
+      "contrastive_steps": 30,
+      "embed_dim": 12,
+      "hidden_dim": 24,
+      "augmentations": 4,
+      "real_patch_size": 12,
+      "real_patch_stride": 6,
+      "synthetic_patch_size": 8,
+      "synthetic_patch_stride": 4,
+      "max_real_patches": 72,
+      "save_prototype_sheet": "docs/figures/earth_feature_prototypes.png"
+    },
+    "causal": {
+      "interventions": {
+        "precipitation": 2.0,
+        "rock_resistance": 0.4,
+        "uplift": 2.5,
+        "sea_level": 25.0,
+        "erosion_intensity": 2.0
+      },
+      "config": {
+        "steps": 8,
+        "erosion_k": 0.02,
+        "uplift_rate_m_per_step": 0.05,
+        "dt": 1.0
+      }
+    },
+    "subsurface": {
+      "thicknesses_m": [
+        2.0,
+        8.0,
+        20.0
+      ],
+      "material_classes": [
+        1,
+        2,
+        3
+      ],
+      "names": [
+        "soil",
+        "sediment",
+        "bedrock"
+      ],
+      "uncertainty_m": 10.0
+    },
+    "transfer": {
+      "support_samples": {
+        "surface": 40,
+        "near": 24,
+        "interior": 8,
+        "exterior": 8,
+        "uniform": 8
+      },
+      "steps": 20,
+      "batch_size": 48,
+      "lr": 0.004,
+      "use_real_region": true,
+      "target_region": "madeira_west",
+      "source_region": "lisbon_nw"
+    },
+    "limitations": [
+      "No real DGT LiDAR tiles, GEBCO/EMODnet bathymetry, geological maps, climate reanalysis or satellite imagery were downloaded; catalogue metadata only.",
+      "Bathymetry in the land-ocean demo is a synthetic prior; land is synthetic for the semantics test. Real Madeira DEM is used for quality/conditioning/spectral/naturalness checks.",
+      "NPL simulations are approximate deterministic reference models, not physically exact; all NPL/generative samples are simulated/synthetic.",
+      "Conditioned, multi-task and temporal models are Python research architectures with no native C++/Vulkan execution; distillation to supported compact TSLM students is the deployment path.",
+      "Controlled real-data reconstruction A-G remains short-budget and not converged.",
+      "Feature-discovery clusters are unsupervised motif ids, not authoritative geological classes; benefit for reconstruction/compression/generation is not claimed without further ablations."
+    ],
+    "generative": {
+      "sample_figure": "docs/figures/earth_generation_samples.png"
+    }
+  },
+  "datasets": {
+    "local_real_available": [
+      "lisbon_nw.tslh",
+      "madeira_central.tslh",
+      "madeira_east.tslh",
+      "madeira_west.tslh",
+      "porto_santo.tslh"
+    ],
+    "really_downloaded_in_this_work": [],
+    "catalogue_only_examples": [
+      "DGT tiles (account required)",
+      "GEBCO",
+      "EMODnet",
+      "Portuguese geological maps",
+      "WorldClim",
+      "ERA5-Land",
+      "Sentinel-2",
+      "Landsat"
+    ],
+    "synthetic_or_simulated": [
+      "NPL process sequences",
+      "land-ocean bathymetry demo prior",
+      "conditional synthetic landscapes/VAE",
+      "subsurface layer priors",
+      "conditioned/multitask training landscapes"
+    ]
+  },
+  "sections_completed": [
+    "reconstruction",
+    "multimodal",
+    "npl",
+    "conditioned",
+    "temporal",
+    "spectral_naturalness",
+    "generative",
+    "feature_discovery",
+    "causal_subsurface",
+    "transfer"
+  ],
+  "section_errors": {},
+  "reconstruction_and_runtime": {
+    "available": true,
+    "source": "results/realism_controlled/controlled_comparison.json",
+    "experiment": "controlled_realism_comparison_A_to_G",
+    "region": "madeira_central",
+    "seeds": {
+      "experiment_seed": 0,
+      "sample_seed": 1,
+      "train_seed": 0
+    },
+    "budget": {
+      "gradient_steps_A_to_F": 350,
+      "distillation_steps_G": 180,
+      "batch_size": 512,
+      "note": "A-F equal gradient-step budgets; G separate distillation budget"
+    },
+    "data": {
+      "region": "madeira_central",
+      "val_box_local": [
+        2550.0,
+        2550.0,
+        3450.0,
+        3450.0
+      ],
+      "seeds": {
+        "sample_seed": 1,
+        "train_seed": 0,
+        "val_seed": 1
+      },
+      "counts": {
+        "surface": 1100,
+        "near": 650,
+        "interior": 220,
+        "exterior": 220,
+        "uniform": 180
+      },
+      "val_counts": {
+        "surface": 380,
+        "near": 220,
+        "interior": 80,
+        "exterior": 80,
+        "uniform": 60
+      },
+      "n_train_approx": 2299,
+      "n_train_feature": 2974,
+      "n_train_triangulated": 1467,
+      "n_val": 806,
+      "preprocess_seconds": 1.5235439230000338,
+      "triangulated_preprocess_seconds": 0.0,
+      "triangulation": {
+        "method": "quadtree adaptive triangulation with 2:1 balance and hanging-node midpoint fans",
+        "max_depth": 3,
+        "leaf_cells": 64,
+        "vertices": 145,
+        "triangles": 256,
+        "hanging_vertices": 0,
+        "skipped_invalid_cells": 0,
+        "balance_rounds": 0,
+        "error_tolerance_m": 2.0,
+        "curvature_tolerance": null,
+        "feature_masks": [],
+        "heightfield_pixel_size_m": 30.0,
+        "source_bounds_local": [
+          0.0,
+          0.0,
+          6000.0,
+          6000.0
+        ],
+        "crack_free": true,
+        "provenance": "derived from heightfield; triangulation approximates the gridded reference"
+      },
+      "approx_vs_triangulated": {
+        "queries": 120,
+        "band_m": 120.0,
+        "approx_vs_triangulated_mae_m": 59.95562362402816,
+        "approx_vs_triangulated_rmse_m": 76.13734814246375,
+        "approx_vs_triangulated_max_abs_m": 253.92527262319555,
+        "approx_vs_triangulated_mean_signed_m": 0.009792756575551446,
+        "field_class": "EXACT_SDF",
+        "reference": "exact SDF to the closed adaptive triangulated terrain (discretised at error tolerance)",
+        "note": "both fields are derived; the exact reference is exact with respect to its triangle mesh, not to the continuous terrain"
+      },
+      "geomorphology": {
+        "epsg": 32628,
+        "pixel_size_m": 30.0,
+        "valid_fraction": 1.0,
+        "scales_m": [
+          1.0,
+          2.0,
+          5.0,
+          10.0,
+          25.0,
+          50.0,
+          100.0,
+          250.0
+        ],
+        "scale_metadata": {
+          "1.0": {
+            "requested_scale_m": 1.0,
+            "effective_scale_m": 30.0,
+            "radius_cells": 1,
+            "resolution_limited": true,
+            "available_fields": [
+              "slope_rad",
+              "slope_deg",
+              "aspect_deg",
+              "profile_curvature",
+              "plan_curvature",
+              "mean_curvature",
+              "gaussian_curvature",
+              "roughness",
+              "tpi",
+              "positive_openness_deg",
+              "negative_openness_deg",
+              "ridge_likelihood",
+              "valley_likelihood",
+              "peak_likelihood",
+              "channel_likelihood",
+              "local_elevation_variation",
+              "normal_variation_range_deg",
+              "normal_variation_std_deg",
+              "gradient_x",
+              "gradient_z",
+              "effective_scale_m",
+              "radius_cells",
+              "resolution_limited",
+              "cliff_slope_threshold_deg"
+            ]
+          },
+          "2.0": {
+            "requested_scale_m": 2.0,
+            "effective_scale_m": 30.0,
+            "radius_cells": 1,
+            "resolution_limited": true,
+            "available_fields": [
+              "slope_rad",
+              "slope_deg",
+              "aspect_deg",
+              "profile_curvature",
+              "plan_curvature",
+              "mean_curvature",
+              "gaussian_curvature",
+              "roughness",
+              "tpi",
+              "positive_openness_deg",
+              "negative_openness_deg",
+              "ridge_likelihood",
+              "valley_likelihood",
+              "peak_likelihood",
+              "channel_likelihood",
+              "local_elevation_variation",
+              "normal_variation_range_deg",
+              "normal_variation_std_deg",
+              "gradient_x",
+              "gradient_z",
+              "effective_scale_m",
+              "radius_cells",
+              "resolution_limited",
+              "cliff_slope_threshold_deg"
+            ]
+          },
+          "5.0": {
+            "requested_scale_m": 5.0,
+            "effective_scale_m": 30.0,
+            "radius_cells": 1,
+            "resolution_limited": true,
+            "available_fields": [
+              "slope_rad",
+              "slope_deg",
+              "aspect_deg",
+              "profile_curvature",
+              "plan_curvature",
+              "mean_curvature",
+              "gaussian_curvature",
+              "roughness",
+              "tpi",
+              "positive_openness_deg",
+              "negative_openness_deg",
+              "ridge_likelihood",
+              "valley_likelihood",
+              "peak_likelihood",
+              "channel_likelihood",
+              "local_elevation_variation",
+              "normal_variation_range_deg",
+              "normal_variation_std_deg",
+              "gradient_x",
+              "gradient_z",
+              "effective_scale_m",
+              "radius_cells",
+              "resolution_limited",
+              "cliff_slope_threshold_deg"
+            ]
+          },
+          "10.0": {
+            "requested_scale_m": 10.0,
+            "effective_scale_m": 30.0,
+            "radius_cells": 1,
+            "resolution_limited": true,
+            "available_fields": [
+              "slope_rad",
+              "slope_deg",
+              "aspect_deg",
+              "profile_curvature",
+              "plan_curvature",
+              "mean_curvature",
+              "gaussian_curvature",
+              "roughness",
+              "tpi",
+              "positive_openness_deg",
+              "negative_openness_deg",
+              "ridge_likelihood",
+              "valley_likelihood",
+              "peak_likelihood",
+              "channel_likelihood",
+              "local_elevation_variation",
+              "normal_variation_range_deg",
+              "normal_variation_std_deg",
+              "gradient_x",
+              "gradient_z",
+              "effective_scale_m",
+              "radius_cells",
+              "resolution_limited",
+              "cliff_slope_threshold_deg"
+            ]
+          },
+          "25.0": {
+            "requested_scale_m": 25.0,
+            "effective_scale_m": 30.0,
+            "radius_cells": 1,
+            "resolution_limited": true,
+            "available_fields": [
+              "slope_rad",
+              "slope_deg",
+              "aspect_deg",
+              "profile_curvature",
+              "plan_curvature",
+              "mean_curvature",
+              "gaussian_curvature",
+              "roughness",
+              "tpi",
+              "positive_openness_deg",
+              "negative_openness_deg",
+              "ridge_likelihood",
+              "valley_likelihood",
+              "peak_likelihood",
+              "channel_likelihood",
+              "local_elevation_variation",
+              "normal_variation_range_deg",
+              "normal_variation_std_deg",
+              "gradient_x",
+              "gradient_z",
+              "effective_scale_m",
+              "radius_cells",
+              "resolution_limited",
+              "cliff_slope_threshold_deg"
+            ]
+          },
+          "50.0": {
+            "requested_scale_m": 50.0,
+            "effective_scale_m": 60.0,
+            "radius_cells": 2,
+            "resolution_limited": true,
+            "available_fields": [
+              "slope_rad",
+              "slope_deg",
+              "aspect_deg",
+              "profile_curvature",
+              "plan_curvature",
+              "mean_curvature",
+              "gaussian_curvature",
+              "roughness",
+              "tpi",
+              "positive_openness_deg",
+              "negative_openness_deg",
+              "ridge_likelihood",
+              "valley_likelihood",
+              "peak_likelihood",
+              "channel_likelihood",
+              "local_elevation_variation",
+              "normal_variation_range_deg",
+              "normal_variation_std_deg",
+              "gradient_x",
+              "gradient_z",
+              "effective_scale_m",
+              "radius_cells",
+              "resolution_limited",
+              "cliff_slope_threshold_deg"
+            ]
+          },
+          "100.0": {
+            "requested_scale_m": 100.0,
+            "effective_scale_m": 90.0,
+            "radius_cells": 3,
+            "resolution_limited": false,
+            "available_fields": [
+              "slope_rad",
+              "slope_deg",
+              "aspect_deg",
+              "profile_curvature",
+              "plan_curvature",
+              "mean_curvature",
+              "gaussian_curvature",
+              "roughness",
+              "tpi",
+              "positive_openness_deg",
+              "negative_openness_deg",
+              "ridge_likelihood",
+              "valley_likelihood",
+              "peak_likelihood",
+              "channel_likelihood",
+              "local_elevation_variation",
+              "normal_variation_range_deg",
+              "normal_variation_std_deg",
+              "gradient_x",
+              "gradient_z",
+              "effective_scale_m",
+              "radius_cells",
+              "resolution_limited",
+              "cliff_slope_threshold_deg"
+            ]
+          },
+          "250.0": {
+            "requested_scale_m": 250.0,
+            "effective_scale_m": 240.0,
+            "radius_cells": 8,
+            "resolution_limited": false,
+            "available_fields": [
+              "slope_rad",
+              "slope_deg",
+              "aspect_deg",
+              "profile_curvature",
+              "plan_curvature",
+              "mean_curvature",
+              "gaussian_curvature",
+              "roughness",
+              "tpi",
+              "positive_openness_deg",
+              "negative_openness_deg",
+              "ridge_likelihood",
+              "valley_likelihood",
+              "peak_likelihood",
+              "channel_likelihood",
+              "local_elevation_variation",
+              "normal_variation_range_deg",
+              "normal_variation_std_deg",
+              "gradient_x",
+              "gradient_z",
+              "effective_scale_m",
+              "radius_cells",
+              "resolution_limited",
+              "cliff_slope_threshold_deg"
+            ]
+          }
+        },
+        "primary_scale_m": 60.0,
+        "primary_effective_scale_m": 60.0,
+        "mask_counts": {
+          "mountain_peaks": {
+            "cells": 19,
+            "valid_fraction": 0.000475
+          },
+          "mountain_ridges": {
+            "cells": 4875,
+            "valid_fraction": 0.121875
+          },
+          "cliffs": {
+            "cells": 17760,
+            "valid_fraction": 0.444
+          },
+          "escarpments": {
+            "cells": 8776,
+            "valid_fraction": 0.2194
+          },
+          "valleys": {
+            "cells": 1609,
+            "valid_fraction": 0.040225
+          },
+          "ravines": {
+            "cells": 0,
+            "valid_fraction": 0.0
+          },
+          "erosion_channels": {
+            "cells": 2608,
+            "valid_fraction": 0.0652
+          },
+          "rolling_hills": {
+            "cells": 4526,
+            "valid_fraction": 0.11315
+          },
+          "flat_plains": {
+            "cells": 55,
+            "valid_fraction": 0.001375
+          },
+          "depressions": {
+            "cells": 518,
+            "valid_fraction": 0.01295
+          },
+          "rocky_terrain": {
+            "cells": 9332,
+            "valid_fraction": 0.2333
+          },
+          "coastal_cliffs": {
+            "cells": 127,
+            "valid_fraction": 0.003175
+          },
+          "water_channels": {
+            "cells": 2690,
+            "valid_fraction": 0.06725
+          },
+          "lakes": {
+            "cells": 611,
+            "valid_fraction": 0.015275
+          },
+          "surface_water": {
+            "cells": 0,
+            "valid_fraction": 0.0
+          }
+        },
+        "hydrology": {
+          "channel_threshold_cells": 40.0,
+          "channel_threshold_area_m2": 36000.0,
+          "channel_cells": 3013,
+          "watershed_count": 62,
+          "sink_count": 62,
+          "lake_cells": 611,
+          "note": "D8 terrain drainage derived from the heightfield; OSM water is contextual, not measured 3D water geometry"
+        },
+        "provenance": {
+          "source": "derived from heightfield DEM; masks are not observed geometry",
+          "mask_policy": "feature masks guide training sampling and evaluation only; never fabricate terrain geometry",
+          "nodata": "derivatives/windows exclude nodata; cells adjacent to nodata become NaN unless sufficient valid support remains",
+          "water_context": "OSM water vectors are contextual 2D supervision/validation only; no depths/levels invented",
+          "stores_elevation": false
+        },
+        "likelihood_statistics": {
+          "ridge_likelihood": {
+            "finite_count": 38416,
+            "mean": 0.35120322439589285,
+            "p95": 0.7654183348181237
+          },
+          "valley_likelihood": {
+            "finite_count": 40000,
+            "mean": 0.35465322822063017,
+            "p95": 0.6003486910942726
+          },
+          "peak_likelihood": {
+            "finite_count": 39996,
+            "mean": 0.10137318943201538,
+            "p95": 0.2460880909215361
+          },
+          "channel_likelihood": {
+            "finite_count": 40000,
+            "mean": 0.3406108756498555,
+            "p95": 0.6150277725236795
+          },
+          "cliff_likelihood": {
+            "finite_count": 40000,
+            "mean": 0.6726653161174073,
+            "p95": 1.0
+          }
+        }
+      },
+      "dataset_quality": {
+        "feature": {
+          "json": "/home/hdlrocha/neural-sdf/results/realism/dataset_quality/feature_aware_train.json",
+          "heatmaps": {
+            "sample_density": "/home/hdlrocha/neural-sdf/results/realism/dataset_quality/feature_aware_train_sample_density.png",
+            "distance_distribution": "/home/hdlrocha/neural-sdf/results/realism/dataset_quality/feature_aware_train_distance_distribution.png"
+          }
+        },
+        "validation": {
+          "json": "/home/hdlrocha/neural-sdf/results/realism/dataset_quality/heldout_val.json",
+          "heatmaps": {
+            "sample_density": "/home/hdlrocha/neural-sdf/results/realism/dataset_quality/heldout_val_sample_density.png",
+            "distance_distribution": "/home/hdlrocha/neural-sdf/results/realism/dataset_quality/heldout_val_distance_distribution.png"
+          }
+        },
+        "baseline": {
+          "json": "/home/hdlrocha/neural-sdf/results/realism/dataset_quality/baseline_train.json",
+          "heatmaps": {
+            "sample_density": "/home/hdlrocha/neural-sdf/results/realism/dataset_quality/baseline_train_sample_density.png",
+            "distance_distribution": "/home/hdlrocha/neural-sdf/results/realism/dataset_quality/baseline_train_distance_distribution.png"
+          }
+        }
+      },
+      "domain_min": [
+        0.0,
+        178.16208038330078,
+        0.0
+      ],
+      "domain_max": [
+        6000.0,
+        2209.5998916625977,
+        6000.0
+      ],
+      "note": "real 30 m DEM controlled experiments; triangulated ground truth approximates heightfield at tolerance 2 m"
+    },
+    "results": {
+      "A_baseline": {
+        "gradient_steps": 350,
+        "num_parameters": null,
+        "serialized_bytes": 13584,
+        "training_seconds": null,
+        "inference_us_per_point": null,
+        "validation_weighted_mae_m": 126.55833238517934,
+        "validation_mae_m": 135.4325593995677,
+        "heightfield_val_block_mae_m": 333.0791638045163,
+        "heightfield_val_block_rmse_m": 388.1827819168395,
+        "normal_angle_mean_deg": 29.725867441397916,
+        "critical_feature_preservation_mean": 0.14218797323163884,
+        "critical_features_within_tolerance": false
+      },
+      "B_improved_ground_truth": {
+        "gradient_steps": 350,
+        "num_parameters": null,
+        "serialized_bytes": 13600,
+        "training_seconds": null,
+        "inference_us_per_point": null,
+        "validation_weighted_mae_m": 126.52995281219567,
+        "validation_mae_m": 135.41631760928388,
+        "heightfield_val_block_mae_m": 214.86365166857053,
+        "heightfield_val_block_rmse_m": 250.2635642474493,
+        "normal_angle_mean_deg": 38.23758063185652,
+        "critical_feature_preservation_mean": 0.14230910971445582,
+        "critical_features_within_tolerance": false
+      },
+      "C_feature_aware": {
+        "gradient_steps": 350,
+        "num_parameters": null,
+        "serialized_bytes": 13568,
+        "training_seconds": null,
+        "inference_us_per_point": null,
+        "validation_weighted_mae_m": 128.3201525145842,
+        "validation_mae_m": 136.3116729849239,
+        "heightfield_val_block_mae_m": 291.807141607805,
+        "heightfield_val_block_rmse_m": 328.5838186804454,
+        "normal_angle_mean_deg": 32.28340987078366,
+        "critical_feature_preservation_mean": 0.12865277496542976,
+        "critical_features_within_tolerance": false
+      },
+      "D_multiscale_neural": {
+        "gradient_steps": 350,
+        "num_parameters": null,
+        "serialized_bytes": 15824,
+        "training_seconds": null,
+        "inference_us_per_point": null,
+        "validation_weighted_mae_m": 126.20729627485933,
+        "validation_mae_m": 134.96013186745478,
+        "heightfield_val_block_mae_m": 149.30453445087105,
+        "heightfield_val_block_rmse_m": 170.19093311067434,
+        "normal_angle_mean_deg": 34.74306996286353,
+        "critical_feature_preservation_mean": 0.17829876524941635,
+        "critical_features_within_tolerance": false
+      },
+      "E_hierarchical_progressive": {
+        "gradient_steps": 350,
+        "num_parameters": null,
+        "serialized_bytes": 21536,
+        "training_seconds": null,
+        "inference_us_per_point": null,
+        "validation_weighted_mae_m": 126.46253578475851,
+        "validation_mae_m": 135.3396290927543,
+        "heightfield_val_block_mae_m": 201.67771078029133,
+        "heightfield_val_block_rmse_m": 233.3681336605684,
+        "normal_angle_mean_deg": 33.95650311241775,
+        "critical_feature_preservation_mean": 0.23103798681744311,
+        "critical_features_within_tolerance": false
+      },
+      "F_hierarchical_adaptive": {
+        "gradient_steps": 350,
+        "num_parameters": null,
+        "serialized_bytes": 21552,
+        "training_seconds": null,
+        "inference_us_per_point": null,
+        "validation_weighted_mae_m": 126.35824887509254,
+        "validation_mae_m": 135.21620880396173,
+        "heightfield_val_block_mae_m": 148.14915320117788,
+        "heightfield_val_block_rmse_m": 167.86339239641953,
+        "normal_angle_mean_deg": 34.94924447591841,
+        "critical_feature_preservation_mean": 0.20862737513607438,
+        "critical_features_within_tolerance": false
+      },
+      "G_lod_distilled_final": {
+        "gradient_steps": 180,
+        "num_parameters": null,
+        "serialized_bytes": 11200,
+        "training_seconds": null,
+        "inference_us_per_point": null,
+        "validation_weighted_mae_m": 126.17608712396377,
+        "validation_mae_m": 134.9202073482585,
+        "heightfield_val_block_mae_m": 149.17495651166305,
+        "heightfield_val_block_rmse_m": 170.1033930391172,
+        "normal_angle_mean_deg": 40.01518314976183,
+        "critical_feature_preservation_mean": 0.10074758159703294,
+        "critical_features_within_tolerance": false
+      }
+    },
+    "limitations": [
+      "controlled short-budget comparison on local 30 m Copernicus/EU-DEM-derived heightfields; not converged full-budget training",
+      "no real DGT LiDAR data were available (portal cdd.dgterritorio.pt unresolved); high-resolution synthetic fixtures test the LiDAR pipeline separately",
+      "triangulated exact target is exact with respect to the adaptive triangle solid (2 m tolerance), not continuous terrain"
+    ],
+    "improvements_A_to_G": {
+      "heightfield_val_block_mae_change_m": -183.90420729285327,
+      "validation_weighted_mae_change_m": -0.3822452612155729,
+      "note": "negative values mean reduction of error (improvement); A-F share 350 steps, G is a separately budgeted 180-step distillation student; short-budget and not converged"
+    },
+    "note": "reuses the existing measured controlled A-G run on real 30 m Madeira DEM; no retraining or invented numbers",
+    "lod_validation": {
+      "source": "results/realism_controlled/lod_validation_report.json",
+      "keys": [
+        "bounds_max",
+        "bounds_min",
+        "grid_size",
+        "levels",
+        "note",
+        "reference_source",
+        "region",
+        "schema_version",
+        "thresholds",
+        "transitions"
+      ],
+      "summary": {
+        "schema_version": 1,
+        "region": "madeira_central",
+        "grid_size": 18,
+        "reference_source": "real heightfield surface + derived geomorphological masks (masks are derived context, not observed geometry)",
+        "note": "Independent per-level validation and adjacent-level transition checks; runtime LoD blending support does not by itself guarantee zero visual popping."
+      }
+    },
+    "raymarch_benchmark": {
+      "source": "results/raymarch_benchmark.json",
+      "summary": {},
+      "top_level_keys": [
+        "camera",
+        "coarse_model",
+        "cpu",
+        "cpu_memory_peak_rss_mib",
+        "cpu_memory_peak_rss_mib_end",
+        "gpu",
+        "max_steps",
+        "model",
+        "note",
+        "timing_started_utc",
+        "vulkan_inference"
+      ],
+      "note": "see results/raymarch_benchmark.json/.md and report tables for measured CPU/Vulkan timings"
+    }
+  },
+  "multimodal": {
+    "config": {
+      "name": "earth_multimodal",
+      "description": "Multimodal Earth dataset foundation: provenance, conditioning, land-ocean continuous solid field and quality checks. Real local DEMs are measured; bathymetry demo below is explicitly synthetic_prior because no GEBCO/EMODnet files were downloaded.",
+      "region": "madeira_central",
+      "conditioning": {
+        "geomorphology_scale_m": 25.0,
+        "include_geometry": true
+      },
+      "land_ocean_demo": {
+        "bathymetry_source": "synthetic_prior_not_measured_bathymetry",
+        "bathymetry_units": "depth_m",
+        "sea_level_m": 0.0,
+        "intertidal_half_band_m": 2.0,
+        "nearshore_max_depth_m": 120.0,
+        "shelf_max_depth_m": 300.0,
+        "slope_max_depth_m": 2000.0,
+        "grid_size": [
+          48,
+          48
+        ],
+        "pixel_size_m": 50.0
+      },
+      "quality_checks": [
+        "missing_nodata",
+        "invalid_coordinates",
+        "resolution_mismatch",
+        "vertical_reference",
+        "duplicate_conflicts",
+        "spatial_leakage"
+      ]
+    },
+    "provenance_policy": "measured / derived / simulated / synthetic preserved per layer; no auto-download",
+    "real_local_dem": {
+      "region": "madeira_central",
+      "surface_semantics": "DSM",
+      "source_id": "madeira_copernicus_glo30",
+      "licence": "Copernicus DEM GLO-30: free use with attribution",
+      "vertical_reference": "EGM2008 geoid (metres)",
+      "stats": {
+        "width": 200,
+        "height": 200,
+        "pixel_size_m": 30.0,
+        "epsg": 32628,
+        "bounds_utm": [
+          315000.0,
+          3623000.0,
+          321000.0,
+          3629000.0
+        ],
+        "valid_count": 40000,
+        "valid_fraction": 1.0,
+        "min_m": 395.8161315917969,
+        "max_m": 1846.8431396484375,
+        "mean_m": 1216.857177734375,
+        "std_m": 287.24505615234375,
+        "p01_m": 568.2417602539062,
+        "p50_m": 1244.0419921875,
+        "p99_m": 1747.7374267578125
+      },
+      "quality_report": {
+        "grid": {
+          "width": 200,
+          "height": 200,
+          "epsg": 32628,
+          "pixel_size_m": 30.0,
+          "vertical_reference": "EGM2008 geoid (metres)"
+        },
+        "layers": {
+          "slope_deg": {
+            "valid_count": 39204,
+            "total": 40000,
+            "missing_fraction": 0.01990000000000003,
+            "min": 0.25551626086235046,
+            "max": 72.46912384033203,
+            "mean": 35.03794231303032,
+            "provenance_kind": "derived",
+            "role": "conditioning_numeric"
+          }
+        },
+        "issues": [],
+        "ok": true
+      },
+      "conditioning_descriptor": {
+        "numeric_names": [
+          "slope_deg"
+        ],
+        "numeric_sources": [
+          "derived:derived from local Copernicus GLO-30 regional heightfield"
+        ],
+        "numeric_mean": [
+          35.03794231303032
+        ],
+        "numeric_std": [
+          12.47600988691552
+        ],
+        "categorical_names": [],
+        "categorical_vocab": {},
+        "categorical_sources": {},
+        "normalise": true,
+        "missing_policy": "missing samples produce valid=False and numeric value 0; no imputation is claimed",
+        "provenance_note": "geometry descriptors are derived; observed/simulated layer provenance retained per source"
+      },
+      "sample_numeric_shape": [
+        3,
+        1
+      ],
+      "sample_valid_fraction": 1.0,
+      "note": "real local elevation is Copernicus GLO-30 (DSM semantics recorded by source metadata); slope layer is derived, not observed"
+    },
+    "land_ocean_demo": {
+      "provenance": "synthetic_land_and_synthetic_bathymetry_prior",
+      "zone_summary": {
+        "classes": {
+          "land": 1536,
+          "beach_intertidal": 512,
+          "nearshore": 128,
+          "continental_shelf": 128,
+          "continental_slope": 1472,
+          "deep_ocean": 320,
+          "unknown": 0
+        },
+        "sample_grid": [
+          64,
+          64
+        ],
+        "water_surface_separate": true,
+        "sea_level_m": 0.0,
+        "note": "classification covers the observed land/bathymetry coverage only; unknown = no source coverage"
+      },
+      "semantics": {
+        "solid_field": "land DTM above sea level + solid seabed below sea level (depth positive down in source)",
+        "water_surface_separate": true,
+        "ocean_water_surface_demo": 0.0,
+        "solid_seabed_demo_m": -1605.0
+      },
+      "note": "continuous land-ocean semantics verified on synthetic land+bathymetry; no claim of real bathymetry or real coastal reconstruction"
+    },
+    "catalogue": {
+      "total_entries": 19,
+      "catalogued_only": [
+        "cave_scans_generic",
+        "copernicus_era5_land",
+        "dgt_lidar_mainland",
+        "emodnet_bathymetry",
+        "gebco_2024_bathymetry",
+        "landsat_collection2",
+        "opentopography_lidar",
+        "portugal_geological_map_catalog",
+        "sentinel2_l2a",
+        "terrain_evolution_series",
+        "usgs_3dep_dem",
+        "usgs_3dep_lidar",
+        "worldclim_climate_layers"
+      ],
+      "local_files_present": [
+        "lisbon_eudem_v11",
+        "madeira_copernicus_glo30",
+        "osm_forest_lisbon",
+        "osm_forest_madeira",
+        "osm_water_lisbon",
+        "osm_water_madeira"
+      ],
+      "really_downloaded_in_this_work": [],
+      "note": "no GEBCO, EMODnet, geological, climate or satellite data were downloaded; registry entries are catalogue metadata only; local real data pre-existed in the repository cache"
+    }
+  },
+  "npl": {
+    "config": {
+      "name": "earth_npl",
+      "description": "Natural Process Learning reference simulations (approximate deterministic models; all outputs simulated/synthetic with budgets).",
+      "seed": 0,
+      "landscape_evolution_real_region": {
+        "region": "madeira_central",
+        "crop_size_cells": 28,
+        "crop_offset_cells": [
+          40,
+          40
+        ],
+        "steps": 15,
+        "snapshot_interval": 5,
+        "dt": 1.0,
+        "uplift_rate_m_per_step": 0.02,
+        "erosion_k": 0.01,
+        "stream_power_m": 0.5,
+        "stream_power_n": 1.0,
+        "thermal_diffusivity": 0.02,
+        "talus_angle_deg": 38.0,
+        "talus_rate": 0.05,
+        "rainfall_m_per_step": 0.002,
+        "runoff_fraction": 0.55
+      },
+      "synthetic_process_dataset": {
+        "process": "landscape_evolution",
+        "size": 24,
+        "pixel_size_m": 10.0,
+        "config": {
+          "steps": 6,
+          "snapshot_interval": 3,
+          "erosion_k": 0.01,
+          "uplift_rate_m_per_step": 0.02
+        },
+        "samples_per_snapshot": {
+          "n_surface": 30,
+          "n_near": 18,
+          "n_interior": 6,
+          "n_exterior": 6,
+          "n_uniform": 6
+        }
+      },
+      "coastal_delta": {
+        "size": 24,
+        "pixel_size_m": 10.0,
+        "steps": 10,
+        "snapshot_interval": 5,
+        "sea_level_m": 4.5,
+        "sea_level_rise_m_per_step": 0.01,
+        "wave_energy": 1.0,
+        "delta_sediment_rate_m3_per_step": 80.0,
+        "delta_channel_threshold": 8.0,
+        "dune_deposition_rate": 0.01
+      },
+      "volcanic": {
+        "size": 24,
+        "pixel_size_m": 10.0,
+        "steps": 8,
+        "snapshot_interval": 4,
+        "cone_height_m": 45.0,
+        "cone_radius_m": 80.0,
+        "lava_channels": 7
+      },
+      "karst": {
+        "size": 24,
+        "pixel_size_m": 10.0,
+        "steps": 8,
+        "snapshot_interval": 4,
+        "fracture_density": 3,
+        "dissolution_rate_m_per_step": 0.015,
+        "sinkholes": [
+          {
+            "x_fraction": 0.35,
+            "z_fraction": 0.4,
+            "radius_m": 30.0,
+            "depth_m": 5.0
+          },
+          {
+            "x_fraction": 0.65,
+            "z_fraction": 0.62,
+            "radius_m": 22.0,
+            "depth_m": 4.0
+          }
+        ]
+      },
+      "algorithms_not_selected": {
+        "SPH": "cost/complexity not justified for initial training-data generation",
+        "phase_field": "deferred; high cost relative to lightweight reference models"
+      }
+    },
+    "algorithms_selected": [
+      "stream-power fluvial incision + D8 drainage + sediment routing/deposition",
+      "thermal diffusion + talus transport",
+      "tectonic uplift/fold/fault fields",
+      "coastal wave/sea-level/beach/delta/dune",
+      "volcanic cone/lava channels",
+      "karst dissolution/sinkholes/fractures"
+    ],
+    "algorithms_not_selected": {
+      "SPH": "cost/complexity not justified for initial training-data generation",
+      "phase_field": "deferred; high cost relative to lightweight reference models"
+    },
+    "synthetic_process_dataset": {
+      "out_dir": "/home/hdlrocha/neural-sdf/results/earth_benchmark/npl/process_dataset",
+      "snapshots": 3,
+      "times": [
+        0.0,
+        3.0,
+        6.0
+      ],
+      "budgets": {
+        "initial_volume_m3": 1865826.803779602,
+        "final_volume_m3": 1870653.23755043,
+        "uplift_volume_m3": 6912.0,
+        "eroded_volume_m3": 7757.8335680511045,
+        "wave_eroded_volume_m3": 0.0,
+        "deposited_volume_m3": 5690.312340807874,
+        "exported_sediment_volume_m3": 0.0,
+        "water_input_proxy_m3": 380.16,
+        "rainfall_m_per_step": 0.002,
+        "runoff_fraction": 0.55,
+        "mass_balance_residual_m3": -18.045001928927377,
+        "mass_balance_tolerance_m3": 32.106413946655,
+        "note": "water is a rainfall/runoff volume proxy only; sediment flux accounting is approximate; exported_sediment_volume_m3 closes the positive domain/basin budget deficit; no shallow-water solver"
+      },
+      "sample_files": [
+        "/home/hdlrocha/neural-sdf/results/earth_benchmark/npl/process_dataset/samples_snapshot_0000.npz",
+        "/home/hdlrocha/neural-sdf/results/earth_benchmark/npl/process_dataset/samples_snapshot_0001.npz",
+        "/home/hdlrocha/neural-sdf/results/earth_benchmark/npl/process_dataset/samples_snapshot_0002.npz"
+      ],
+      "synthetic": true,
+      "provenance": "simulated"
+    },
+    "real_region_initial_condition_simulation": {
+      "sequence_dir": "/home/hdlrocha/neural-sdf/results/earth_benchmark/npl/real_region_simulated_evolution",
+      "source_region": "madeira_central",
+      "crop_local_box_m": [
+        1200.0,
+        1200.0,
+        2040.0,
+        2040.0
+      ],
+      "initial_condition_provenance": "measured Copernicus GLO-30 DSM crop",
+      "evolution_provenance": "simulated (approximate NPL; NOT measured historical terrain)",
+      "times": [
+        0.0,
+        5.0,
+        10.0,
+        15.0
+      ],
+      "steps": [
+        0,
+        5,
+        10,
+        15
+      ],
+      "budgets": {
+        "initial_volume_m3": 914757914.7949219,
+        "final_volume_m3": 914367911.677214,
+        "uplift_volume_m3": 211679.99999999997,
+        "eroded_volume_m3": 7909665.9562588995,
+        "wave_eroded_volume_m3": 0.0,
+        "deposited_volume_m3": 7306850.40155852,
+        "exported_sediment_volume_m3": 1132.4369925260835,
+        "water_input_proxy_m3": 11642.4,
+        "rainfall_m_per_step": 0.002,
+        "runoff_fraction": 0.55,
+        "mass_balance_residual_m3": 0.0,
+        "mass_balance_tolerance_m3": 24364.09550576664,
+        "note": "water is a rainfall/runoff volume proxy only; sediment flux accounting is approximate; exported_sediment_volume_m3 closes the positive domain/basin budget deficit; no shallow-water solver"
+      },
+      "initial_mean_m": 1296.425616205955,
+      "final_mean_m": 1295.8728906989993,
+      "mean_change_m": -0.5527255069557132,
+      "config": {
+        "region": "madeira_central",
+        "crop_size_cells": 28,
+        "crop_offset_cells": [
+          40,
+          40
+        ],
+        "steps": 15,
+        "snapshot_interval": 5,
+        "dt": 1.0,
+        "uplift_rate_m_per_step": 0.02,
+        "erosion_k": 0.01,
+        "stream_power_m": 0.5,
+        "stream_power_n": 1.0,
+        "thermal_diffusivity": 0.02,
+        "talus_angle_deg": 38.0,
+        "talus_rate": 0.05,
+        "rainfall_m_per_step": 0.002,
+        "runoff_fraction": 0.55
+      }
+    },
+    "coastal_delta": {
+      "times": [
+        0.0,
+        5.0,
+        10.0
+      ],
+      "steps": [
+        0,
+        5,
+        10
+      ],
+      "budgets": {
+        "wave_eroded_volume_m3": 1244.79127522485,
+        "beach_deposition_m3": 296.924912347114,
+        "delta_deposition_m3": 515.2047474124349,
+        "dune_deposition_m3": 0.0,
+        "sea_level_rise_m": 0.09999999999999787,
+        "river_sediment_supply_m3": 800.0,
+        "relative_sea_level_m": 4.599999999999998,
+        "note": "coastal wave/delta/beach model is an approximate deterministic reference; no Navier-Stokes/SWE solver; volumes in m^3",
+        "beach_redistribution_volume_m3": 2625.1774270119195,
+        "alongshore_net_volume_change_m3": -4.85722573273506e-15,
+        "final_volume_m3": 290540.7184256572,
+        "initial_volume_m3": 290973.38004112244,
+        "net_volume_change_m3": -432.6616154652438,
+        "volume_accounting_residual_m3": 5.7303023437427214e-11
+      },
+      "synthetic": true,
+      "initial_condition_provenance": "synthetic scaled seed terrain"
+    },
+    "volcanic": {
+      "times": [
+        0.0,
+        4.0,
+        8.0
+      ],
+      "budgets": {
+        "cone_volume_m3": 221082.2336370623,
+        "lava_deposited_volume_m3": 221082.2336370623,
+        "eroded_volume_m3": 70.03999126582254,
+        "final_volume_m3": 1685790.3970378255,
+        "initial_volume_m3": 1464778.2033920288,
+        "note": "approx deterministic volcanic construction with radial lava channels; not a multiphase flow model"
+      },
+      "synthetic": true,
+      "max_height_before_m": 36.79778289794922,
+      "max_height_after_m": 73.11168607977035
+    },
+    "karst": {
+      "times": [
+        0.0,
+        4.0,
+        8.0
+      ],
+      "budgets": {
+        "dissolved_volume_m3": 1007.3360409340396,
+        "sink_collapse_volume_m3": 4795.119633732084,
+        "initial_volume_m3": 1464778.2033920288,
+        "final_volume_m3": 1455153.4532924553,
+        "note": "approximate karst dissolution + fracture weathering + sinkhole subsidence; no groundwater flow solver"
+      },
+      "synthetic": true,
+      "min_height_before_m": 19.587186813354492,
+      "min_height_after_m": 18.796650185137736
+    }
+  },
+  "conditioned": {
+    "dataset": {
+      "train_samples": 394,
+      "val_samples": 196,
+      "presets": [
+        "alpine_mountain_range",
+        "volcanic_island",
+        "arid_canyon",
+        "deep_ocean_trench"
+      ],
+      "held_out_split": "per-preset seed 2",
+      "conditioning_numeric_dim": 17,
+      "conditioning_numeric_names": [
+        "geom_slope_deg",
+        "geom_roughness",
+        "geom_mean_curvature",
+        "geom_tpi",
+        "geom_ridge_likelihood",
+        "geom_valley_likelihood",
+        "geom_channel_likelihood",
+        "geom_aspect_sin",
+        "geom_aspect_cos",
+        "preset_relief_m",
+        "preset_erosion_intensity",
+        "preset_water_availability",
+        "preset_tectonic_uplift",
+        "preset_rock_resistance",
+        "preset_sea_level_m",
+        "preset_landscape_age",
+        "preset_climate_aridity"
+      ],
+      "provenance": "synthetic terrain + synthetic preset conditions + derived geomorphometry/hydrology task labels",
+      "landscape_meta": {
+        "alpine_mountain_range": {
+          "train_0": {
+            "height_min_m": 28.180973052978516,
+            "height_max_m": 196.60968017578125,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 120.0,
+              "erosion_intensity": 0.75,
+              "water_availability": 0.65,
+              "tectonic_uplift": 0.85,
+              "rock_resistance": 0.7,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.7,
+              "climate_aridity": 0.25
+            }
+          },
+          "train_1": {
+            "height_min_m": 26.75874900817871,
+            "height_max_m": 184.5247039794922,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 120.0,
+              "erosion_intensity": 0.75,
+              "water_availability": 0.65,
+              "tectonic_uplift": 0.85,
+              "rock_resistance": 0.7,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.7,
+              "climate_aridity": 0.25
+            }
+          },
+          "val_2": {
+            "height_min_m": 27.91570281982422,
+            "height_max_m": 183.27484130859375,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 120.0,
+              "erosion_intensity": 0.75,
+              "water_availability": 0.65,
+              "tectonic_uplift": 0.85,
+              "rock_resistance": 0.7,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.7,
+              "climate_aridity": 0.25
+            }
+          }
+        },
+        "volcanic_island": {
+          "train_0": {
+            "height_min_m": 3.008638381958008,
+            "height_max_m": 99.13543701171875,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 95.0,
+              "erosion_intensity": 0.45,
+              "water_availability": 0.55,
+              "tectonic_uplift": 0.8,
+              "rock_resistance": 0.85,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.4,
+              "climate_aridity": 0.35
+            }
+          },
+          "train_1": {
+            "height_min_m": 3.194206714630127,
+            "height_max_m": 88.17166900634766,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 95.0,
+              "erosion_intensity": 0.45,
+              "water_availability": 0.55,
+              "tectonic_uplift": 0.8,
+              "rock_resistance": 0.85,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.4,
+              "climate_aridity": 0.35
+            }
+          },
+          "val_2": {
+            "height_min_m": 2.984591484069824,
+            "height_max_m": 82.52253723144531,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 95.0,
+              "erosion_intensity": 0.45,
+              "water_availability": 0.55,
+              "tectonic_uplift": 0.8,
+              "rock_resistance": 0.85,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.4,
+              "climate_aridity": 0.35
+            }
+          }
+        },
+        "arid_canyon": {
+          "train_0": {
+            "height_min_m": -3.5114104747772217,
+            "height_max_m": 88.24906921386719,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 85.0,
+              "erosion_intensity": 0.65,
+              "water_availability": 0.1,
+              "tectonic_uplift": 0.6,
+              "rock_resistance": 0.55,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.75,
+              "climate_aridity": 0.9
+            }
+          },
+          "train_1": {
+            "height_min_m": -3.3623504638671875,
+            "height_max_m": 87.19576263427734,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 85.0,
+              "erosion_intensity": 0.65,
+              "water_availability": 0.1,
+              "tectonic_uplift": 0.6,
+              "rock_resistance": 0.55,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.75,
+              "climate_aridity": 0.9
+            }
+          },
+          "val_2": {
+            "height_min_m": -0.5571088194847107,
+            "height_max_m": 88.06468200683594,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 85.0,
+              "erosion_intensity": 0.65,
+              "water_availability": 0.1,
+              "tectonic_uplift": 0.6,
+              "rock_resistance": 0.55,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.75,
+              "climate_aridity": 0.9
+            }
+          }
+        },
+        "deep_ocean_trench": {
+          "train_0": {
+            "height_min_m": -88.0601577758789,
+            "height_max_m": 4.532095432281494,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 90.0,
+              "erosion_intensity": 0.1,
+              "water_availability": 1.0,
+              "tectonic_uplift": 0.35,
+              "rock_resistance": 0.6,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.8,
+              "climate_aridity": 0.5
+            }
+          },
+          "train_1": {
+            "height_min_m": -89.10748291015625,
+            "height_max_m": 11.371604919433594,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 90.0,
+              "erosion_intensity": 0.1,
+              "water_availability": 1.0,
+              "tectonic_uplift": 0.35,
+              "rock_resistance": 0.6,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.8,
+              "climate_aridity": 0.5
+            }
+          },
+          "val_2": {
+            "height_min_m": -88.20938110351562,
+            "height_max_m": 12.130650520324707,
+            "provenance": "synthetic",
+            "conditions": {
+              "relief_m": 90.0,
+              "erosion_intensity": 0.1,
+              "water_availability": 1.0,
+              "tectonic_uplift": 0.35,
+              "rock_resistance": 0.6,
+              "sea_level_m": 0.0,
+              "landscape_age": 0.8,
+              "climate_aridity": 0.5
+            }
+          }
+        }
+      }
+    },
+    "budget": {
+      "steps": 90,
+      "batch_size": 64,
+      "note": "equal gradient-step budget for baseline, conditioned and multi-task models"
+    },
+    "results": {
+      "hierarchical_baseline": {
+        "gradient_steps": 90,
+        "batch_size": 64,
+        "train_seconds": 0.6082689629984088,
+        "num_parameters": 1891,
+        "val_weighted_mae_m": 15.542038711243308,
+        "val_mae_m": 16.97644743524382,
+        "val_rmse_m": 30.763788560563835,
+        "val_normal_angle_mean_deg": 64.49292753065461,
+        "condition_swap_response_mean_abs_m": null,
+        "runtime_support": null
+      },
+      "conditioned_hierarchical": {
+        "gradient_steps": 90,
+        "batch_size": 64,
+        "train_seconds": 0.7358159110008273,
+        "num_parameters": 2874,
+        "val_weighted_mae_m": 15.576267490837653,
+        "val_mae_m": 16.970976761664335,
+        "val_rmse_m": 30.346771356975882,
+        "val_normal_angle_mean_deg": 52.83231672013482,
+        "condition_swap_response_mean_abs_m": 2.124193023625587,
+        "runtime_support": {
+          "python_autodiff": true,
+          "native_cpp": false,
+          "vulkan": false,
+          "note": "not exported/supported in native runtime; distill to compact neural_mlp/hierarchical student for CPU/Vulkan deployment"
+        },
+        "gate_ranges": {
+          "medium": [
+            0.8180478353338506,
+            1.1542302919724587
+          ],
+          "fine": [
+            0.7620930230241858,
+            1.2377160434843932
+          ]
+        },
+        "analytic_lipschitz_bound_fixed_condition": 3.1966694174783186
+      },
+      "multitask_conditioned": {
+        "gradient_steps": 90,
+        "batch_size": 64,
+        "train_seconds": 1.654269311002281,
+        "num_parameters": 6048,
+        "val_weighted_mae_m": 15.591719772379665,
+        "val_mae_m": 16.98550289970994,
+        "val_rmse_m": 30.3497864234283,
+        "val_normal_angle_mean_deg": 52.90871527254002,
+        "condition_swap_response_mean_abs_m": 2.1736170744718764,
+        "runtime_support": {
+          "python_autodiff": true,
+          "native_cpp": false,
+          "vulkan": false,
+          "note": "research model; distill compact SDF student before native/Vulkan deployment"
+        },
+        "analytic_lipschitz_bound_fixed_condition": 3.1848086802607654,
+        "masked_task_metrics": {
+          "curvature": {
+            "samples": 128,
+            "mae": 0.007065953907321364,
+            "rmse": 0.010030204903533034,
+            "target_std": 0.010029686764574625,
+            "charge": "derived:geomorphometry"
+          },
+          "ridge_likelihood": {
+            "samples": 128,
+            "mae": 0.2699434183107916,
+            "rmse": 0.3619074773890698,
+            "target_std": 0.25386778140437966,
+            "charge": "derived:geomorphometry"
+          },
+          "roughness": {
+            "samples": 128,
+            "mae": 4.215783822033639,
+            "rmse": 5.384446501730864,
+            "target_std": 6.04866163250615,
+            "charge": "derived:geomorphometry"
+          },
+          "slope_deg": {
+            "samples": 128,
+            "mae": 11.007888981836,
+            "rmse": 13.654898657292037,
+            "target_std": 14.107162688234045,
+            "charge": "derived:geomorphometry"
+          },
+          "valley_likelihood": {
+            "samples": 128,
+            "mae": 0.29305255902601474,
+            "rmse": 0.36558650710814394,
+            "target_std": 0.2402025462363612,
+            "charge": "derived:geomorphometry"
+          },
+          "water_mask": {
+            "samples": 196,
+            "mae": 0.4252256359656847,
+            "rmse": 0.5566868956497429,
+            "target_std": 0.45938612175799637,
+            "charge": "derived:hydrology"
+          }
+        }
+      }
+    },
+    "honest_interpretation": "Under this short equal-budget synthetic run, compare measured validation errors directly; conditioning/multi-task capacity did not automatically improve geometric accuracy if measured worse; task capabilities and condition response are reported separately",
+    "note": "conditioned/multi-task models are Python research architectures (no native/Vulkan runtime); task labels are derived, not independent observations"
+  },
+  "temporal": {
+    "sequence": {
+      "path": "/home/hdlrocha/neural-sdf/results/earth_benchmark/temporal/sequence",
+      "times": [
+        0.0,
+        3.0,
+        6.0,
+        9.0
+      ],
+      "steps": [
+        0,
+        3,
+        6,
+        9
+      ],
+      "process": "landscape_evolution",
+      "provenance": "simulated",
+      "synthetic": true,
+      "measured_historical": false,
+      "initial_metadata": {
+        "source_id": "synthetic_temporal_initial",
+        "provenance": "synthetic",
+        "synthetic": true,
+        "vertical_reference": "relative_simulation_datum",
+        "licence": "project-generated synthetic"
+      },
+      "budgets": {
+        "initial_volume_m3": 899283.8798522949,
+        "final_volume_m3": 927293.2386815667,
+        "uplift_volume_m3": 28799.999999999996,
+        "eroded_volume_m3": 5092.328465956736,
+        "wave_eroded_volume_m3": 0.0,
+        "deposited_volume_m3": 4301.687295229048,
+        "exported_sediment_volume_m3": 0.0,
+        "water_input_proxy_m3": 396.0,
+        "rainfall_m_per_step": 0.002,
+        "runoff_fraction": 0.55,
+        "mass_balance_residual_m3": -5.784386303275824e-10,
+        "mass_balance_tolerance_m3": 18.38685455970873,
+        "note": "water is a rainfall/runoff volume proxy only; sediment flux accounting is approximate; exported_sediment_volume_m3 closes the positive domain/basin budget deficit; no shallow-water solver"
+      },
+      "note": "simulated evolution snapshots; NOT measured historical reconstruction"
+    },
+    "dataset_manifest": {
+      "region_id": "synthetic_temporal_sequence",
+      "times": [
+        0.0,
+        3.0,
+        6.0,
+        9.0
+      ],
+      "provenances": [
+        "simulated",
+        "simulated",
+        "simulated",
+        "simulated"
+      ],
+      "measured_historical": false,
+      "provenance_mixed": false,
+      "vertical_reference": "relative_simulation_datum",
+      "snapshots": [
+        {
+          "index": 0,
+          "time": 0.0,
+          "provenance": "simulated",
+          "metadata": {
+            "source_id": "npl:landscape_evolution",
+            "provenance": "simulated",
+            "synthetic": true,
+            "process": "landscape_evolution",
+            "process_config": {
+              "process": "landscape_evolution",
+              "steps": 9,
+              "dt": 1.0,
+              "uplift_rate_m_per_step": 0.08,
+              "erosion_k": 0.015,
+              "stream_power_m": 0.5,
+              "stream_power_n": 1.0,
+              "max_erosion_fraction_per_step": 0.35,
+              "thermal_diffusivity": 0.0,
+              "thermal_scale_m": 1.0,
+              "talus_angle_deg": 38.0,
+              "talus_rate": 0.0,
+              "talus_iterations": 1,
+              "deposition_fraction": 0.35,
+              "rainfall_m_per_step": 0.002,
+              "runoff_fraction": 0.55,
+              "sea_level_m": 0.0,
+              "coastal_band_m": 6.0,
+              "sink_fill_fraction": 0.0,
+              "snapshot_interval": 3,
+              "seed": 0,
+              "units": "metres",
+              "model_note": "approximate deterministic landscape evolution reference; not a calibrated physical forecast"
+            },
+            "region_id": "synthetic_temporal_sequence",
+            "vertical_reference": "relative_simulation_datum",
+            "data_type": "simulated_evolution_snapshot",
+            "licence": "project-generated synthetic data",
+            "snapshot_index": 0,
+            "process_note": "simulated evolution; not a measured historical reconstruction"
+          }
+        },
+        {
+          "index": 1,
+          "time": 3.0,
+          "provenance": "simulated",
+          "metadata": {
+            "source_id": "npl:landscape_evolution",
+            "provenance": "simulated",
+            "synthetic": true,
+            "process": "landscape_evolution",
+            "process_config": {
+              "process": "landscape_evolution",
+              "steps": 9,
+              "dt": 1.0,
+              "uplift_rate_m_per_step": 0.08,
+              "erosion_k": 0.015,
+              "stream_power_m": 0.5,
+              "stream_power_n": 1.0,
+              "max_erosion_fraction_per_step": 0.35,
+              "thermal_diffusivity": 0.0,
+              "thermal_scale_m": 1.0,
+              "talus_angle_deg": 38.0,
+              "talus_rate": 0.0,
+              "talus_iterations": 1,
+              "deposition_fraction": 0.35,
+              "rainfall_m_per_step": 0.002,
+              "runoff_fraction": 0.55,
+              "sea_level_m": 0.0,
+              "coastal_band_m": 6.0,
+              "sink_fill_fraction": 0.0,
+              "snapshot_interval": 3,
+              "seed": 0,
+              "units": "metres",
+              "model_note": "approximate deterministic landscape evolution reference; not a calibrated physical forecast"
+            },
+            "region_id": "synthetic_temporal_sequence",
+            "vertical_reference": "relative_simulation_datum",
+            "data_type": "simulated_evolution_snapshot",
+            "licence": "project-generated synthetic data",
+            "snapshot_index": 1,
+            "process_note": "simulated evolution; not a measured historical reconstruction"
+          }
+        },
+        {
+          "index": 2,
+          "time": 6.0,
+          "provenance": "simulated",
+          "metadata": {
+            "source_id": "npl:landscape_evolution",
+            "provenance": "simulated",
+            "synthetic": true,
+            "process": "landscape_evolution",
+            "process_config": {
+              "process": "landscape_evolution",
+              "steps": 9,
+              "dt": 1.0,
+              "uplift_rate_m_per_step": 0.08,
+              "erosion_k": 0.015,
+              "stream_power_m": 0.5,
+              "stream_power_n": 1.0,
+              "max_erosion_fraction_per_step": 0.35,
+              "thermal_diffusivity": 0.0,
+              "thermal_scale_m": 1.0,
+              "talus_angle_deg": 38.0,
+              "talus_rate": 0.0,
+              "talus_iterations": 1,
+              "deposition_fraction": 0.35,
+              "rainfall_m_per_step": 0.002,
+              "runoff_fraction": 0.55,
+              "sea_level_m": 0.0,
+              "coastal_band_m": 6.0,
+              "sink_fill_fraction": 0.0,
+              "snapshot_interval": 3,
+              "seed": 0,
+              "units": "metres",
+              "model_note": "approximate deterministic landscape evolution reference; not a calibrated physical forecast"
+            },
+            "region_id": "synthetic_temporal_sequence",
+            "vertical_reference": "relative_simulation_datum",
+            "data_type": "simulated_evolution_snapshot",
+            "licence": "project-generated synthetic data",
+            "snapshot_index": 2,
+            "process_note": "simulated evolution; not a measured historical reconstruction"
+          }
+        },
+        {
+          "index": 3,
+          "time": 9.0,
+          "provenance": "simulated",
+          "metadata": {
+            "source_id": "npl:landscape_evolution",
+            "provenance": "simulated",
+            "synthetic": true,
+            "process": "landscape_evolution",
+            "process_config": {
+              "process": "landscape_evolution",
+              "steps": 9,
+              "dt": 1.0,
+              "uplift_rate_m_per_step": 0.08,
+              "erosion_k": 0.015,
+              "stream_power_m": 0.5,
+              "stream_power_n": 1.0,
+              "max_erosion_fraction_per_step": 0.35,
+              "thermal_diffusivity": 0.0,
+              "thermal_scale_m": 1.0,
+              "talus_angle_deg": 38.0,
+              "talus_rate": 0.0,
+              "talus_iterations": 1,
+              "deposition_fraction": 0.35,
+              "rainfall_m_per_step": 0.002,
+              "runoff_fraction": 0.55,
+              "sea_level_m": 0.0,
+              "coastal_band_m": 6.0,
+              "sink_fill_fraction": 0.0,
+              "snapshot_interval": 3,
+              "seed": 0,
+              "units": "metres",
+              "model_note": "approximate deterministic landscape evolution reference; not a calibrated physical forecast"
+            },
+            "region_id": "synthetic_temporal_sequence",
+            "vertical_reference": "relative_simulation_datum",
+            "data_type": "simulated_evolution_snapshot",
+            "licence": "project-generated synthetic data",
+            "snapshot_index": 3,
+            "process_note": "simulated evolution; not a measured historical reconstruction"
+          }
+        }
+      ],
+      "metadata": {
+        "process": "landscape_evolution",
+        "process_config": {
+          "process": "landscape_evolution",
+          "steps": 9,
+          "dt": 1.0,
+          "uplift_rate_m_per_step": 0.08,
+          "erosion_k": 0.015,
+          "stream_power_m": 0.5,
+          "stream_power_n": 1.0,
+          "max_erosion_fraction_per_step": 0.35,
+          "thermal_diffusivity": 0.0,
+          "thermal_scale_m": 1.0,
+          "talus_angle_deg": 38.0,
+          "talus_rate": 0.0,
+          "talus_iterations": 1,
+          "deposition_fraction": 0.35,
+          "rainfall_m_per_step": 0.002,
+          "runoff_fraction": 0.55,
+          "sea_level_m": 0.0,
+          "coastal_band_m": 6.0,
+          "sink_fill_fraction": 0.0,
+          "snapshot_interval": 3,
+          "seed": 0,
+          "units": "metres",
+          "model_note": "approximate deterministic landscape evolution reference; not a calibrated physical forecast"
+        },
+        "process_budgets": {
+          "initial_volume_m3": 899283.8798522949,
+          "final_volume_m3": 927293.2386815667,
+          "uplift_volume_m3": 28799.999999999996,
+          "eroded_volume_m3": 5092.328465956736,
+          "wave_eroded_volume_m3": 0.0,
+          "deposited_volume_m3": 4301.687295229048,
+          "exported_sediment_volume_m3": 0.0,
+          "water_input_proxy_m3": 396.0,
+          "rainfall_m_per_step": 0.002,
+          "runoff_fraction": 0.55,
+          "mass_balance_residual_m3": -5.784386303275824e-10,
+          "mass_balance_tolerance_m3": 18.38685455970873,
+          "note": "water is a rainfall/runoff volume proxy only; sediment flux accounting is approximate; exported_sediment_volume_m3 closes the positive domain/basin budget deficit; no shallow-water solver"
+        },
+        "source_note": "simulated evolution sequence; not a measured historical reconstruction"
+      },
+      "note": "temporal provenance labels preserved; simulated history is clearly separated from measured observations"
+    },
+    "budget": {
+      "steps": 140,
+      "batch_size": 96,
+      "note": "equal gradient-step budget for temporal models and static baseline; static baseline uses SDF loss only while temporal adds temporal smoothness"
+    },
+    "results": {
+      "temporal_fourier": {
+        "held_out_snapshot_index": 2,
+        "held_out_time": 6.0,
+        "train_snapshot_indices": [
+          0,
+          1,
+          3
+        ],
+        "gradient_steps": 140,
+        "batch_size": 96,
+        "train_seconds": 0.6306765359986457,
+        "num_parameters": 1890,
+        "held_out_weighted_mae_before_m": 1.761865140953394,
+        "held_out_weighted_mae_after_m": 0.9605262243316378,
+        "held_out_snapshot_details": [
+          {
+            "time": 6.0,
+            "provenance": "simulated",
+            "samples": 84,
+            "mae_m": 0.979957000808331,
+            "weighted_mae_m": 0.9605262243316378
+          }
+        ],
+        "all_snapshots_after": {
+          "snapshots": [
+            {
+              "time": 0.0,
+              "provenance": "simulated",
+              "samples": 84,
+              "mae_m": 0.9292664936742427,
+              "weighted_mae_m": 0.9188945308568973
+            },
+            {
+              "time": 3.0,
+              "provenance": "simulated",
+              "samples": 86,
+              "mae_m": 0.8162538955026402,
+              "weighted_mae_m": 0.8007730722334934
+            },
+            {
+              "time": 6.0,
+              "provenance": "simulated",
+              "samples": 84,
+              "mae_m": 0.979957000808331,
+              "weighted_mae_m": 0.9605262243316378
+            },
+            {
+              "time": 9.0,
+              "provenance": "simulated",
+              "samples": 84,
+              "mae_m": 0.9461423600089278,
+              "weighted_mae_m": 0.9353207195366511
+            }
+          ],
+          "weighted_mae_m": 0.9032280675744807,
+          "mean_abs_m": 0.9173034520429384,
+          "note": "per-snapshot errors; simulated snapshots are not measured historical accuracy"
+        },
+        "best_val_weighted_mae_m": 0.9605262243316378,
+        "temporal_smoothness_last": 7.705469486934816e-06,
+        "runtime_support": {
+          "python_autodiff": true,
+          "native_cpp": false,
+          "vulkan": false,
+          "note": "experimental 4-D model; snapshot at a fixed time can be distilled to a compact TSLM student for CPU/Vulkan"
+        },
+        "lipschitz_bound_fixed_time_condition": 149.32535677934715
+      },
+      "temporal_latent_keyframes": {
+        "held_out_snapshot_index": 2,
+        "held_out_time": 6.0,
+        "train_snapshot_indices": [
+          0,
+          1,
+          3
+        ],
+        "gradient_steps": 140,
+        "batch_size": 96,
+        "train_seconds": 1.142251747998671,
+        "num_parameters": 1938,
+        "held_out_weighted_mae_before_m": 1.761865140953394,
+        "held_out_weighted_mae_after_m": 1.038092236747493,
+        "held_out_snapshot_details": [
+          {
+            "time": 6.0,
+            "provenance": "simulated",
+            "samples": 84,
+            "mae_m": 1.0766812904889234,
+            "weighted_mae_m": 1.038092236747493
+          }
+        ],
+        "all_snapshots_after": {
+          "snapshots": [
+            {
+              "time": 0.0,
+              "provenance": "simulated",
+              "samples": 84,
+              "mae_m": 0.9602770180973405,
+              "weighted_mae_m": 0.934258716147713
+            },
+            {
+              "time": 3.0,
+              "provenance": "simulated",
+              "samples": 86,
+              "mae_m": 0.8321902799434381,
+              "weighted_mae_m": 0.806726131882257
+            },
+            {
+              "time": 6.0,
+              "provenance": "simulated",
+              "samples": 84,
+              "mae_m": 1.0766812904889234,
+              "weighted_mae_m": 1.038092236747493
+            },
+            {
+              "time": 9.0,
+              "provenance": "simulated",
+              "samples": 84,
+              "mae_m": 0.7934116449157175,
+              "weighted_mae_m": 0.7781136663490499
+            }
+          ],
+          "weighted_mae_m": 0.8886619009177297,
+          "mean_abs_m": 0.9151462726902428,
+          "note": "per-snapshot errors; simulated snapshots are not measured historical accuracy"
+        },
+        "best_val_weighted_mae_m": 1.038092236747493,
+        "temporal_smoothness_last": 4.552652506884609e-06,
+        "runtime_support": {
+          "python_autodiff": true,
+          "native_cpp": false,
+          "vulkan": false,
+          "note": "experimental 4-D model; snapshot at a fixed time can be distilled to a compact TSLM student for CPU/Vulkan"
+        },
+        "lipschitz_bound_fixed_time_condition": 38.30713625505494
+      },
+      "static_spatial_baseline": {
+        "gradient_steps": 140,
+        "batch_size": 96,
+        "train_seconds": 0.3066067040017515,
+        "num_parameters": 1153,
+        "held_out_weighted_mae_after_m": 1.0201746006941814,
+        "all_snapshots_after": [
+          {
+            "time": 0.0,
+            "weighted_mae_m": 0.9667424492313964
+          },
+          {
+            "time": 3.0,
+            "weighted_mae_m": 0.8086441548859373
+          },
+          {
+            "time": 6.0,
+            "weighted_mae_m": 1.0201746006941814
+          },
+          {
+            "time": 9.0,
+            "weighted_mae_m": 1.0145377845893995
+          }
+        ],
+        "note": "static NeuralSdf sees training snapshots but has no time input; evaluated at all times"
+      }
+    },
+    "note": "row differs only in temporal architecture; held-out middle snapshot tests temporal interpolation from simulated sequence; no measured-history claim"
+  },
+  "spectral_naturalness": {
+    "resolution_aware": true,
+    "real_dem_spectral": {
+      "source": "real Madeira central Copernicus GLO-30 30 m crop 1800 m square, resampled to 64x64 for FFT demonstration",
+      "provenance": "measured local DEM source (DSM semantics per registry); resampling recorded",
+      "pixel_size_m": 28.125,
+      "nyquist_cycles_per_m": 0.017777777777777778,
+      "resolved_band_fraction": 1.0,
+      "radial_frequencies_cycles_per_m": [
+        0.0005555555555555556,
+        0.0016666666666666666,
+        0.0027777777777777775,
+        0.0038888888888888888,
+        0.005,
+        0.0061111111111111106,
+        0.007222222222222222,
+        0.008333333333333333,
+        0.009444444444444445,
+        0.010555555555555556,
+        0.011666666666666667,
+        0.012777777777777777,
+        0.013888888888888888,
+        0.015,
+        0.01611111111111111,
+        0.017222222222222222
+      ],
+      "radial_log_power": [
+        16.423802831605528,
+        13.695641799663655,
+        9.686888210925991,
+        8.14751625591833,
+        6.678985707982074,
+        5.18334925961401,
+        3.9669550061509296,
+        3.221294028684287,
+        2.280242757716264,
+        1.4080467527566576,
+        0.8324166154823273,
+        0.08071786709848928,
+        -0.5738654492006737,
+        -1.4050325634991097,
+        -2.0637339269192063,
+        -2.9115788121284383
+      ],
+      "directional_anisotropy": 0.9827431166124019,
+      "dominant_direction_rad": 1.7671458676442586,
+      "directional_energy": [
+        5962.265500878551,
+        5534.667350286576,
+        8924.64137396294,
+        661.8825937574613,
+        38354.70049204409,
+        18796.22306666568,
+        2010.3535238400332,
+        731.0967327092129
+      ],
+      "wavelet_levels": [
+        {
+          "level": 1,
+          "shape": [
+            32,
+            32
+          ],
+          "ll_energy": 26882.554347845766,
+          "lh_energy": 55.33563391660648,
+          "hl_energy": 81.17562979792976,
+          "hh_energy": 0.592280233897327,
+          "detail_energy": 137.10354394843358
+        },
+        {
+          "level": 2,
+          "shape": [
+            16,
+            16
+          ],
+          "ll_energy": 26362.251986694573,
+          "lh_energy": 210.5556975055282,
+          "hl_energy": 303.6928400370951,
+          "hh_energy": 6.0538236085698145,
+          "detail_energy": 520.3023611511932
+        },
+        {
+          "level": 3,
+          "shape": [
+            8,
+            8
+          ],
+          "ll_energy": 24697.919383983703,
+          "lh_energy": 656.078459949392,
+          "hl_energy": 961.543592384615,
+          "hh_energy": 46.7105503768652,
+          "detail_energy": 1664.3326027108724
+        }
+      ],
+      "mean_structure_coherence": 0.9057294418971763,
+      "anisotropy_fraction": 0.9057294418971763,
+      "variogram_lags": [
+        {
+          "lag_m": 28.125,
+          "gamma_m2": 186.03971155843507
+        },
+        {
+          "lag_m": 56.25,
+          "gamma_m2": 715.4321246174462
+        },
+        {
+          "lag_m": 112.5,
+          "gamma_m2": 2573.418650770939
+        },
+        {
+          "lag_m": 225.0,
+          "gamma_m2": 8229.009975517629
+        }
+      ],
+      "scale_roughness": [
+        {
+          "scale_requested_m": 30.0,
+          "effective_scale_m": 28.125,
+          "resolution_limited": false,
+          "roughness_m": 2.7782440377583173,
+          "resolved": true,
+          "effective_radius_cells": 1
+        },
+        {
+          "scale_requested_m": 60.0,
+          "effective_scale_m": 56.25,
+          "resolution_limited": false,
+          "roughness_m": 7.338877819049452,
+          "resolved": true,
+          "effective_radius_cells": 2
+        },
+        {
+          "scale_requested_m": 120.0,
+          "effective_scale_m": 112.5,
+          "resolution_limited": false,
+          "roughness_m": 17.566788368097555,
+          "resolved": true,
+          "effective_radius_cells": 4
+        },
+        {
+          "scale_requested_m": 240.0,
+          "effective_scale_m": 253.125,
+          "resolution_limited": true,
+          "roughness_m": 39.30824690646622,
+          "resolved": true,
+          "effective_radius_cells": 9
+        }
+      ],
+      "fractal_dimension_estimate": {
+        "fractal_dimension_estimate": 2.0,
+        "hurst_estimate": 1.0,
+        "beta": 5.915000673301224,
+        "resolved_bins_used": 16,
+        "note": "spectral-slope estimate on resolved frequencies; empirical proxy, not a measured dimension"
+      },
+      "note": "Hann-windowed, plane-detrended statistics over resolved frequencies; spectral slope is an empirical proxy, not a geological measurement"
+    },
+    "naturalness_synthetic_degradation_demo": {
+      "reference": "real local DEM crop (measured), prediction comparison is a controlled diagnostic degradation of that reference (not a model)",
+      "perfect": {
+        "available_components": [
+          "geometric_accuracy",
+          "normal_accuracy",
+          "curvature_consistency",
+          "spectral_similarity",
+          "anisotropic_consistency",
+          "hydrological_consistency",
+          "topological_consistency"
+        ],
+        "unavailable_components": [
+          "geological_consistency",
+          "environmental_consistency",
+          "process_consistency",
+          "temporal_consistency",
+          "uncertainty_calibration"
+        ],
+        "aggregate": 0.9999999994488435,
+        "aggregate_diagnostic_only": true,
+        "geometric_accuracy": {
+          "available": true,
+          "score": 1.0,
+          "error": 0.0,
+          "reference_type": "measured",
+          "measured_ground_truth": true
+        },
+        "normal_accuracy": {
+          "available": true,
+          "score": 0.9999999961419046,
+          "error": 3.4722858892709565e-07,
+          "reference_type": "measured",
+          "measured_ground_truth": true
+        },
+        "curvature_consistency": {
+          "available": true,
+          "score": 1.0,
+          "error": 0.0,
+          "reference_type": "measured",
+          "measured_ground_truth": true
+        },
+        "spectral_similarity": {
+          "available": true,
+          "score": 1.0,
+          "error": 0.0,
+          "reference_type": "statistical_reference_spectrum",
+          "measured_ground_truth": false
+        },
+        "anisotropic_consistency": {
+          "available": true,
+          "score": 1.0,
+          "error": 0.0,
+          "reference_type": "statistical_reference_spectrum",
+          "measured_ground_truth": false
+        },
+        "hydrological_consistency": {
+          "available": true,
+          "score": 1.0,
+          "error": 0.0,
+          "reference_type": "measured",
+          "measured_ground_truth": true
+        },
+        "geological_consistency": {
+          "available": false,
+          "score": null,
+          "error": null,
+          "reference_type": "unavailable",
+          "measured_ground_truth": false
+        },
+        "topological_consistency": {
+          "available": true,
+          "score": 1.0,
+          "error": 0.0,
+          "reference_type": "measured",
+          "measured_ground_truth": true
+        },
+        "environmental_consistency": {
+          "available": false,
+          "score": null,
+          "error": null,
+          "reference_type": "unavailable",
+          "measured_ground_truth": false
+        },
+        "process_consistency": {
+          "available": false,
+          "score": null,
+          "error": null,
+          "reference_type": "unavailable",
+          "measured_ground_truth": false
+        },
+        "temporal_consistency": {
+          "available": false,
+          "score": null,
+          "error": null,
+          "reference_type": "unavailable",
+          "measured_ground_truth": false
+        },
+        "uncertainty_calibration": {
+          "available": false,
+          "score": null,
+          "error": null,
+          "reference_type": "unavailable",
+          "measured_ground_truth": false
+        }
+      },
+      "degraded": {
+        "available_components": [
+          "geometric_accuracy",
+          "normal_accuracy",
+          "curvature_consistency",
+          "spectral_similarity",
+          "anisotropic_consistency",
+          "hydrological_consistency",
+          "topological_consistency"
+        ],
+        "unavailable_components": [
+          "geological_consistency",
+          "environmental_consistency",
+          "process_consistency",
+          "temporal_consistency",
+          "uncertainty_calibration"
+        ],
+        "aggregate": 0.7881397061403344,
+        "aggregate_diagnostic_only": true,
+        "geometric_accuracy": {
+          "available": true,
+          "score": 0.581319665408202,
+          "error": 3.6011196550335276,
+          "reference_type": "measured",
+          "measured_ground_truth": true
+        },
+        "normal_accuracy": {
+          "available": true,
+          "score": 0.9547945629823225,
+          "error": 4.0684893315909765,
+          "reference_type": "measured",
+          "measured_ground_truth": true
+        },
+        "curvature_consistency": {
+          "available": true,
+          "score": 0.8540342281222154,
+          "error": 0.003418265148429072,
+          "reference_type": "measured",
+          "measured_ground_truth": true
+        },
+        "spectral_similarity": {
+          "available": true,
+          "score": 0.264120886802501,
+          "error": 1.3930725473971317,
+          "reference_type": "statistical_reference_spectrum",
+          "measured_ground_truth": false
+        },
+        "anisotropic_consistency": {
+          "available": true,
+          "score": 0.9264643314256856,
+          "error": 0.03968618438939482,
+          "reference_type": "statistical_reference_spectrum",
+          "measured_ground_truth": false
+        },
+        "hydrological_consistency": {
+          "available": true,
+          "score": 0.9362442682414133,
+          "error": 0.06375573175858673,
+          "reference_type": "measured",
+          "measured_ground_truth": true
+        },
+        "geological_consistency": {
+          "available": false,
+          "score": null,
+          "error": null,
+          "reference_type": "unavailable",
+          "measured_ground_truth": false
+        },
+        "topological_consistency": {
+          "available": true,
+          "score": 1.0,
+          "error": 0.0,
+          "reference_type": "measured",
+          "measured_ground_truth": true
+        },
+        "environmental_consistency": {
+          "available": false,
+          "score": null,
+          "error": null,
+          "reference_type": "unavailable",
+          "measured_ground_truth": false
+        },
+        "process_consistency": {
+          "available": false,
+          "score": null,
+          "error": null,
+          "reference_type": "unavailable",
+          "measured_ground_truth": false
+        },
+        "temporal_consistency": {
+          "available": false,
+          "score": null,
+          "error": null,
+          "reference_type": "unavailable",
+          "measured_ground_truth": false
+        },
+        "uncertainty_calibration": {
+          "available": false,
+          "score": null,
+          "error": null,
+          "reference_type": "unavailable",
+          "measured_ground_truth": false
+        }
+      },
+      "degraded_aggregate": 0.7881397061403344,
+      "degraded_sensitivity": {
+        "delta": 0.2,
+        "single_weight_perturbations": [
+          {
+            "component": "geometric_accuracy",
+            "perturbation": "increase",
+            "weight": 0.09999999999999999,
+            "aggregate": 0.7823947050088861,
+            "delta_from_base": -0.0057450011314482685
+          },
+          {
+            "component": "geometric_accuracy",
+            "perturbation": "decrease",
+            "weight": 0.06666666666666667,
+            "aggregate": 0.7942226485148087,
+            "delta_from_base": 0.006082942374474376
+          },
+          {
+            "component": "normal_accuracy",
+            "perturbation": "increase",
+            "weight": 0.09999999999999999,
+            "aggregate": 0.7927690077192783,
+            "delta_from_base": 0.004629301578943923
+          },
+          {
+            "component": "normal_accuracy",
+            "perturbation": "decrease",
+            "weight": 0.06666666666666667,
+            "aggregate": 0.7832380927038052,
+            "delta_from_base": -0.004901613436529173
+          },
+          {
+            "component": "curvature_consistency",
+            "perturbation": "increase",
+            "weight": 0.09999999999999999,
+            "aggregate": 0.7899701095287198,
+            "delta_from_base": 0.001830403388385471
+          },
+          {
+            "component": "curvature_consistency",
+            "perturbation": "decrease",
+            "weight": 0.06666666666666667,
+            "aggregate": 0.7862016319643965,
+            "delta_from_base": -0.0019380741759378317
+          },
+          {
+            "component": "spectral_similarity",
+            "perturbation": "increase",
+            "weight": 0.09999999999999999,
+            "aggregate": 0.7735836278253944,
+            "delta_from_base": -0.01455607831493999
+          },
+          {
+            "component": "spectral_similarity",
+            "perturbation": "decrease",
+            "weight": 0.06666666666666667,
+            "aggregate": 0.8035520243561528,
+            "delta_from_base": 0.015412318215818455
+          },
+          {
+            "component": "anisotropic_consistency",
+            "perturbation": "increase",
+            "weight": 0.09999999999999999,
+            "aggregate": 0.7919820568427051,
+            "delta_from_base": 0.0038423507023707115
+          },
+          {
+            "component": "anisotropic_consistency",
+            "perturbation": "decrease",
+            "weight": 0.06666666666666667,
+            "aggregate": 0.7840713348084121,
+            "delta_from_base": -0.0040683713319222825
+          },
+          {
+            "component": "hydrological_consistency",
+            "perturbation": "increase",
+            "weight": 0.09999999999999999,
+            "aggregate": 0.7922537217542531,
+            "delta_from_base": 0.004114015613918776
+          },
+          {
+            "component": "hydrological_consistency",
+            "perturbation": "decrease",
+            "weight": 0.06666666666666667,
+            "aggregate": 0.7837836896079495,
+            "delta_from_base": -0.004356016532384821
+          },
+          {
+            "component": "topological_consistency",
+            "perturbation": "increase",
+            "weight": 0.09999999999999999,
+            "aggregate": 0.7940247143031027,
+            "delta_from_base": 0.005885008162768379
+          },
+          {
+            "component": "topological_consistency",
+            "perturbation": "decrease",
+            "weight": 0.06666666666666667,
+            "aggregate": 0.7819085210268146,
+            "delta_from_base": -0.006231185113519722
+          }
+        ],
+        "leave_one_out": {
+          "geometric_accuracy": 0.822609712929023,
+          "normal_accuracy": 0.7603638966666695,
+          "curvature_consistency": 0.7771572858100206,
+          "spectral_similarity": 0.8754761760299731,
+          "anisotropic_consistency": 0.765085601926109,
+          "hydrological_consistency": 0.763455612456821,
+          "topological_consistency": 0.7528296571637233
+        },
+        "aggregate_range": [
+          0.7735836278253944,
+          0.8035520243561528
+        ]
+      },
+      "component_scores_perfect": {
+        "geometric_accuracy": 1.0,
+        "normal_accuracy": 0.9999999961419046,
+        "curvature_consistency": 1.0,
+        "spectral_similarity": 1.0,
+        "anisotropic_consistency": 1.0,
+        "hydrological_consistency": 1.0,
+        "geological_consistency": null,
+        "topological_consistency": 1.0,
+        "environmental_consistency": null,
+        "process_consistency": null,
+        "temporal_consistency": null,
+        "uncertainty_calibration": null
+      },
+      "component_scores_degraded": {
+        "geometric_accuracy": 0.581319665408202,
+        "normal_accuracy": 0.9547945629823225,
+        "curvature_consistency": 0.8540342281222154,
+        "spectral_similarity": 0.264120886802501,
+        "anisotropic_consistency": 0.9264643314256856,
+        "hydrological_consistency": 0.9362442682414133,
+        "geological_consistency": null,
+        "topological_consistency": 1.0,
+        "environmental_consistency": null,
+        "process_consistency": null,
+        "temporal_consistency": null,
+        "uncertainty_calibration": null
+      },
+      "reference_type_by_component": {
+        "geometric_accuracy": "measured",
+        "normal_accuracy": "measured",
+        "curvature_consistency": "measured",
+        "spectral_similarity": "statistical_reference_spectrum",
+        "anisotropic_consistency": "statistical_reference_spectrum",
+        "hydrological_consistency": "measured",
+        "geological_consistency": "unavailable",
+        "topological_consistency": "measured",
+        "environmental_consistency": "unavailable",
+        "process_consistency": "unavailable",
+        "temporal_consistency": "unavailable",
+        "uncertainty_calibration": "unavailable"
+      },
+      "measured_ground_truth_by_component": {
+        "geometric_accuracy": true,
+        "normal_accuracy": true,
+        "curvature_consistency": true,
+        "spectral_similarity": false,
+        "anisotropic_consistency": false,
+        "hydrological_consistency": true,
+        "geological_consistency": false,
+        "topological_consistency": true,
+        "environmental_consistency": false,
+        "process_consistency": false,
+        "temporal_consistency": false,
+        "uncertainty_calibration": false
+      },
+      "note": "components reported separately; aggregate is uncalibrated diagnostic with weight sensitivity; optional unavailable components are not fabricated"
+    },
+    "real_model_naturalness": {
+      "A_baseline": {
+        "naturalness_error": 0.49277358472395605,
+        "spectral_consistency_error": 0.7361374557842826,
+        "hydrological_consistency_error": 0.4339622641509434,
+        "naturalness_available_components": [
+          "geometric_accuracy",
+          "normal_accuracy",
+          "curvature_consistency",
+          "spectral_similarity",
+          "anisotropic_consistency",
+          "hydrological_consistency",
+          "topological_consistency"
+        ],
+        "naturalness_unavailable_components": [
+          "geological_consistency",
+          "environmental_consistency",
+          "process_consistency",
+          "temporal_consistency",
+          "uncertainty_calibration"
+        ],
+        "naturalness_components": {
+          "geometric_accuracy": {
+            "score": 0.015241125929305472,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "normal_accuracy": {
+            "score": 0.5593180263625321,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "curvature_consistency": {
+            "score": 0.7819732131117133,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "spectral_similarity": {
+            "score": 0.2638625442157175,
+            "available": true,
+            "reference_type": "statistical_reference_spectrum",
+            "measured_ground_truth": false
+          },
+          "anisotropic_consistency": {
+            "score": 0.3641522614639828,
+            "available": true,
+            "reference_type": "statistical_reference_spectrum",
+            "measured_ground_truth": false
+          },
+          "hydrological_consistency": {
+            "score": 0.5660377358490566,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "geological_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "topological_consistency": {
+            "score": 1.0,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "environmental_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "process_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "temporal_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "uncertainty_calibration": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          }
+        },
+        "naturalness_evaluation_block_local": [
+          2550.0,
+          2550.0,
+          3450.0,
+          3450.0
+        ],
+        "grid": [
+          12,
+          12
+        ],
+        "note": "coarse held-out-block surface extraction; naturalness_error = 1 - mean available core components; inspect components independently; synthetic/statistical-reference components flagged per component"
+      },
+      "G_lod_distilled_final": {
+        "naturalness_error": 0.48896631671731816,
+        "spectral_consistency_error": 0.8812881280637865,
+        "hydrological_consistency_error": 0.38144329896907225,
+        "naturalness_available_components": [
+          "geometric_accuracy",
+          "normal_accuracy",
+          "curvature_consistency",
+          "spectral_similarity",
+          "anisotropic_consistency",
+          "hydrological_consistency",
+          "topological_consistency"
+        ],
+        "naturalness_unavailable_components": [
+          "geological_consistency",
+          "environmental_consistency",
+          "process_consistency",
+          "temporal_consistency",
+          "uncertainty_calibration"
+        ],
+        "naturalness_components": {
+          "geometric_accuracy": {
+            "score": 0.03366197499710371,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "normal_accuracy": {
+            "score": 0.6184820664772261,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "curvature_consistency": {
+            "score": 0.7967344826695961,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "spectral_similarity": {
+            "score": 0.11871187193621342,
+            "available": true,
+            "reference_type": "statistical_reference_spectrum",
+            "measured_ground_truth": false
+          },
+          "anisotropic_consistency": {
+            "score": 0.3910886858677056,
+            "available": true,
+            "reference_type": "statistical_reference_spectrum",
+            "measured_ground_truth": false
+          },
+          "hydrological_consistency": {
+            "score": 0.6185567010309277,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "geological_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "topological_consistency": {
+            "score": 1.0,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "environmental_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "process_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "temporal_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "uncertainty_calibration": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          }
+        },
+        "naturalness_evaluation_block_local": [
+          2550.0,
+          2550.0,
+          3450.0,
+          3450.0
+        ],
+        "grid": [
+          12,
+          12
+        ],
+        "note": "coarse held-out-block surface extraction; naturalness_error = 1 - mean available core components; inspect components independently; synthetic/statistical-reference components flagged per component"
+      }
+    }
+  },
+  "generative": {
+    "dataset": {
+      "patches": 48,
+      "preset_count": 12,
+      "patch_size": 8,
+      "pixel_size_m": 20.0,
+      "provenance_counts": {
+        "synthetic": 48,
+        "measured_unlabeled_eval_patches": 20
+      },
+      "real_eval_patches_separate": 20,
+      "condition_names": [
+        "relief_m",
+        "erosion_intensity",
+        "water_availability",
+        "tectonic_uplift",
+        "rock_resistance",
+        "sea_level_m",
+        "landscape_age",
+        "climate_aridity"
+      ],
+      "note": "training patches are synthetic; measured patches kept separate without invented conditions"
+    },
+    "results": {
+      "with_spectral_aux": {
+        "training": {
+          "steps": 70,
+          "batch_size": 32,
+          "beta_kl": 0.005,
+          "lambda_spectral": 0.15,
+          "final": {
+            "step": 69,
+            "loss": 1.940651547413227,
+            "recon_mse": 0.7157902874232321,
+            "kl": 3.4349680884593625,
+            "spectral": 8.051242796984655
+          },
+          "history": [
+            {
+              "step": 0,
+              "loss": 3.9967207199813792,
+              "recon_mse": 1.2939522273017348,
+              "kl": 0.646537158779438,
+              "spectral": 17.996905379238317
+            },
+            {
+              "step": 6,
+              "loss": 3.600751070903226,
+              "recon_mse": 1.3652238880070549,
+              "kl": 1.8853395799391492,
+              "spectral": 14.840669899976504
+            },
+            {
+              "step": 13,
+              "loss": 2.808133112207102,
+              "recon_mse": 1.1429543283116437,
+              "kl": 2.610912863163561,
+              "spectral": 11.01416146386427
+            },
+            {
+              "step": 20,
+              "loss": 3.0218919755159592,
+              "recon_mse": 0.8925539486231229,
+              "kl": 2.818023499496791,
+              "spectral": 14.101652729302351
+            },
+            {
+              "step": 27,
+              "loss": 2.682284002407791,
+              "recon_mse": 0.9449337157321936,
+              "kl": 3.002276487188804,
+              "spectral": 11.48225936159769
+            },
+            {
+              "step": 34,
+              "loss": 2.8705707294389216,
+              "recon_mse": 1.1212753877331463,
+              "kl": 3.109433344745439,
+              "spectral": 11.558321166546989
+            },
+            {
+              "step": 41,
+              "loss": 2.744959748907097,
+              "recon_mse": 1.0106032841606363,
+              "kl": 3.1369126705509895,
+              "spectral": 11.45781267595804
+            },
+            {
+              "step": 48,
+              "loss": 2.800413163378576,
+              "recon_mse": 0.6134983475069693,
+              "kl": 3.4197539567550574,
+              "spectral": 14.46544030725221
+            },
+            {
+              "step": 55,
+              "loss": 2.338165021563934,
+              "recon_mse": 0.9416077747517085,
+              "kl": 3.3893415595514513,
+              "spectral": 9.197403593429785
+            },
+            {
+              "step": 62,
+              "loss": 1.8245699003139564,
+              "recon_mse": 0.6272304705441765,
+              "kl": 3.3095584211541285,
+              "spectral": 7.871944251093395
+            },
+            {
+              "step": 69,
+              "loss": 1.940651547413227,
+              "recon_mse": 0.7157902874232321,
+              "kl": 3.4349680884593625,
+              "spectral": 8.051242796984655
+            }
+          ],
+          "num_parameters": 5492,
+          "data_mean": 22.55501389774751,
+          "data_std": 37.49853242248243
+        },
+        "reconstruction_on_synthetic_train_patches": {
+          "mse": 1084.1727571357849,
+          "rmse_m": 32.926778723947244
+        },
+        "heldout_synthetic_spectral_similarity_log_power_mae_mean": 4.208650068370159,
+        "evaluation": {
+          "presets": [
+            "alpine_mountain_range",
+            "volcanic_island",
+            "glacial_valley",
+            "arid_canyon",
+            "tropical_river_basin",
+            "meandering_river_plain",
+            "coastal_cliff",
+            "sandy_beach_dune",
+            "estuary_delta",
+            "continental_shelf",
+            "deep_ocean_trench",
+            "middle_plateau"
+          ],
+          "n_samples_per_preset": 6,
+          "seed": 123,
+          "generated_provenance": "synthetic",
+          "pixel_size_m": 20.0,
+          "per_preset": {
+            "alpine_mountain_range": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 15.209591695813742,
+              "within_preset_mean_std_m": 9.361318138442442,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 36.92659115803965,
+              "mean_std_height_m": 17.58181603749593,
+              "mean_roughness_m": 21.216823080309997,
+              "mean_channel_fraction": 0.0859375,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 18.33010543818634,
+              "min_rmse_to_training_patch_min_m": 11.416653827740125
+            },
+            "volcanic_island": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 13.643667578624648,
+              "within_preset_mean_std_m": 8.565593683646295,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 34.79129879624324,
+              "mean_std_height_m": 15.137051582336426,
+              "mean_roughness_m": 19.37597011158577,
+              "mean_channel_fraction": 0.09375,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 16.52101791672146,
+              "min_rmse_to_training_patch_min_m": 13.981500319741134
+            },
+            "glacial_valley": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 11.752312403863828,
+              "within_preset_mean_std_m": 7.254923053346649,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 36.0855623242916,
+              "mean_std_height_m": 17.288807551066082,
+              "mean_roughness_m": 19.61255176314359,
+              "mean_channel_fraction": 0.09895833333333333,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 18.87845705807581,
+              "min_rmse_to_training_patch_min_m": 16.74411421222038
+            },
+            "arid_canyon": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 16.700182868307515,
+              "within_preset_mean_std_m": 10.43166535773366,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 35.40847014959801,
+              "mean_std_height_m": 16.23460038503011,
+              "mean_roughness_m": 19.58624310156849,
+              "mean_channel_fraction": 0.09895833333333333,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 17.690542261837408,
+              "min_rmse_to_training_patch_min_m": 15.83862703923615
+            },
+            "tropical_river_basin": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 13.48953729197674,
+              "within_preset_mean_std_m": 8.459320900487327,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 36.04448295968039,
+              "mean_std_height_m": 15.74536657333374,
+              "mean_roughness_m": 18.729524638912434,
+              "mean_channel_fraction": 0.09114583333333333,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 16.671709014022355,
+              "min_rmse_to_training_patch_min_m": 14.317959835822
+            },
+            "meandering_river_plain": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 13.051658596417363,
+              "within_preset_mean_std_m": 8.007894367026353,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 29.602265867413365,
+              "mean_std_height_m": 12.195937474568685,
+              "mean_roughness_m": 15.112677417597377,
+              "mean_channel_fraction": 0.10416666666666667,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 12.334427680407208,
+              "min_rmse_to_training_patch_min_m": 9.419241815282595
+            },
+            "coastal_cliff": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 15.577252634324468,
+              "within_preset_mean_std_m": 9.501485168398721,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 34.58153836886646,
+              "mean_std_height_m": 15.954720338185629,
+              "mean_roughness_m": 18.38290410883226,
+              "mean_channel_fraction": 0.10416666666666667,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 16.86519843259983,
+              "min_rmse_to_training_patch_min_m": 9.06547906421139
+            },
+            "sandy_beach_dune": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 15.54893316608392,
+              "within_preset_mean_std_m": 9.585920406599925,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 34.30658605366446,
+              "mean_std_height_m": 14.517369588216146,
+              "mean_roughness_m": 17.248656283190574,
+              "mean_channel_fraction": 0.09895833333333333,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 15.485492836571444,
+              "min_rmse_to_training_patch_min_m": 10.823213008181645
+            },
+            "estuary_delta": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 15.474198568114396,
+              "within_preset_mean_std_m": 9.335328336216786,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 32.001537267395435,
+              "mean_std_height_m": 14.397921403249105,
+              "mean_roughness_m": 16.844605118838576,
+              "mean_channel_fraction": 0.08854166666666667,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 15.205200399009529,
+              "min_rmse_to_training_patch_min_m": 11.07132052887254
+            },
+            "continental_shelf": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 15.333862378934633,
+              "within_preset_mean_std_m": 9.324655740712391,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 34.13390159142046,
+              "mean_std_height_m": 14.761033217112223,
+              "mean_roughness_m": 17.70249649934352,
+              "mean_channel_fraction": 0.09895833333333333,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 16.011913714897524,
+              "min_rmse_to_training_patch_min_m": 12.593113443402647
+            },
+            "deep_ocean_trench": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 14.936657827026378,
+              "within_preset_mean_std_m": 9.413311710470284,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 34.19482297980125,
+              "mean_std_height_m": 15.905103047688803,
+              "mean_roughness_m": 18.326492858221588,
+              "mean_channel_fraction": 0.10416666666666667,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 16.7067354046339,
+              "min_rmse_to_training_patch_min_m": 14.1357270446652
+            },
+            "middle_plateau": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 17.04233959059218,
+              "within_preset_mean_std_m": 10.548553114829218,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 37.9305429829478,
+              "mean_std_height_m": 17.245319843292236,
+              "mean_roughness_m": 20.588187571444433,
+              "mean_channel_fraction": 0.09114583333333333,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 17.87813251789067,
+              "min_rmse_to_training_patch_min_m": 13.52450747295024
+            }
+          },
+          "spectral_summary": {
+            "alpine_mountain_range": {
+              "mean_radial_log_power": [
+                5.485136895041549,
+                NaN,
+                5.3136111901672995,
+                NaN,
+                5.1792712287371385,
+                4.751337887754764,
+                5.01329130705117,
+                5.512157649634373
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.7448946348042852,
+              "anisotropy_std": 0.11518332217705174
+            },
+            "volcanic_island": {
+              "mean_radial_log_power": [
+                5.317239540601317,
+                NaN,
+                5.098953666969812,
+                NaN,
+                5.237361237741529,
+                5.836214491464259,
+                5.280312956837131,
+                5.423514733872917
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.7844927424239853,
+              "anisotropy_std": 0.13491677828969428
+            },
+            "glacial_valley": {
+              "mean_radial_log_power": [
+                5.749117766542579,
+                NaN,
+                5.64403459606273,
+                NaN,
+                5.494514323947264,
+                4.853443650282256,
+                4.581801536405688,
+                5.311600170387544
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8757729899606472,
+              "anisotropy_std": 0.08738572694017471
+            },
+            "arid_canyon": {
+              "mean_radial_log_power": [
+                5.558026630745834,
+                NaN,
+                5.501423335649743,
+                NaN,
+                5.366333374025124,
+                5.180832104759254,
+                4.917803819370271,
+                5.328693841150545
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.7755817717838794,
+              "anisotropy_std": 0.12084791127527665
+            },
+            "tropical_river_basin": {
+              "mean_radial_log_power": [
+                5.672836048509744,
+                NaN,
+                5.48387185579804,
+                NaN,
+                5.364670285612236,
+                5.664484379127526,
+                4.482238907982089,
+                4.936966225627987
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8527719846212598,
+              "anisotropy_std": 0.08788332152414088
+            },
+            "meandering_river_plain": {
+              "mean_radial_log_power": [
+                4.7961294832231935,
+                NaN,
+                4.891616229608839,
+                NaN,
+                4.816081338208899,
+                5.094505943518791,
+                4.349905812569169,
+                4.84924367682728
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8613531699309664,
+              "anisotropy_std": 0.06737380839808675
+            },
+            "coastal_cliff": {
+              "mean_radial_log_power": [
+                5.678000622175181,
+                NaN,
+                5.543726265712632,
+                NaN,
+                5.455230854770529,
+                5.533508168342101,
+                4.653053469761496,
+                4.840968766304463
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8108845996672303,
+              "anisotropy_std": 0.09573711365829793
+            },
+            "sandy_beach_dune": {
+              "mean_radial_log_power": [
+                5.016109117211284,
+                NaN,
+                5.409312226971712,
+                NaN,
+                5.395889123721447,
+                5.490229375747584,
+                4.458099040082873,
+                5.2388294674334555
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8548227857300729,
+              "anisotropy_std": 0.05140366993390612
+            },
+            "estuary_delta": {
+              "mean_radial_log_power": [
+                5.250781955064345,
+                NaN,
+                5.374539206142666,
+                NaN,
+                5.187466918307606,
+                5.272255184971346,
+                5.101393079792035,
+                5.178878921676116
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.7634036485311547,
+              "anisotropy_std": 0.0862047890783604
+            },
+            "continental_shelf": {
+              "mean_radial_log_power": [
+                5.22088581711343,
+                NaN,
+                5.1359276288880285,
+                NaN,
+                5.105269141826613,
+                5.525821366591865,
+                5.113270651388498,
+                5.179700544219368
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.7769352681779993,
+              "anisotropy_std": 0.19711246332257784
+            },
+            "deep_ocean_trench": {
+              "mean_radial_log_power": [
+                5.4974921805737855,
+                NaN,
+                5.299135718977743,
+                NaN,
+                5.15098129796817,
+                4.989657328389316,
+                4.771426099779019,
+                4.91235494426751
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.7977177933894245,
+              "anisotropy_std": 0.09712989032221535
+            },
+            "middle_plateau": {
+              "mean_radial_log_power": [
+                5.737893494163965,
+                NaN,
+                5.700407079103795,
+                NaN,
+                5.589382895128637,
+                5.722370463041251,
+                4.902144144157797,
+                5.5135116681910565
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.7873634768691589,
+              "anisotropy_std": 0.11800543688592767
+            }
+          },
+          "diversity": {
+            "mean_within_preset_pairwise_rmse_m": 14.81334955000665,
+            "overall_patch_std_m": 10.812110990164909,
+            "unique_sample_fraction": 1.0,
+            "mean_inter_preset_centroid_rmse_m": 7.5080184182830125,
+            "inter_preset_centroid_rmse_m": [
+              10.80521132521475,
+              7.594120754026779,
+              8.91637879094759,
+              5.9500878318244474,
+              10.522360114364751,
+              6.476425864861806,
+              8.944722487710601,
+              8.61733140885456,
+              6.437825494245041,
+              2.505118367079517,
+              7.9115869766164275,
+              9.403088755955514,
+              5.788460285842874,
+              6.41333115582594,
+              12.106888039339294,
+              6.906402872916783,
+              9.096142720013221,
+              10.553040944127886,
+              7.910346436927709,
+              9.083051535131027,
+              7.2963994197720705,
+              6.923640802419388,
+              8.289449241759625,
+              14.840560929338809,
+              8.196384955560406,
+              10.171054935132439,
+              12.14204262326882,
+              9.053390852304512,
+              7.000778981811857,
+              9.525084411747011,
+              6.044823002377659,
+              10.87529587492801,
+              7.287178023134554,
+              6.465522358950466,
+              8.611553466469832,
+              7.051887725039769,
+              7.365886359826425,
+              6.792757289991707,
+              8.184007787433666,
+              4.105863163885851,
+              5.995727973088504,
+              6.7500611361561225,
+              4.2303138569303576,
+              4.549557729549298,
+              4.43835157314845,
+              10.604759085256143,
+              6.389252023197382,
+              5.434956670715105,
+              7.67498918949718,
+              9.73117296287124,
+              9.369832054056955,
+              8.35810390486779,
+              7.449205854819661,
+              4.827311538439624,
+              4.7179517554297306,
+              4.432018004696892,
+              5.003112723989086,
+              5.873827215407036,
+              7.766635365385641,
+              6.759131972173082,
+              5.5035378406755076,
+              7.393292104240248,
+              6.316593093817142,
+              4.295822451662766,
+              6.690380004521961,
+              6.807833155106507
+            ],
+            "conditioning_response": "centroid separation measures response to prescribed conditions; not proof of physical causality"
+          },
+          "memorisation": {
+            "train_patches": 48,
+            "min_rmse_mean_m": 16.54824438957112,
+            "min_rmse_min_m": 9.06547906421139,
+            "near_duplicate_tolerance_m": 0.5,
+            "near_duplicate_fraction": 0.0,
+            "note": "nearest-patch distance in raw patch space; detects literal copies, approximate memorisation requires broader tests"
+          },
+          "held_out_evaluation": {
+            "evaluation_seed": 123,
+            "training_used_for_memorisation_check": true,
+            "note": "generated outputs are synthetic and evaluated on held-out generation seeds; no claim of measured-terrain generalisation from this alone"
+          }
+        },
+        "checkpoint": "/home/hdlrocha/neural-sdf/results/earth_benchmark/generative/conditional_vae.npz"
+      },
+      "without_spectral_aux": {
+        "training": {
+          "steps": 70,
+          "batch_size": 32,
+          "beta_kl": 0.005,
+          "lambda_spectral": 0.0,
+          "final": {
+            "step": 69,
+            "loss": 0.28734401664177583,
+            "recon_mse": 0.2711492972030849,
+            "kl": 3.238943887738187,
+            "spectral": 0.0
+          },
+          "history": [
+            {
+              "step": 0,
+              "loss": 1.2971849130956319,
+              "recon_mse": 1.2939522273017348,
+              "kl": 0.646537158779438,
+              "spectral": 0.0
+            },
+            {
+              "step": 6,
+              "loss": 0.8125398298114787,
+              "recon_mse": 0.8002139043677273,
+              "kl": 2.4651850887502746,
+              "spectral": 0.0
+            },
+            {
+              "step": 13,
+              "loss": 0.5473862607391345,
+              "recon_mse": 0.5324566140034401,
+              "kl": 2.985929347138886,
+              "spectral": 0.0
+            },
+            {
+              "step": 20,
+              "loss": 0.3288937624380872,
+              "recon_mse": 0.31462559037841165,
+              "kl": 2.8536344119351176,
+              "spectral": 0.0
+            },
+            {
+              "step": 27,
+              "loss": 0.33419414333619546,
+              "recon_mse": 0.31858782064760105,
+              "kl": 3.121264537718883,
+              "spectral": 0.0
+            },
+            {
+              "step": 34,
+              "loss": 0.45313320037956306,
+              "recon_mse": 0.43699086370865126,
+              "kl": 3.2284673341823558,
+              "spectral": 0.0
+            },
+            {
+              "step": 41,
+              "loss": 0.3331950471216919,
+              "recon_mse": 0.3168213326089193,
+              "kl": 3.2747429025545163,
+              "spectral": 0.0
+            },
+            {
+              "step": 48,
+              "loss": 0.23586946323310493,
+              "recon_mse": 0.21978040348194022,
+              "kl": 3.2178119502329405,
+              "spectral": 0.0
+            },
+            {
+              "step": 55,
+              "loss": 0.3321600725088678,
+              "recon_mse": 0.31578668994343995,
+              "kl": 3.274676513085574,
+              "spectral": 0.0
+            },
+            {
+              "step": 62,
+              "loss": 0.24996626860302693,
+              "recon_mse": 0.23373164950856856,
+              "kl": 3.2469238188916716,
+              "spectral": 0.0
+            },
+            {
+              "step": 69,
+              "loss": 0.28734401664177583,
+              "recon_mse": 0.2711492972030849,
+              "kl": 3.238943887738187,
+              "spectral": 0.0
+            }
+          ],
+          "num_parameters": 5492,
+          "data_mean": 22.55501389774751,
+          "data_std": 37.49853242248243
+        },
+        "reconstruction_on_synthetic_train_patches": {
+          "mse": 291.37365148094756,
+          "rmse_m": 17.069670514715494
+        },
+        "heldout_synthetic_spectral_similarity_log_power_mae_mean": 2.846957997791693,
+        "evaluation": {
+          "presets": [
+            "alpine_mountain_range",
+            "volcanic_island",
+            "glacial_valley",
+            "arid_canyon",
+            "tropical_river_basin",
+            "meandering_river_plain",
+            "coastal_cliff",
+            "sandy_beach_dune",
+            "estuary_delta",
+            "continental_shelf",
+            "deep_ocean_trench",
+            "middle_plateau"
+          ],
+          "n_samples_per_preset": 6,
+          "seed": 123,
+          "generated_provenance": "synthetic",
+          "pixel_size_m": 20.0,
+          "per_preset": {
+            "alpine_mountain_range": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 20.298358107048184,
+              "within_preset_mean_std_m": 13.979731756494445,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 20.437978924341188,
+              "mean_std_height_m": 10.93920087814331,
+              "mean_roughness_m": 8.188729011288201,
+              "mean_channel_fraction": 0.15104166666666666,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 12.37861462645611,
+              "min_rmse_to_training_patch_min_m": 8.887558807970876
+            },
+            "volcanic_island": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 22.2029209292944,
+              "within_preset_mean_std_m": 16.025779659425453,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 18.408301797501224,
+              "mean_std_height_m": 6.941756010055542,
+              "mean_roughness_m": 8.952640802563055,
+              "mean_channel_fraction": 0.1171875,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 7.368297734562218,
+              "min_rmse_to_training_patch_min_m": 5.803845818768157
+            },
+            "glacial_valley": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 14.202604603550851,
+              "within_preset_mean_std_m": 9.63923093026986,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 18.97649166909353,
+              "mean_std_height_m": 8.086891571680704,
+              "mean_roughness_m": 8.433874811281967,
+              "mean_channel_fraction": 0.11458333333333333,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 10.71650981415518,
+              "min_rmse_to_training_patch_min_m": 8.989136248999074
+            },
+            "arid_canyon": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 26.734653563933907,
+              "within_preset_mean_std_m": 18.65041657674951,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 18.862564780070183,
+              "mean_std_height_m": 8.097323576609293,
+              "mean_roughness_m": 8.216136848680554,
+              "mean_channel_fraction": 0.12239583333333333,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 9.026415803343717,
+              "min_rmse_to_training_patch_min_m": 5.19988626072637
+            },
+            "tropical_river_basin": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 23.33044698825762,
+              "within_preset_mean_std_m": 17.06347177584503,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 16.858819699975978,
+              "mean_std_height_m": 7.350774089495341,
+              "mean_roughness_m": 7.292449692613276,
+              "mean_channel_fraction": 0.1171875,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 8.287226727543194,
+              "min_rmse_to_training_patch_min_m": 4.151041656630499
+            },
+            "meandering_river_plain": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 21.188612133400152,
+              "within_preset_mean_std_m": 15.397482951660002,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 15.478025020496096,
+              "mean_std_height_m": 8.459790786107382,
+              "mean_roughness_m": 6.12715557580723,
+              "mean_channel_fraction": 0.14322916666666666,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 9.830029812278033,
+              "min_rmse_to_training_patch_min_m": 4.780916397542151
+            },
+            "coastal_cliff": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 33.020596607667215,
+              "within_preset_mean_std_m": 23.621508076015246,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 16.177084191267493,
+              "mean_std_height_m": 7.8449967702229815,
+              "mean_roughness_m": 6.507165282223007,
+              "mean_channel_fraction": 0.11197916666666667,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 10.485393007090993,
+              "min_rmse_to_training_patch_min_m": 5.289055795129925
+            },
+            "sandy_beach_dune": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 27.01628989803878,
+              "within_preset_mean_std_m": 18.70725757013376,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 17.233546382093323,
+              "mean_std_height_m": 7.885797500610352,
+              "mean_roughness_m": 7.110216546672288,
+              "mean_channel_fraction": 0.1015625,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 8.752283218448985,
+              "min_rmse_to_training_patch_min_m": 4.916785156213411
+            },
+            "estuary_delta": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 17.732727521344973,
+              "within_preset_mean_std_m": 12.284977850384616,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 13.411903129652586,
+              "mean_std_height_m": 7.319402853647868,
+              "mean_roughness_m": 5.587515914562616,
+              "mean_channel_fraction": 0.109375,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 8.351700697264233,
+              "min_rmse_to_training_patch_min_m": 4.090136114500686
+            },
+            "continental_shelf": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 19.964635816280694,
+              "within_preset_mean_std_m": 14.166164572392677,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 14.70708295740692,
+              "mean_std_height_m": 6.537609974543254,
+              "mean_roughness_m": 6.3358521840804345,
+              "mean_channel_fraction": 0.11979166666666667,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 6.243760270937809,
+              "min_rmse_to_training_patch_min_m": 3.869595493593032
+            },
+            "deep_ocean_trench": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 28.08750666206779,
+              "within_preset_mean_std_m": 20.14071758138151,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 22.079201818430885,
+              "mean_std_height_m": 9.176261107126871,
+              "mean_roughness_m": 9.634430017801034,
+              "mean_channel_fraction": 0.1171875,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 10.996105230510404,
+              "min_rmse_to_training_patch_min_m": 6.895234560797015
+            },
+            "middle_plateau": {
+              "samples": 6,
+              "within_preset_pairwise_rmse_m": 33.84736822131152,
+              "within_preset_mean_std_m": 24.364880143927504,
+              "unique_sample_fraction": 1.0,
+              "mean_slope_deg": 16.640973430740797,
+              "mean_std_height_m": 7.387270212173462,
+              "mean_roughness_m": 6.871126387424372,
+              "mean_channel_fraction": 0.1328125,
+              "spectral_radial_slope_diversity": NaN,
+              "min_rmse_to_training_patch_mean_m": 9.740976150395541,
+              "min_rmse_to_training_patch_min_m": 5.186150989785232
+            }
+          },
+          "spectral_summary": {
+            "alpine_mountain_range": {
+              "mean_radial_log_power": [
+                6.000584108721085,
+                NaN,
+                5.45067253339291,
+                NaN,
+                4.256223090507837,
+                3.5911447258423417,
+                3.545959376335943,
+                3.7203273742643654
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.7015458856007796,
+              "anisotropy_std": 0.16890332922035106
+            },
+            "volcanic_island": {
+              "mean_radial_log_power": [
+                3.812753991913977,
+                NaN,
+                3.737511395449099,
+                NaN,
+                3.717157053241735,
+                4.0971235691738705,
+                3.3424186810258907,
+                3.3648068971211322
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.6878760029647406,
+              "anisotropy_std": 0.11727552437424042
+            },
+            "glacial_valley": {
+              "mean_radial_log_power": [
+                6.365111114739609,
+                NaN,
+                5.686494065184268,
+                NaN,
+                4.195864454010812,
+                3.487254386998733,
+                3.065239177858767,
+                3.835458899762776
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8611666945865717,
+              "anisotropy_std": 0.04557604071748364
+            },
+            "arid_canyon": {
+              "mean_radial_log_power": [
+                5.385572865390273,
+                NaN,
+                4.854410860505243,
+                NaN,
+                4.063574655621158,
+                4.142255170379315,
+                3.3355043087562892,
+                3.701458535480599
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8111529285217998,
+              "anisotropy_std": 0.1169844632656608
+            },
+            "tropical_river_basin": {
+              "mean_radial_log_power": [
+                4.747294846339595,
+                NaN,
+                4.210210182987831,
+                NaN,
+                3.7656434291994634,
+                3.732976079013826,
+                3.455558040286437,
+                3.2470899566582503
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.722997702996654,
+              "anisotropy_std": 0.12419290319572686
+            },
+            "meandering_river_plain": {
+              "mean_radial_log_power": [
+                4.457200975972537,
+                NaN,
+                4.323176834749462,
+                NaN,
+                3.881927262476785,
+                3.4568509752330807,
+                3.0605194661083535,
+                3.1624699310954756
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8249036574891896,
+              "anisotropy_std": 0.0775919177095324
+            },
+            "coastal_cliff": {
+              "mean_radial_log_power": [
+                4.6162057153159175,
+                NaN,
+                4.244404522158447,
+                NaN,
+                3.714246870330047,
+                3.5416709755234246,
+                3.285690759975084,
+                3.034441369768396
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8533835300484153,
+              "anisotropy_std": 0.08874496730579981
+            },
+            "sandy_beach_dune": {
+              "mean_radial_log_power": [
+                4.692460759268359,
+                NaN,
+                4.537957853593522,
+                NaN,
+                3.9857223842782776,
+                3.8346207110541872,
+                3.483990517332678,
+                3.6418556217360765
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8613789950498432,
+              "anisotropy_std": 0.07153146274981331
+            },
+            "estuary_delta": {
+              "mean_radial_log_power": [
+                3.3035691590790095,
+                NaN,
+                3.361026898321871,
+                NaN,
+                3.4202495448543755,
+                2.4237499592718503,
+                3.1225148037733,
+                2.952205354200427
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8538892641105872,
+              "anisotropy_std": 0.08324926591807935
+            },
+            "continental_shelf": {
+              "mean_radial_log_power": [
+                3.9625167217239663,
+                NaN,
+                3.798696725172751,
+                NaN,
+                3.615335611499185,
+                3.445087071761263,
+                3.424728898231736,
+                3.434615586666465
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.8036412148463971,
+              "anisotropy_std": 0.0710852023350315
+            },
+            "deep_ocean_trench": {
+              "mean_radial_log_power": [
+                5.655098511249193,
+                NaN,
+                5.1428365886350385,
+                NaN,
+                4.417263346325952,
+                4.2834823277862135,
+                3.9351794885248794,
+                3.790569709392451
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.655715312681603,
+              "anisotropy_std": 0.17813181803513603
+            },
+            "middle_plateau": {
+              "mean_radial_log_power": [
+                4.685977381629342,
+                NaN,
+                4.370346196087005,
+                NaN,
+                3.885017048494149,
+                3.4667508420777757,
+                3.606881410505298,
+                3.3254546244846654
+              ],
+              "resolved_band_fraction": 1.0,
+              "anisotropy_mean": 0.762637486321703,
+              "anisotropy_std": 0.09072116515204261
+            }
+          },
+          "diversity": {
+            "mean_within_preset_pairwise_rmse_m": 23.968893421016343,
+            "overall_patch_std_m": 21.759544687127967,
+            "unique_sample_fraction": 1.0,
+            "mean_inter_preset_centroid_rmse_m": 16.354732381920947,
+            "inter_preset_centroid_rmse_m": [
+              22.995700275057704,
+              8.233461005047612,
+              17.91987187171412,
+              17.475419639861716,
+              8.988093049003128,
+              34.09437654382517,
+              27.66520789512963,
+              27.305653632278144,
+              30.19738849198377,
+              45.101551798809865,
+              25.359104803777555,
+              16.854278398388676,
+              5.761564530191715,
+              6.928044761411733,
+              16.320239696209804,
+              14.45639601792903,
+              9.393718344731857,
+              11.07725916824881,
+              11.154270754236153,
+              24.887131610832178,
+              6.8677554858383925,
+              12.261259937007102,
+              12.90815256705375,
+              8.623479051198453,
+              29.22424086687912,
+              22.533718275964873,
+              22.931426894146544,
+              25.25231365366469,
+              40.16633613830635,
+              20.26657018342443,
+              3.269299661245945,
+              11.058639110097886,
+              17.80606064441575,
+              11.195539962923299,
+              12.213653242521753,
+              13.810073609751361,
+              28.65661653248738,
+              8.927608627961094,
+              10.39098367425617,
+              17.37280592701973,
+              11.407861531681727,
+              11.44043252270986,
+              13.4903482014259,
+              28.277423765495907,
+              8.658430578337445,
+              26.95037910280473,
+              20.10326465441558,
+              19.944803129781654,
+              22.766214065791978,
+              37.80975389166907,
+              18.237664972309258,
+              8.373351365394788,
+              8.028639906377336,
+              5.0234567919601165,
+              11.391795189606782,
+              9.294975501952566,
+              3.9956345427786832,
+              4.015654390522343,
+              18.72197209564436,
+              4.422966974243928,
+              4.11523581735179,
+              18.487053681268605,
+              4.890622916241852,
+              15.367379692518488,
+              5.906782575190149,
+              20.38497301447507
+            ],
+            "conditioning_response": "centroid separation measures response to prescribed conditions; not proof of physical causality"
+          },
+          "memorisation": {
+            "train_patches": 48,
+            "min_rmse_mean_m": 9.348109424415535,
+            "min_rmse_min_m": 3.869595493593032,
+            "near_duplicate_tolerance_m": 0.5,
+            "near_duplicate_fraction": 0.0,
+            "note": "nearest-patch distance in raw patch space; detects literal copies, approximate memorisation requires broader tests"
+          },
+          "held_out_evaluation": {
+            "evaluation_seed": 123,
+            "training_used_for_memorisation_check": true,
+            "note": "generated outputs are synthetic and evaluated on held-out generation seeds; no claim of measured-terrain generalisation from this alone"
+          }
+        }
+      },
+      "sample_figure": "/home/hdlrocha/neural-sdf/docs/figures/earth_generation_samples.png"
+    },
+    "ablation_note": "spectral auxiliary loss ablation run with identical seed/steps/data; compare measured spectral and reconstruction metrics directly (no assumed benefit)",
+    "model_alternatives_not_selected": {
+      "3D diffusion": "not justified by local data availability/compute budget",
+      "full 3D neural-field GAN": "not selected"
+    },
+    "note": "generated outputs are synthetic and evaluated on held-out generation seeds; preset metadata is prescribed, not observed"
+  },
+  "feature_discovery": {
+    "results": {
+      "synthetic_presets": {
+        "patches": 24,
+        "pixel_size_m": 20.0,
+        "patch_size": 8,
+        "seconds": 0.803682359000959,
+        "descriptor_dim": 44,
+        "embedding_dim": 12,
+        "n_clusters": 6,
+        "inertia": 13.582582736443653,
+        "contrastive": {
+          "enabled": true,
+          "steps": 30,
+          "final_loss": 0.10308949054049643,
+          "temperature": 0.15,
+          "objective": "symmetric InfoNCE on deterministic dihedral augmentation views",
+          "note": "self-supervised projection; no geological labels used"
+        },
+        "clusters": {
+          "cluster_00": {
+            "size": 8,
+            "representative_source_id": "synthetic_generator:glacial_valley",
+            "representative_region": "synthetic:glacial_valley",
+            "provenance_counts": {
+              "synthetic": 8
+            },
+            "region_counts": {
+              "synthetic:alpine_mountain_range": 2,
+              "synthetic:glacial_valley": 2,
+              "synthetic:coastal_cliff": 2,
+              "synthetic:sandy_beach_dune": 1,
+              "synthetic:continental_shelf": 1
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          },
+          "cluster_01": {
+            "size": 5,
+            "representative_source_id": "synthetic_generator:arid_canyon",
+            "representative_region": "synthetic:arid_canyon",
+            "provenance_counts": {
+              "synthetic": 5
+            },
+            "region_counts": {
+              "synthetic:arid_canyon": 1,
+              "synthetic:meandering_river_plain": 1,
+              "synthetic:estuary_delta": 1,
+              "synthetic:middle_plateau": 2
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          },
+          "cluster_02": {
+            "size": 4,
+            "representative_source_id": "synthetic_generator:sandy_beach_dune",
+            "representative_region": "synthetic:sandy_beach_dune",
+            "provenance_counts": {
+              "synthetic": 4
+            },
+            "region_counts": {
+              "synthetic:tropical_river_basin": 1,
+              "synthetic:meandering_river_plain": 1,
+              "synthetic:sandy_beach_dune": 1,
+              "synthetic:continental_shelf": 1
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          },
+          "cluster_03": {
+            "size": 4,
+            "representative_source_id": "synthetic_generator:volcanic_island",
+            "representative_region": "synthetic:volcanic_island",
+            "provenance_counts": {
+              "synthetic": 4
+            },
+            "region_counts": {
+              "synthetic:volcanic_island": 2,
+              "synthetic:deep_ocean_trench": 2
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          },
+          "cluster_04": {
+            "size": 2,
+            "representative_source_id": "synthetic_generator:tropical_river_basin",
+            "representative_region": "synthetic:tropical_river_basin",
+            "provenance_counts": {
+              "synthetic": 2
+            },
+            "region_counts": {
+              "synthetic:tropical_river_basin": 1,
+              "synthetic:estuary_delta": 1
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          },
+          "cluster_05": {
+            "size": 1,
+            "representative_source_id": "synthetic_generator:arid_canyon",
+            "representative_region": "synthetic:arid_canyon",
+            "provenance_counts": {
+              "synthetic": 1
+            },
+            "region_counts": {
+              "synthetic:arid_canyon": 1
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          }
+        },
+        "example_query": {
+          "query_matches": [
+            {
+              "index": 0,
+              "cosine_similarity": 1.0000000000000004,
+              "cluster_label": "cluster_00",
+              "source_id": "synthetic_generator:alpine_mountain_range",
+              "region": "synthetic:alpine_mountain_range",
+              "provenance": "synthetic",
+              "row": 0,
+              "col": 0
+            },
+            {
+              "index": 1,
+              "cosine_similarity": 0.4229762850472715,
+              "cluster_label": "cluster_00",
+              "source_id": "synthetic_generator:alpine_mountain_range",
+              "region": "synthetic:alpine_mountain_range",
+              "provenance": "synthetic",
+              "row": 8,
+              "col": 0
+            },
+            {
+              "index": 5,
+              "cosine_similarity": 0.41337417210644295,
+              "cluster_label": "cluster_00",
+              "source_id": "synthetic_generator:glacial_valley",
+              "region": "synthetic:glacial_valley",
+              "provenance": "synthetic",
+              "row": 8,
+              "col": 0
+            }
+          ],
+          "nearest_prototype": "cluster_00",
+          "prototype_similarity": 0.28945105302029384,
+          "note": "similarity search returns source-linked examples; prototype label is an unsupervised motif id"
+        },
+        "index_path": "/home/hdlrocha/neural-sdf/results/earth_benchmark/feature_discovery/synthetic_presets_index.json",
+        "provenance_counts": {
+          "synthetic": 24
+        },
+        "descriptive_synthetic_preset_purity": 0.48333333333333334,
+        "descriptive_note": "preset labels are synthetic generator inputs used only as descriptive sanity check; clusters remain unsupervised motif ids",
+        "prototype_sheet": "/home/hdlrocha/neural-sdf/docs/figures/earth_feature_prototypes.png"
+      },
+      "real_madeira_blocks": {
+        "patches": 72,
+        "pixel_size_m": 30.0,
+        "patch_size": 12,
+        "seconds": 2.601063450001675,
+        "descriptor_dim": 47,
+        "embedding_dim": 12,
+        "n_clusters": 6,
+        "inertia": 39.606821011625314,
+        "contrastive": {
+          "enabled": true,
+          "steps": 30,
+          "final_loss": 0.3654217722692956,
+          "temperature": 0.15,
+          "objective": "symmetric InfoNCE on deterministic dihedral augmentation views",
+          "note": "self-supervised projection; no geological labels used"
+        },
+        "clusters": {
+          "cluster_00": {
+            "size": 16,
+            "representative_source_id": "madeira_copernicus_glo30",
+            "representative_region": "madeira_central",
+            "provenance_counts": {
+              "measured": 16
+            },
+            "region_counts": {
+              "madeira_central": 16
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          },
+          "cluster_01": {
+            "size": 13,
+            "representative_source_id": "madeira_copernicus_glo30",
+            "representative_region": "madeira_central",
+            "provenance_counts": {
+              "measured": 13
+            },
+            "region_counts": {
+              "madeira_central": 13
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          },
+          "cluster_02": {
+            "size": 12,
+            "representative_source_id": "madeira_copernicus_glo30",
+            "representative_region": "madeira_central",
+            "provenance_counts": {
+              "measured": 12
+            },
+            "region_counts": {
+              "madeira_central": 12
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          },
+          "cluster_03": {
+            "size": 11,
+            "representative_source_id": "madeira_copernicus_glo30",
+            "representative_region": "madeira_central",
+            "provenance_counts": {
+              "measured": 11
+            },
+            "region_counts": {
+              "madeira_central": 11
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          },
+          "cluster_04": {
+            "size": 11,
+            "representative_source_id": "madeira_copernicus_glo30",
+            "representative_region": "madeira_central",
+            "provenance_counts": {
+              "measured": 11
+            },
+            "region_counts": {
+              "madeira_central": 11
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          },
+          "cluster_05": {
+            "size": 9,
+            "representative_source_id": "madeira_copernicus_glo30",
+            "representative_region": "madeira_central",
+            "provenance_counts": {
+              "measured": 9
+            },
+            "region_counts": {
+              "madeira_central": 9
+            },
+            "label_status": "unsupervised motif id only; NOT an authoritative geological classification"
+          }
+        },
+        "example_query": {
+          "query_matches": [
+            {
+              "index": 0,
+              "cosine_similarity": 1.0,
+              "cluster_label": "cluster_02",
+              "source_id": "madeira_copernicus_glo30",
+              "region": "madeira_central",
+              "provenance": "measured",
+              "row": 0,
+              "col": 0
+            },
+            {
+              "index": 60,
+              "cosine_similarity": 0.848819030828039,
+              "cluster_label": "cluster_02",
+              "source_id": "madeira_copernicus_glo30",
+              "region": "madeira_central",
+              "provenance": "measured",
+              "row": 72,
+              "col": 54
+            },
+            {
+              "index": 44,
+              "cosine_similarity": 0.8389778255534384,
+              "cluster_label": "cluster_02",
+              "source_id": "madeira_copernicus_glo30",
+              "region": "madeira_central",
+              "provenance": "measured",
+              "row": 54,
+              "col": 18
+            }
+          ],
+          "nearest_prototype": "cluster_02",
+          "prototype_similarity": 0.6151710072394192,
+          "note": "similarity search returns source-linked examples; prototype label is an unsupervised motif id"
+        },
+        "index_path": "/home/hdlrocha/neural-sdf/results/earth_benchmark/feature_discovery/real_madeira_blocks_index.json",
+        "provenance_counts": {
+          "measured": 72
+        }
+      }
+    },
+    "note": "feature discovery is unsupervised; cluster labels are cluster_NN hypotheses with source-linked provenance; no claim that prototype tokens improve reconstruction/compression/generation without a separate measured ablation"
+  },
+  "causal_subsurface": {
+    "causal_graph": {
+      "name": "default_geological_causal_graph",
+      "disclaimer": "Edges represent explicit process hypotheses / approximate process-model mechanisms; they are not proven geological causality inferred from data correlations.",
+      "nodes": {
+        "tectonic_uplift": {
+          "name": "tectonic_uplift",
+          "kind": "condition",
+          "description": "vertical rock uplift rate",
+          "units": "m/step",
+          "observed_available": false,
+          "note": "not locally measured; controlled simulation input"
+        },
+        "rock_resistance": {
+          "name": "rock_resistance",
+          "kind": "property",
+          "description": "erosion resistance / lithology proxy",
+          "units": "relative",
+          "observed_available": false,
+          "note": "no local lithology raster; simulation parameter"
+        },
+        "precipitation": {
+          "name": "precipitation",
+          "kind": "condition",
+          "description": "rainfall / water input",
+          "units": "m/step",
+          "observed_available": false,
+          "note": "climate layer not locally available; simulation input"
+        },
+        "humidity": {
+          "name": "humidity",
+          "kind": "condition",
+          "description": "environmental moisture",
+          "units": "relative",
+          "observed_available": false,
+          "note": "hypothesis-level climate condition"
+        },
+        "temperature": {
+          "name": "temperature",
+          "kind": "condition",
+          "description": "temperature regime",
+          "units": "relative",
+          "observed_available": false,
+          "note": "hypothesis-level climate condition"
+        },
+        "slope": {
+          "name": "slope",
+          "kind": "property",
+          "description": "local surface gradient",
+          "units": "deg",
+          "observed_available": true,
+          "note": "derived from DEM"
+        },
+        "elevation": {
+          "name": "elevation",
+          "kind": "response",
+          "description": "surface elevation",
+          "units": "m",
+          "observed_available": true,
+          "note": "measured/derived DEM"
+        },
+        "runoff": {
+          "name": "runoff",
+          "kind": "process",
+          "description": "surface runoff flux",
+          "units": "m^3/step",
+          "observed_available": false,
+          "note": "rainfall/runoff proxy in NPL"
+        },
+        "drainage_density": {
+          "name": "drainage_density",
+          "kind": "state",
+          "description": "channel network density",
+          "units": "1/m",
+          "observed_available": true,
+          "note": "derived D8 channels"
+        },
+        "erosion_rate": {
+          "name": "erosion_rate",
+          "kind": "process",
+          "description": "stream-power / thermal erosion",
+          "units": "m/step",
+          "observed_available": false,
+          "note": "simulated process"
+        },
+        "sediment_supply": {
+          "name": "sediment_supply",
+          "kind": "process",
+          "description": "eroded sediment flux",
+          "units": "m^3/step",
+          "observed_available": false,
+          "note": "simulated sediment budget"
+        },
+        "deposition": {
+          "name": "deposition",
+          "kind": "process",
+          "description": "alluvial/delta/coastal deposition",
+          "units": "m^3/step",
+          "observed_available": false,
+          "note": "simulated process"
+        },
+        "weathering": {
+          "name": "weathering",
+          "kind": "process",
+          "description": "chemical/physical weathering",
+          "units": "relative",
+          "observed_available": false,
+          "note": "hypothesis/karst approximation"
+        },
+        "sea_level": {
+          "name": "sea_level",
+          "kind": "condition",
+          "description": "relative sea level",
+          "units": "m",
+          "observed_available": false,
+          "note": "controlled boundary condition"
+        },
+        "coastal_geometry": {
+          "name": "coastal_geometry",
+          "kind": "response",
+          "description": "cliff/beach/shoreface geometry",
+          "units": "m",
+          "observed_available": true,
+          "note": "derived from DEM/bathymetry where available"
+        },
+        "vegetation": {
+          "name": "vegetation",
+          "kind": "state",
+          "description": "land-cover/vegetation class",
+          "units": "class",
+          "observed_available": false,
+          "note": "not locally available as time series"
+        }
+      },
+      "edges": [
+        {
+          "cause": "tectonic_uplift",
+          "effect": "elevation",
+          "sign": 1,
+          "mechanism": "vertical displacement raises topography",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "tectonic_uplift",
+          "effect": "slope",
+          "sign": 1,
+          "mechanism": "differential uplift increases relief/slope over time",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "rock_resistance",
+          "effect": "erosion_rate",
+          "sign": -1,
+          "mechanism": "more resistant rock erodes more slowly",
+          "evidence_class": "hypothesis",
+          "confidence": "hypothesis",
+          "note": ""
+        },
+        {
+          "cause": "precipitation",
+          "effect": "runoff",
+          "sign": 1,
+          "mechanism": "more rainfall produces more runoff",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "runoff",
+          "effect": "erosion_rate",
+          "sign": 1,
+          "mechanism": "runoff drives fluvial incision",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "slope",
+          "effect": "erosion_rate",
+          "sign": 1,
+          "mechanism": "stream power/thermal transport increase with slope",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "erosion_rate",
+          "effect": "elevation",
+          "sign": -1,
+          "mechanism": "erosion lowers terrain",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "erosion_rate",
+          "effect": "sediment_supply",
+          "sign": 1,
+          "mechanism": "eroded mass feeds sediment flux",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "sediment_supply",
+          "effect": "deposition",
+          "sign": 1,
+          "mechanism": "sediment deposits in low-energy sinks/deltas",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "deposition",
+          "effect": "elevation",
+          "sign": 1,
+          "mechanism": "deposition aggrades low areas",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "erosion_rate",
+          "effect": "drainage_density",
+          "sign": 1,
+          "mechanism": "incision develops channel networks",
+          "evidence_class": "hypothesis",
+          "confidence": "hypothesis",
+          "note": ""
+        },
+        {
+          "cause": "drainage_density",
+          "effect": "sediment_supply",
+          "sign": 1,
+          "mechanism": "integrated drainage increases sediment routing",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "humidity",
+          "effect": "weathering",
+          "sign": 1,
+          "mechanism": "moist conditions enhance weathering",
+          "evidence_class": "hypothesis",
+          "confidence": "hypothesis",
+          "note": ""
+        },
+        {
+          "cause": "temperature",
+          "effect": "weathering",
+          "sign": 1,
+          "mechanism": "temperature influences weathering regime",
+          "evidence_class": "hypothesis",
+          "confidence": "hypothesis",
+          "note": ""
+        },
+        {
+          "cause": "weathering",
+          "effect": "rock_resistance",
+          "sign": -1,
+          "mechanism": "weathering weakens rock over time",
+          "evidence_class": "hypothesis",
+          "confidence": "hypothesis",
+          "note": ""
+        },
+        {
+          "cause": "sea_level",
+          "effect": "coastal_geometry",
+          "sign": 1,
+          "mechanism": "sea level shifts shoreline/cliff base",
+          "evidence_class": "process_model",
+          "confidence": "supported_by_simulation",
+          "note": ""
+        },
+        {
+          "cause": "sea_level",
+          "effect": "deposition",
+          "sign": 1,
+          "mechanism": "base-level change alters coastal/delta accommodation",
+          "evidence_class": "hypothesis",
+          "confidence": "hypothesis",
+          "note": ""
+        },
+        {
+          "cause": "vegetation",
+          "effect": "erosion_rate",
+          "sign": -1,
+          "mechanism": "vegetation cover generally reduces erosion",
+          "evidence_class": "hypothesis",
+          "confidence": "hypothesis",
+          "note": ""
+        },
+        {
+          "cause": "precipitation",
+          "effect": "vegetation",
+          "sign": 1,
+          "mechanism": "water availability supports vegetation",
+          "evidence_class": "hypothesis",
+          "confidence": "hypothesis",
+          "note": ""
+        },
+        {
+          "cause": "coastal_geometry",
+          "effect": "erosion_rate",
+          "sign": 0,
+          "mechanism": "wave attack and cliff geometry interact non-monotonically",
+          "evidence_class": "hypothesis",
+          "confidence": "hypothesis",
+          "note": ""
+        }
+      ],
+      "evidence_counts": {
+        "process_model": 11,
+        "hypothesis": 9,
+        "external_evidence": 0
+      },
+      "edge_confidence_counts": {
+        "hypothesis": 9,
+        "supported_by_simulation": 11
+      },
+      "validation_problems": [],
+      "note": "graph is modular and evaluated independently from the SDF model"
+    },
+    "causal_interventions": {
+      "precipitation": {
+        "do_node": "precipitation",
+        "value": 2.0,
+        "changed_parameters": {
+          "rainfall_m_per_step": [
+            0.002,
+            0.004
+          ],
+          "erosion_k": [
+            0.02,
+            0.03
+          ]
+        },
+        "response_delta": {
+          "mean_elevation_m": -0.04062664715739572,
+          "mean_elevation_change_m": -0.040626647157399,
+          "relief_m": -0.24165213857425627,
+          "mean_slope_deg": -0.15265080526387287,
+          "elevation_std_m": -0.09336004454374924,
+          "channel_fraction": 0.0034722222222222238,
+          "flooded_fraction": 0.0
+        },
+        "intervention_budgets_selected": {
+          "eroded_volume_m3": 25289.869519871452,
+          "deposited_volume_m3": 18237.373967469473,
+          "mass_balance_residual_m3": 0.0
+        }
+      },
+      "rock_resistance": {
+        "do_node": "rock_resistance",
+        "value": 0.4,
+        "changed_parameters": {
+          "erosion_k": [
+            0.02,
+            0.049999999999999996
+          ]
+        },
+        "response_delta": {
+          "mean_elevation_m": -0.11596712603094161,
+          "mean_elevation_change_m": -0.11596712603094053,
+          "relief_m": -0.7232276150291632,
+          "mean_slope_deg": -0.4712879664531391,
+          "elevation_std_m": -0.26818863777468316,
+          "channel_fraction": 0.012152777777777776,
+          "flooded_fraction": 0.0
+        },
+        "intervention_budgets_selected": {
+          "eroded_volume_m3": 40599.95451617464,
+          "deposited_volume_m3": 29207.847380656614,
+          "mass_balance_residual_m3": 0.0
+        }
+      },
+      "uplift": {
+        "do_node": "tectonic_uplift",
+        "value": 2.5,
+        "changed_parameters": {
+          "uplift_rate_m_per_step": [
+            0.05,
+            0.125
+          ]
+        },
+        "response_delta": {
+          "mean_elevation_m": 0.5999999999999979,
+          "mean_elevation_change_m": 0.5999999999999963,
+          "relief_m": 2.842170943040401e-14,
+          "mean_slope_deg": 5.329070518200751e-15,
+          "elevation_std_m": 4.440892098500626e-15,
+          "channel_fraction": 0.0,
+          "flooded_fraction": 0.0
+        },
+        "intervention_budgets_selected": {
+          "eroded_volume_m3": 17255.899705666903,
+          "deposited_volume_m3": 12543.499029531094,
+          "mass_balance_residual_m3": -2.3283064365386963e-10
+        }
+      },
+      "sea_level": {
+        "do_node": "sea_level",
+        "value": 25.0,
+        "changed_parameters": {
+          "sea_level_m": [
+            0.0,
+            25.0
+          ]
+        },
+        "response_delta": {
+          "mean_elevation_m": 0.06997930077409364,
+          "mean_elevation_change_m": 0.06997930077409276,
+          "relief_m": 0.6688437549193296,
+          "mean_slope_deg": 0.10144162298894255,
+          "elevation_std_m": 0.001320646129207237,
+          "channel_fraction": 0.005208333333333332,
+          "flooded_fraction": 0.4409722222222222
+        },
+        "intervention_budgets_selected": {
+          "eroded_volume_m3": 9383.102225696057,
+          "deposited_volume_m3": 8867.164700955347,
+          "mass_balance_residual_m3": 0.0
+        }
+      },
+      "erosion_intensity": {
+        "do_node": "erosion_rate",
+        "value": 2.0,
+        "changed_parameters": {
+          "erosion_k": [
+            0.02,
+            0.04
+          ]
+        },
+        "response_delta": {
+          "mean_elevation_m": -0.08057251147511124,
+          "mean_elevation_change_m": -0.08057251147510996,
+          "relief_m": -0.4377962300762448,
+          "mean_slope_deg": -0.304917393090844,
+          "elevation_std_m": -0.18082303672198696,
+          "channel_fraction": -0.0017361111111111119,
+          "flooded_fraction": 0.0
+        },
+        "intervention_budgets_selected": {
+          "eroded_volume_m3": 33126.66492479844,
+          "deposited_volume_m3": 23773.287587696243,
+          "mass_balance_residual_m3": 0.0
+        }
+      }
+    },
+    "causal_note": "controlled approximate paired NPL simulations with one condition changed; graph edges are process-model/hypothesis tags, not proven causality from observations; all responses simulated",
+    "subsurface": {
+      "surface_provenance": "measured local Copernicus GLO-30 DSM crop",
+      "layers_manifest": {
+        "layers": [
+          {
+            "name": "soil",
+            "material_class": 1,
+            "provenance": "synthetic_prior",
+            "uncertainty_m": 10.0,
+            "description": "synthetic prior layer thickness 2.0 m",
+            "top_is_surface": true,
+            "bottom_extends_to_base": false,
+            "note": "uniform-thickness prior; NOT observed subsurface geology; surface DEM cannot determine this"
+          },
+          {
+            "name": "sediment",
+            "material_class": 2,
+            "provenance": "synthetic_prior",
+            "uncertainty_m": 10.0,
+            "description": "synthetic prior layer thickness 8.0 m",
+            "top_is_surface": false,
+            "bottom_extends_to_base": false,
+            "note": "uniform-thickness prior; NOT observed subsurface geology; surface DEM cannot determine this"
+          },
+          {
+            "name": "bedrock",
+            "material_class": 3,
+            "provenance": "synthetic_prior",
+            "uncertainty_m": 10.0,
+            "description": "synthetic prior layer thickness 20.0 m",
+            "top_is_surface": false,
+            "bottom_extends_to_base": false,
+            "note": "uniform-thickness prior; NOT observed subsurface geology; surface DEM cannot determine this"
+          }
+        ],
+        "base_elevation_m": 866.3067260742188,
+        "vertical_reference": "EGM2008 geoid (metres)",
+        "semantics": {
+          "interface_fields": "approximate slope-scaled vertical-residual signed distance to top interface; positive above",
+          "unit_fields": "binary membership indicators between top and bottom interfaces",
+          "watering": "water bodies are not part of the solid subsurface stack; see SeparateWaterField"
+        },
+        "provenance_summary": {
+          "measured_layers": 0,
+          "synthetic_or_prior_layers": 3,
+          "warning": "synthetic/prior layers are NOT observed geology; default/synthetic layers are priors, do not interpret them as observed subsurface truth"
+        }
+      },
+      "field_metadata": {
+        "field_class": "APPROXIMATE_IMPLICIT_FIELD",
+        "exact_sdf": false,
+        "note": "interface SDFs are slope-scaled vertical residuals; unit fields are membership indicators; not certified distances and not volume-exact stratigraphy"
+      },
+      "column_queries": {
+        "column_0": {
+          "x": 300.0,
+          "z": 600.0,
+          "surface_height_m": 1406.4762268066406,
+          "probe_depths_m": [
+            -1.0,
+            1.5,
+            6.0,
+            18.0,
+            45.0
+          ],
+          "material_class": [
+            0,
+            1,
+            2,
+            3,
+            0
+          ],
+          "unit_indicators": {
+            "soil": [
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "sediment": [
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            "bedrock": [
+              0.0,
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ]
+          },
+          "terrain_surface_sdf_m": [
+            0.8192136746835653,
+            -1.228820512025348,
+            -4.915282048101392,
+            -14.745846144304176,
+            -36.86461536076044
+          ]
+        },
+        "column_1": {
+          "x": 900.0,
+          "z": 600.0,
+          "surface_height_m": 1431.8490295410156,
+          "probe_depths_m": [
+            -1.0,
+            1.5,
+            6.0,
+            18.0,
+            45.0
+          ],
+          "material_class": [
+            0,
+            1,
+            2,
+            3,
+            0
+          ],
+          "unit_indicators": {
+            "soil": [
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "sediment": [
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            "bedrock": [
+              0.0,
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ]
+          },
+          "terrain_surface_sdf_m": [
+            0.6950132148920201,
+            -1.04251982233803,
+            -4.17007928935212,
+            -12.510237868056361,
+            -31.275594670140904
+          ]
+        }
+      },
+      "note": "default layers are synthetic thickness priors; surface DEM does not determine underground geology"
+    },
+    "separate_water": {
+      "manifest": {
+        "sea_level_m": 0.0,
+        "ocean_coverage_fraction": 0.5,
+        "separate_fields": [
+          "solid_sdf",
+          "ocean_surface_elevation_m",
+          "ocean_water_sdf",
+          "ocean_water_thickness_m",
+          "ocean_water_inside"
+        ],
+        "semantics": {
+          "ocean_surface": "separate water-surface elevation (sea level) on wet ocean cells",
+          "ocean_water_sdf": "approximate water-volume boundary (vertical residual to separate water surface and slope-scaled seabed); not an exact Euclidean SDF",
+          "solid_sdf": "approximate slope-scaled solid terrain/seabed field; ocean water is not solid",
+          "lakes_rivers": "explicit user-supplied surfaces/levels only; water depths are not invented where levels are absent"
+        },
+        "note": "water surface, water volume and solid seabed/terrain are distinct fields"
+      },
+      "demo_provenance": "synthetic land/bathy geometry for water-field semantics",
+      "probe": [
+        1.0,
+        0.0
+      ]
+    }
+  },
+  "transfer": {
+    "available": true,
+    "source_region": "madeira_central",
+    "target_region": "madeira_west",
+    "zero_shot_target_region": "lisbon_nw",
+    "source_model_training_seconds": 0.17537545199957094,
+    "source_model_parameters": 1153,
+    "few_shot": {
+      "support_samples": 85,
+      "val_samples": 45,
+      "steps": 20,
+      "batch_size": 48,
+      "lr": 0.004,
+      "train_seconds": 0.08243296900036512,
+      "seconds_per_step": 0.004121648450018256,
+      "before_val_weighted_mae_m": 204.97608125224832,
+      "after_val_weighted_mae_m": 204.96694470288645,
+      "val_delta_weighted_mae_m": -0.009136549361869584,
+      "best_val_metric": 204.96694470288645,
+      "gradient_steps": 20,
+      "target_region": {
+        "samples": 41,
+        "before_weighted_mae_m": 57.640612152252174,
+        "after_weighted_mae_m": 57.629646135439195,
+        "delta_weighted_mae_m": -0.010966016812979262,
+        "note": "zero-shot region-held-out evaluation before/after few-shot adaptation on a different region"
+      },
+      "note": "same-model few-shot adaptation under a small explicit gradient-step budget; val and support must be geographically disjoint; negative val delta means improvement",
+      "adapted_target_region": "madeira_west",
+      "held_out_block_local": [
+        2550.0,
+        2550.0,
+        3450.0,
+        3450.0
+      ],
+      "support_alignment": {
+        "translation": [
+          0.0,
+          113.36073608398442,
+          0.0
+        ],
+        "targets_scaled": 1.0,
+        "note": "rigid translation preserves signed distance values and normals",
+        "mode": "translate",
+        "scale": 1.0,
+        "source_center": [
+          3000.0,
+          1080.5202499389648,
+          3000.0
+        ],
+        "target_center": [
+          3000.0,
+          1193.8809860229492,
+          3000.0
+        ]
+      },
+      "val_alignment": {
+        "translation": [
+          0.0,
+          113.36073608398442,
+          0.0
+        ],
+        "targets_scaled": 1.0,
+        "note": "rigid translation preserves signed distance values and normals",
+        "mode": "translate",
+        "scale": 1.0,
+        "source_center": [
+          3000.0,
+          1080.5202499389648,
+          3000.0
+        ],
+        "target_center": [
+          3000.0,
+          1193.8809860229492,
+          3000.0
+        ]
+      },
+      "target_alignment": {
+        "translation": [
+          0.0,
+          958.3311359405517,
+          0.0
+        ],
+        "targets_scaled": 1.0,
+        "note": "rigid translation preserves signed distance values and normals",
+        "mode": "translate",
+        "scale": 1.0,
+        "source_center": [
+          3000.0,
+          235.54985008239746,
+          3000.0
+        ],
+        "target_center": [
+          3000.0,
+          1193.8809860229492,
+          3000.0
+        ]
+      },
+      "geographic_split": "support excludes held-out block + buffer; val lies inside held-out block; target is a different region if supplied"
+    },
+    "summary": {
+      "support_samples": 85,
+      "adaptation_steps": 20,
+      "adaptation_seconds": 0.08243296900036512,
+      "seconds_per_step": 0.004121648450018256,
+      "target_heldout_block_before_wmae_m": 204.97608125224832,
+      "target_heldout_block_after_wmae_m": 204.96694470288645,
+      "target_delta_wmae_m": -0.009136549361869584,
+      "separate_region_zero_shot_before_m": 57.640612152252174,
+      "separate_region_zero_shot_after_m": 57.629646135439195
+    },
+    "note": "geographically disjoint support/held-out blocks; cross-region evaluation uses aligned local frames (translation), not geodetic datum conversion; report actual before/after deltas without assuming improvement"
+  },
+  "limitations": [
+    "No real DGT LiDAR tiles, GEBCO/EMODnet bathymetry, geological maps, climate reanalysis or satellite imagery were downloaded; catalogue metadata only.",
+    "Bathymetry in the land-ocean demo is a synthetic prior; land is synthetic for the semantics test. Real Madeira DEM is used for quality/conditioning/spectral/naturalness checks.",
+    "NPL simulations are approximate deterministic reference models, not physically exact; all NPL/generative samples are simulated/synthetic.",
+    "Conditioned, multi-task and temporal models are Python research architectures with no native C++/Vulkan execution; distillation to supported compact TSLM students is the deployment path.",
+    "Controlled real-data reconstruction A-G remains short-budget and not converged.",
+    "Feature-discovery clusters are unsupervised motif ids, not authoritative geological classes; benefit for reconstruction/compression/generation is not claimed without further ablations."
+  ],
+  "total_seconds": 13.756481622000138
+}

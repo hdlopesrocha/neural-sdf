@@ -48,6 +48,16 @@ class LossConfig:
     surface_loss_band_m: float = 2.0
     topology_margin: float = 0.0
     lambda_heteroscedastic: float = 0.0  # Gaussian NLL for trained uncertainty heads
+    # Masked multi-task auxiliary heads (conditioned models exposing forward_aux)
+    lambda_multitask: float = 0.0
+    multitask_weights: dict[str, float] = field(default_factory=dict)
+    multitask_huber_delta: float | None = None
+    # Resolution-aware spectral regularisation (applied only when a batch carries
+    # a spectral target/statistics payload in ``spectral_target`` and model
+    # exposes ``spectral_features``; disabled by default).
+    lambda_spectral: float = 0.0
+    spectral_weight_anisotropy: float = 0.0
+    spectral_min_resolved_fraction: float = 0.0
 
     def __post_init__(self) -> None:
         mode = str(self.eikonal_mode).lower()
@@ -85,6 +95,12 @@ class LossConfig:
             surface_loss_band_m=float(d.get("surface_loss_band_m", 2.0)),
             topology_margin=float(d.get("topology_margin", 0.0)),
             lambda_heteroscedastic=float(d.get("lambda_heteroscedastic", 0.0)),
+            lambda_multitask=float(d.get("lambda_multitask", 0.0)),
+            multitask_weights={str(k): float(v) for k, v in dict(d.get("multitask_weights") or {}).items()},
+            multitask_huber_delta=(None if d.get("multitask_huber_delta") is None else float(d.get("multitask_huber_delta"))),
+            lambda_spectral=float(d.get("lambda_spectral", 0.0)),
+            spectral_weight_anisotropy=float(d.get("spectral_weight_anisotropy", 0.0)),
+            spectral_min_resolved_fraction=float(d.get("spectral_min_resolved_fraction", 0.0)),
         )
 
 
@@ -128,6 +144,21 @@ class LossBreakdown:
     values: dict[str, float] = field(default_factory=dict)
 
 
+def _condition_kwargs(batch: Batch) -> dict[str, Any]:
+    return {
+        "numeric": getattr(batch, "condition_numeric", None),
+        "valid": getattr(batch, "condition_valid", None),
+        "categorical": getattr(batch, "condition_categorical", None),
+        "categorical_valid": getattr(batch, "condition_categorical_valid", None),
+    }
+
+
+def _model_forward(model, points: np.ndarray, need_grad: bool, cond_kw: dict[str, Any]):
+    if getattr(model, "uses_conditioning", False):
+        return model.forward(points, need_grad=need_grad, **cond_kw)
+    return model.forward(points, need_grad=need_grad)
+
+
 def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True) -> LossBreakdown:
     """Compute the weighted SDF, Eikonal and normal losses for one batch.
 
@@ -137,7 +168,8 @@ def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True)
     """
     need_grad = need_grad and (cfg.lambda_eikonal > 0.0 or cfg.lambda_normal > 0.0 or
                                cfg.lambda_gradient_consistency > 0.0)
-    d, grad = model.forward(batch.points, need_grad=need_grad)
+    cond_kw = _condition_kwargs(batch)
+    d, grad = _model_forward(model, batch.points, need_grad, cond_kw)
     scale = max(cfg.distance_scale, 1e-9)
     w = T.tensor(batch.weights, requires_grad=False)
     wsum = T.tensor(max(float(batch.weights.sum()), 1e-12), requires_grad=False)
@@ -243,8 +275,8 @@ def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True)
         lap = None
         for ax in range(3):
             dp = np.zeros(3); dp[ax] = eps
-            dp_t, _ = model.forward(pts + dp, need_grad=False)
-            dm_t, _ = model.forward(pts - dp, need_grad=False)
+            dp_t, _ = _model_forward(model, pts + dp, False, cond_kw)
+            dm_t, _ = _model_forward(model, pts - dp, False, cond_kw)
             term = dp_t + dm_t
             lap = term if lap is None else lap + term
         lap = (lap - d * 6.0) / (eps * eps)  # d was computed at pts
@@ -262,7 +294,10 @@ def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True)
     # --- multi-scale consistency (hierarchical branches or scale regulariser)
     if cfg.lambda_multiscale > 0.0:
         if hasattr(model, "hierarchical_terms"):
-            terms = model.hierarchical_terms(batch.points)
+            if getattr(model, "uses_conditioning", False):
+                terms = model.hierarchical_terms(batch.points, **cond_kw)
+            else:
+                terms = model.hierarchical_terms(batch.points)
             # terms: dict of branch Tensors; penalise medium+fine residual
             # norm relative to branch amplitudes plus coarse-scale agreement.
             reg = None
@@ -290,8 +325,8 @@ def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True)
             lap = None
             for ax in range(3):
                 dp = np.zeros(3); dp[ax] = eps
-                dp_t, _ = model.forward(pts + dp, need_grad=False)
-                dm_t, _ = model.forward(pts - dp, need_grad=False)
+                dp_t, _ = _model_forward(model, pts + dp, False, cond_kw)
+                dm_t, _ = _model_forward(model, pts - dp, False, cond_kw)
                 term = dp_t + dm_t
                 lap = term if lap is None else lap + term
             lap = (lap - d * 6.0) / (eps * eps)
@@ -351,9 +386,105 @@ def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True)
         values["heteroscedastic"] = float(hnll.data)
         sig = T.exp(log_var * 0.5)
         values["sigma_mean_m"] = float((w * sig).sum().data / wsum.data * scale)
+    # --- masked multi-task auxiliary heads --------------------------------
+    if cfg.lambda_multitask > 0.0 and hasattr(model, "forward_aux"):
+        aux_out = model.forward_aux(batch.points, **cond_kw) if getattr(model, "uses_conditioning", False) else model.forward_aux(batch.points)
+        aux_t = getattr(batch, "aux_targets", None) or {}
+        aux_m = getattr(batch, "aux_masks", None) or {}
+        task_specs = getattr(model, "task_specs", {})
+        mt_total = None
+        for task, out in aux_out.items():
+            if task not in aux_t:
+                continue
+            spec = task_specs.get(task, {"type": "regression", "weight": 1.0})
+            tgt_np = np.asarray(aux_t[task], dtype=np.float64)
+            if tgt_np.ndim == 1:
+                tgt_np = tgt_np[:, None]
+            out_np = np.asarray(out.data, dtype=np.float64)
+            if out_np.ndim == 1:
+                out_np = out_np[:, None]
+            if spec.get("type") == "regression":
+                if out_np.shape[1] == 1 and tgt_np.shape[1] != 1 and tgt_np.shape[0] == out_np.shape[0]:
+                    # scalar head against single-column target is fine
+                    if tgt_np.shape[1] != 1:
+                        raise ValueError(f"aux target shape {tgt_np.shape} != head output {out_np.shape} for task {task}")
+                else:
+                    if tgt_np.shape != out_np.shape:
+                        raise ValueError(f"aux target shape {tgt_np.shape} != head output {out_np.shape} for task {task}")
+            mask_np = None
+            if task in aux_m:
+                mask_np = np.asarray(aux_m[task], dtype=bool).reshape(-1)
+            else:
+                mask_np = np.all(np.isfinite(tgt_np), axis=1)
+            finite = np.isfinite(tgt_np)
+            sample_ok = mask_np & np.all(finite, axis=1)
+            if spec.get("type") == "classification":
+                valid_rows = np.flatnonzero(sample_ok)
+                classes = int(spec.get("dim", out_np.shape[1]))
+                idx_np = tgt_np[:, 0].astype(np.int64) if tgt_np.shape[1] == 1 else np.argmax(tgt_np, axis=1)
+                inrange = (idx_np >= 0) & (idx_np < classes)
+                valid_rows = np.array([i for i in valid_rows if inrange[i]], dtype=np.int64)
+                if valid_rows.size == 0:
+                    values[f"aux_{task}"] = 0.0
+                    continue
+                # log-softmax in the autodiff graph (detached max for stability)
+                sub = out[valid_rows]
+                mx = T.tensor(np.max(sub.data, axis=1, keepdims=True), requires_grad=False)
+                log_probs = (sub - mx) - T.log(T.exp(sub - mx).sum(axis=1, keepdims=True))
+                onehot = np.zeros((valid_rows.size, classes), dtype=np.float64)
+                onehot[np.arange(valid_rows.size), idx_np[valid_rows]] = 1.0
+                nll = -(log_probs * T.tensor(onehot, requires_grad=False)).sum(axis=1)
+                sw = T.tensor(np.asarray(batch.weights, dtype=np.float64)[valid_rows], requires_grad=False)
+                sw_sum = T.tensor(max(float(sw.data.sum()), 1e-12), requires_grad=False)
+                task_loss = (sw * nll).sum() / sw_sum
+                if cfg.multitask_huber_delta is not None:
+                    # Huber on logits-to-target is not meaningful; keep CE for classification
+                    pass
+            else:
+                if not sample_ok.any():
+                    values[f"aux_{task}"] = 0.0
+                    continue
+                tgt_t = T.tensor(np.where(finite, tgt_np, 0.0), requires_grad=False)
+                diff_dim = (out - tgt_t) / max(scale, 1e-9)
+                if cfg.multitask_huber_delta is not None:
+                    dlt = float(cfg.multitask_huber_delta) / max(scale, 1e-9)
+                    ad = T.abs_(diff_dim)
+                    loss_dim = T.minimum(ad, T.tensor(dlt, requires_grad=False)) ** 2 * 0.5 + dlt * (ad - T.minimum(ad, T.tensor(dlt, requires_grad=False)))
+                else:
+                    loss_dim = diff_dim * diff_dim
+                per_row = (loss_dim * T.tensor(finite.astype(np.float64), requires_grad=False)).sum(axis=1)
+                mask_w = np.where(sample_ok, np.asarray(batch.weights, dtype=np.float64), 0.0)
+                mw = T.tensor(mask_w, requires_grad=False)
+                mw_sum = T.tensor(max(float(mask_w.sum()), 1e-12), requires_grad=False)
+                task_loss = (mw * per_row).sum() / mw_sum
+            tweight = float(cfg.multitask_weights.get(task, float(spec.get("weight", 1.0))))
+            if tweight <= 0:
+                values[f"aux_{task}"] = float(task_loss.data)
+                continue
+            weighted = task_loss * tweight
+            mt_total = weighted if mt_total is None else mt_total + weighted
+            values[f"aux_{task}"] = float(task_loss.data)
+        if mt_total is not None:
+            total = total + mt_total * float(cfg.lambda_multitask)
+            values["multitask"] = float(mt_total.data)
+        else:
+            values["multitask"] = 0.0
+    else:
+        values.setdefault("multitask", 0.0)
+    # --- resolution-aware spectral loss hook (optional) -------------------
+    if cfg.lambda_spectral > 0.0 and hasattr(model, "spectral_features"):
+        spec = getattr(batch, "spectral_target", None)
+        if spec is not None:
+            pred_spec = model.spectral_features(spec, cfg) if callable(getattr(model, "spectral_features")) else None
+            if pred_spec is not None:
+                total = total + pred_spec * float(cfg.lambda_spectral)
+                values["spectral"] = float(pred_spec.data if hasattr(pred_spec, "data") else pred_spec)
+    else:
+        values.setdefault("spectral", 0.0)
     # always log every loss independently (zero when disabled/inapplicable)
     for _key in ("sdf", "eikonal", "normal", "surface", "curvature", "feature",
-                 "multiscale", "gradient_consistency", "topology", "heteroscedastic"):
+                 "multiscale", "gradient_consistency", "topology", "heteroscedastic",
+                 "multitask", "spectral"):
         values.setdefault(_key, 0.0)
     values["total"] = float(total.data)
     return LossBreakdown(total=total, values=values)

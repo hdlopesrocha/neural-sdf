@@ -54,9 +54,51 @@ class SampleSet:
     field_class: np.ndarray | None = None  # (N,) canonical field classification (derived if omitted)
     category: np.ndarray | None = None     # (N,) sample category (surface/near_very/ridge/...)
     curvature: np.ndarray | None = None    # (N,) reference mean-curvature proxy (1/m), 0 when unavailable
+    # Optional environmental/geological conditioning columns (multimodal datasets)
+    condition_numeric: np.ndarray | None = None       # (N, C) standardised numeric conditioning
+    condition_valid: np.ndarray | None = None         # (N, C) bool validity mask
+    condition_categorical: np.ndarray | None = None   # (N, K) int32 class ids (-1 missing)
+    condition_categorical_valid: np.ndarray | None = None  # (N, K) bool
+    aux_targets: dict[str, np.ndarray] = field(default_factory=dict)  # task -> (N,) or (N,D)
+    aux_masks: dict[str, np.ndarray] = field(default_factory=dict)    # task -> (N,) bool
 
     def __post_init__(self) -> None:
         n = int(np.asarray(self.points).shape[0])
+        if self.condition_numeric is not None:
+            cn = np.asarray(self.condition_numeric, dtype=np.float64)
+            if cn.ndim == 1:
+                cn = cn[:, None]
+            if cn.shape[0] != n:
+                raise ValueError("condition_numeric length mismatch")
+            self.condition_numeric = cn
+            if self.condition_valid is None:
+                self.condition_valid = np.isfinite(cn)
+            else:
+                cv = np.asarray(self.condition_valid, dtype=bool)
+                if cv.shape != cn.shape:
+                    raise ValueError("condition_valid shape mismatch")
+                self.condition_valid = cv
+        if self.condition_categorical is not None:
+            cc = np.asarray(self.condition_categorical, dtype=np.int64)
+            if cc.ndim == 1:
+                cc = cc[:, None]
+            if cc.shape[0] != n:
+                raise ValueError("condition_categorical length mismatch")
+            self.condition_categorical = cc
+            if self.condition_categorical_valid is None:
+                self.condition_categorical_valid = cc >= 0
+            else:
+                cv = np.asarray(self.condition_categorical_valid, dtype=bool)
+                if cv.shape != cc.shape:
+                    raise ValueError("condition_categorical_valid shape mismatch")
+                self.condition_categorical_valid = cv
+        self.aux_targets = {str(k): np.asarray(v, dtype=np.float64) for k, v in dict(self.aux_targets or {}).items()}
+        self.aux_masks = {str(k): np.asarray(v, dtype=bool) for k, v in dict(self.aux_masks or {}).items()}
+        for k, v in self.aux_targets.items():
+            if v.ndim >= 1 and v.shape[0] != n:
+                raise ValueError(f"aux_targets[{k}] length mismatch")
+            if k in self.aux_masks and self.aux_masks[k].shape[0] != n:
+                raise ValueError(f"aux_masks[{k}] length mismatch")
         if self.field_class is None:
             self.field_class = infer_field_classes(self.target_type)
         else:
@@ -107,6 +149,12 @@ class SampleSet:
             self.eikonal_weight[mask], self.normal_weight[mask], self.normals[mask],
             dict(self.metadata), self.field_class[mask], self.category[mask],
             self.curvature[mask],
+            None if self.condition_numeric is None else self.condition_numeric[mask],
+            None if self.condition_valid is None else self.condition_valid[mask],
+            None if self.condition_categorical is None else self.condition_categorical[mask],
+            None if self.condition_categorical_valid is None else self.condition_categorical_valid[mask],
+            {k: v[mask] for k, v in self.aux_targets.items()},
+            {k: v[mask] for k, v in self.aux_masks.items()},
         )
 
     def save(self, path: str | Path, metadata: dict[str, Any] | None = None) -> Path:
@@ -115,6 +163,26 @@ class SampleSet:
         meta = dict(self.metadata)
         if metadata:
             meta.update(metadata)
+        extra: dict[str, Any] = {}
+        if self.condition_numeric is not None:
+            extra["condition_numeric"] = self.condition_numeric.astype(np.float32)
+            extra["condition_valid"] = self.condition_valid.astype(bool)
+        if self.condition_categorical is not None:
+            extra["condition_categorical"] = self.condition_categorical.astype(np.int32)
+            extra["condition_categorical_valid"] = self.condition_categorical_valid.astype(bool)
+        if self.aux_targets:
+            mask_meta: dict[str, list[int]] = {}
+            for k, v in self.aux_targets.items():
+                arr = np.asarray(v, dtype=np.float32)
+                if arr.ndim == 1:
+                    arr = arr[:, None]
+                extra[f"aux_target::{k}"] = arr
+                if k in self.aux_masks:
+                    extra[f"aux_mask::{k}"] = np.asarray(self.aux_masks[k], dtype=bool)
+                    mask_meta[k] = [int(arr.shape[0]), int(arr.shape[1]), 1]
+                else:
+                    mask_meta[k] = [int(arr.shape[0]), int(arr.shape[1]), 0]
+            meta["_aux_task_layout"] = mask_meta
         np.savez_compressed(
             p, points=self.points.astype(np.float32), targets=self.targets.astype(np.float32),
             target_type=self.target_type.astype("U24"), confidence=self.confidence.astype(np.float32),
@@ -124,7 +192,7 @@ class SampleSet:
             metadata_json=np.array(json.dumps(meta)),
             field_class=np.asarray(self.field_class, dtype=FIELD_CLASS_DTYPE),
             category=np.asarray(self.category, dtype="U32"),
-            curvature=np.asarray(self.curvature, dtype=np.float32),
+            curvature=np.asarray(self.curvature, dtype=np.float32), **extra,
         )
         return p
 
@@ -143,12 +211,61 @@ class SampleSet:
             field_class=d["field_class"].astype(str) if "field_class" in d.files else None,
             category=d["category"].astype(str) if "category" in d.files else None,
             curvature=d["curvature"].astype(np.float32) if "curvature" in d.files else None,
+            condition_numeric=d["condition_numeric"].astype(np.float64) if "condition_numeric" in d.files else None,
+            condition_valid=d["condition_valid"].astype(bool) if "condition_valid" in d.files else None,
+            condition_categorical=d["condition_categorical"].astype(np.int64) if "condition_categorical" in d.files else None,
+            condition_categorical_valid=d["condition_categorical_valid"].astype(bool) if "condition_categorical_valid" in d.files else None,
+            aux_targets={k[len("aux_target::"):]: d[k].astype(np.float64).reshape(d[k].shape[0], -1)
+                         for k in d.files if k.startswith("aux_target::")},
+            aux_masks={k[len("aux_mask::"):]: d[k].astype(bool)
+                       for k in d.files if k.startswith("aux_mask::")},
         )
 
     @staticmethod
     def concat(sets: list["SampleSet"]) -> "SampleSet":
         if not sets:
             raise ValueError("no sample sets to concatenate")
+        # Optional conditioning columns: pad missing sets with zero + invalid mask.
+        conds = [s for s in sets if s.condition_numeric is not None]
+        cond_cat = [s for s in sets if s.condition_categorical is not None]
+        num_parts, val_parts, cat_parts, cval_parts = [], [], [], []
+        if conds:
+            width = conds[0].condition_numeric.shape[1]
+            if any(s.condition_numeric.shape[1] != width for s in conds):
+                raise ValueError("cannot concatenate sets with different numeric conditioning widths")
+            for s in sets:
+                if s.condition_numeric is None:
+                    num_parts.append(np.zeros((len(s), width), dtype=np.float64))
+                    val_parts.append(np.zeros((len(s), width), dtype=bool))
+                else:
+                    num_parts.append(s.condition_numeric); val_parts.append(s.condition_valid)
+        if cond_cat:
+            k = cond_cat[0].condition_categorical.shape[1]
+            if any(s.condition_categorical.shape[1] != k for s in cond_cat):
+                raise ValueError("cannot concatenate sets with different categorical conditioning widths")
+            for s in sets:
+                if s.condition_categorical is None:
+                    cat_parts.append(np.full((len(s), k), -1, dtype=np.int64))
+                    cval_parts.append(np.zeros((len(s), k), dtype=bool))
+                else:
+                    cat_parts.append(s.condition_categorical); cval_parts.append(s.condition_categorical_valid)
+        # Aux tasks: union of keys; missing sets get zero targets with invalid masks.
+        aux_targets: dict[str, np.ndarray] = {}
+        aux_masks: dict[str, np.ndarray] = {}
+        all_keys = sorted({k for s in sets for k in s.aux_targets})
+        for k in all_keys:
+            dim = next(np.asarray(s.aux_targets[k]).reshape(len(s), -1).shape[1] for s in sets if k in s.aux_targets)
+            tp, mp = [], []
+            for s in sets:
+                if k in s.aux_targets:
+                    arr = np.asarray(s.aux_targets[k], dtype=np.float64).reshape(len(s), dim)
+                    tp.append(arr)
+                    mp.append(np.asarray(s.aux_masks.get(k, np.all(np.isfinite(arr), axis=1)), dtype=bool))
+                else:
+                    tp.append(np.zeros((len(s), dim), dtype=np.float64))
+                    mp.append(np.zeros(len(s), dtype=bool))
+            aux_targets[k] = np.concatenate(tp, axis=0)
+            aux_masks[k] = np.concatenate(mp, axis=0)
         return SampleSet(
             np.concatenate([s.points for s in sets], axis=0),
             np.concatenate([s.targets for s in sets], axis=0),
@@ -164,6 +281,11 @@ class SampleSet:
             np.concatenate([s.field_class for s in sets], axis=0),
             np.concatenate([s.category for s in sets], axis=0),
             np.concatenate([s.curvature for s in sets], axis=0),
+            np.concatenate(num_parts, axis=0) if num_parts else None,
+            np.concatenate(val_parts, axis=0) if val_parts else None,
+            np.concatenate(cat_parts, axis=0) if cat_parts else None,
+            np.concatenate(cval_parts, axis=0) if cval_parts else None,
+            aux_targets, aux_masks,
         )
 
 
@@ -182,6 +304,12 @@ def translate_samples(samples: SampleSet, translation) -> tuple[SampleSet, dict[
         normal_weight=samples.normal_weight.copy(), normals=samples.normals.copy(),
         metadata=json.loads(json.dumps(samples.metadata)), field_class=samples.field_class.copy(),
         category=samples.category.copy(), curvature=samples.curvature.copy(),
+        condition_numeric=None if samples.condition_numeric is None else samples.condition_numeric.copy(),
+        condition_valid=None if samples.condition_valid is None else samples.condition_valid.copy(),
+        condition_categorical=None if samples.condition_categorical is None else samples.condition_categorical.copy(),
+        condition_categorical_valid=None if samples.condition_categorical_valid is None else samples.condition_categorical_valid.copy(),
+        aux_targets={k: v.copy() for k, v in samples.aux_targets.items()},
+        aux_masks={k: v.copy() for k, v in samples.aux_masks.items()},
     )
     for key, sign in (("domain_min", 1.0), ("domain_max", 1.0)):
         if isinstance(out.metadata.get(key), list) and len(out.metadata[key]) == 3:
@@ -227,7 +355,13 @@ def align_samples_domains(samples: SampleSet, target_domain_min, target_domain_m
             eikonal_weight=samples.eikonal_weight.copy(), normal_weight=samples.normal_weight.copy(),
             normals=samples.normals.copy(), metadata=json.loads(json.dumps(samples.metadata)),
             field_class=samples.field_class.copy(), category=samples.category.copy(),
-            curvature=samples.curvature.copy())
+            curvature=samples.curvature.copy(),
+            condition_numeric=None if samples.condition_numeric is None else samples.condition_numeric.copy(),
+            condition_valid=None if samples.condition_valid is None else samples.condition_valid.copy(),
+            condition_categorical=None if samples.condition_categorical is None else samples.condition_categorical.copy(),
+            condition_categorical_valid=None if samples.condition_categorical_valid is None else samples.condition_categorical_valid.copy(),
+            aux_targets={k: v.copy() for k, v in samples.aux_targets.items()},
+            aux_masks={k: v.copy() for k, v in samples.aux_masks.items()})
         out.metadata["domain_min"] = [float(dst_c[i] - 0.5 * s * src_size[i]) for i in range(3)]
         out.metadata["domain_max"] = [float(dst_c[i] + 0.5 * s * src_size[i]) for i in range(3)]
         return out, {"translation": [float(v) for v in dst_c - s * src_c], "scale": s,
