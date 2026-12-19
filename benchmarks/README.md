@@ -24,12 +24,11 @@ non-overwriting run directory under `results/benchmark_full/<timestamp>-bench/`
 | `studio` | Synchronized comparison render, monitor plot, discovery snapshot, dashboard | `studio/**` |
 
 Generated artifacts (models, checkpoints, results) are excluded from Git via
-`.gitignore`.  The final report
-(`docs/terrain_sdf_learning_final_report.tex`) is generated from these
-artifacts with:
+`.gitignore`.  All report content is consolidated into the single canonical
+`docs/neural_sdf_earth_intelligence_report.tex` / `.pdf`; these artefacts are
+summarised there and the PDF is rebuilt with:
 
 ```bash
-PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 make docs
 ```
 
@@ -47,8 +46,7 @@ PYTHONPATH=python python3 scripts/benchmark_suite.py
 # controlled short-budget before/after trials, dedup scaling, Stage E checks
 PYTHONPATH=python python3 scripts/run_audit_comparison.py 150
 
-# regenerate the audit implementation report + PDFs
-PYTHONPATH=python python3 scripts/write_audit_implementation_report.py
+# rebuild the single consolidated report PDF
 make docs
 ```
 

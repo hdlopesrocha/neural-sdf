@@ -90,7 +90,7 @@ PYTHONPATH=python python3 -m terrain_learning studio compare --region madeira_ce
   --models final=results/realism_controlled/model_G_lod_distilled.tslm \
   --extended --lod-boundaries --ray-steps --raymarch-backend vulkan --out-dir renders/studio_ext
 
-# 9. Build the LaTeX reports (includes the five neural_terrain_* reports and the Earth Intelligence report)
+# 9. Build the single consolidated LaTeX report (docs/neural_sdf_earth_intelligence_report.tex)
 make docs
 ```
 
@@ -223,8 +223,8 @@ benchmarks/                  benchmark notes; generated results live under resul
   rendering (reference, learned models, error heatmaps, octree lattice), LoD
   inspection, primitive discovery viewer and benchmark dashboard; optional
   PyQt6 shell.
-- **Terrain realism implementation (see the five
-  `docs/neural_terrain_*.tex` reports).**
+- **Terrain realism implementation (see the consolidated report
+  `docs/neural_sdf_earth_intelligence_report.tex` / `.pdf`).**
   - *Datasets:* native streaming LAS 1.0-1.4 formats 0-10 (RGB/NIR, GPS,
     scanner metadata, VLR/WKT/GeoTIFF CRS and vertical reference), streaming
     `laspy`+`lazrs` LAZ (real packages/compressed LAZ roundtrip tested plus
@@ -288,9 +288,8 @@ benchmarks/                  benchmark notes; generated results live under resul
     curvature error heatmaps, feature-preservation classes, sample density/
     uncertainty, LoD boundaries, ray-step diagnostics, CPU/Vulkan raymarched
     view) and recorded visual outputs under `renders/realism_terrain/`.
-- **Audit hardening (Stages A--F plus deferred-work pass, see
-  `docs/neural_sdf_deep_audit.tex` and
-  `docs/neural_sdf_audit_implementation_report.tex`).**
+- **Audit hardening (Stages A--F plus deferred-work pass; detailed in the
+  audit parts of `docs/neural_sdf_earth_intelligence_report.tex`).**
   Explicit `EXACT_SDF` / `APPROXIMATE_SDF` / `IMPLICIT_FIELD` /
   `UNKNOWN_DISTANCE_FIELD` classification propagated through `SampleSet`
   (legacy NPZ files still load), generators, loss semantics and manifests
@@ -429,7 +428,7 @@ Reproduce the Earth System Benchmark (all sections in ~15-25 s on the shared CPU
 python3 scripts/run_earth_intelligence_benchmark.py
 python3 scripts/run_earth_intelligence_benchmark.py --sections multimodal,npl,conditioned,temporal
 cat results/earth_benchmark/earth_system_benchmark.md
-make docs   # builds docs/neural_sdf_earth_intelligence_report.pdf
+make docs   # builds the single docs/neural_sdf_earth_intelligence_report.pdf
 ```
 
 Benchmark improvements are reported only when measured: for example, the
@@ -485,8 +484,8 @@ validated; other CPU/Vulkan support below is unchanged.
   (https://www.openstreetmap.org/copyright); adapted extracts.
 
 Cave experiments use **simulated** geometry only (no measured cave dataset is
-present locally).  See `docs/terrain_sdf_learning_dataset_strategy.tex` and
-`datasets/registry.json`.
+present locally).  See the dataset-strategy part of
+`docs/neural_sdf_earth_intelligence_report.tex` and `datasets/registry.json`.
 
 ## Known limitations (summary)
 
@@ -541,10 +540,9 @@ present locally).  See `docs/terrain_sdf_learning_dataset_strategy.tex` and
 ## Recorded results and tests
 
 The benchmark artefacts for the recorded run live under
-`results/benchmark_full/` (git-ignored) and are summarised in
-`docs/terrain_sdf_learning_final_report.tex` / `.pdf` (regenerate with
-`PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
-&& make docs`).  The automated suites pass with
+`results/benchmark_full/` (git-ignored) and are summarised in the single
+consolidated report `docs/neural_sdf_earth_intelligence_report.tex` / `.pdf`
+(build with `make docs`).  The automated suites pass with
 **462 C++ checks (0 failures, 0 skipped)** and **156 Python tests (0 failures,
 0 skipped)**; logs and parsed counts are written by
 `python3 scripts/run_tests.py` to `results/test_summary.json`.
@@ -562,16 +560,11 @@ error but 23 disconnected components and a closed thin passage; the LoD
 ladder and Vulkan/CPU/C++ parity results are tabulated in the report
 (Python ↔ C++ parity ≤ 3.8e-4 m; Vulkan ↔ CPU ≤ 1e-3 m).
 
-The audit and post-audit implementation are documented in
-`docs/neural_sdf_deep_audit.tex` and
-`docs/neural_sdf_audit_implementation_report.tex` (with compiled PDFs).  The
-terrain-realism implementation is documented in
-`docs/neural_terrain_realism_plan.tex`,
-`docs/neural_terrain_dataset_report.tex`,
-`docs/neural_terrain_training_report.tex`,
-`docs/neural_terrain_raymarch_report.tex`,
-`docs/neural_terrain_final_report.tex` and the Earth Intelligence extension in
-`docs/neural_sdf_earth_intelligence_report.tex` (tracked benchmark summary
+All previous audit, architecture, dataset, training, terrain-realism,
+ray-marching and Earth Intelligence reports are consolidated into the single
+canonical document `docs/neural_sdf_earth_intelligence_report.tex` / `.pdf`
+(Part I is the current implementation/benchmark summary; later parts preserve
+the detailed historical audits and measurements).  Tracked benchmark summary
 `benchmarks/earth_system_benchmark.json`; figures
 `docs/figures/earth_generation_samples.png` and
 `docs/figures/earth_feature_prototypes.png`).  Recorded control/benchmark artefacts
@@ -581,5 +574,5 @@ Reproducible benchmarks live in `scripts/benchmark_suite.py` and
 `scripts/run_audit_comparison.py` (artefacts under `results/audit_benchmarks/`
 and `results/audit_compare/`).
 
-Full details, measurements and next steps are in
-`docs/terrain_sdf_learning_final_report.tex`.
+Full details, measurements and next steps are in the single consolidated
+report `docs/neural_sdf_earth_intelligence_report.tex` / `.pdf`.
