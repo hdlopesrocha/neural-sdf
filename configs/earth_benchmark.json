@@ -8,7 +8,8 @@
     "npl": "configs/earth_npl.json",
     "conditioned": "configs/earth_conditioned.json",
     "temporal": "configs/earth_temporal.json",
-    "generative": "configs/earth_generative.json"
+    "generative": "configs/earth_generative.json",
+    "evolution": "configs/earth_evolution.json"
   },
   "reconstruction_source": "results/realism_controlled/controlled_comparison.json",
   "naturalness_model": "results/realism_controlled/model_G_lod_distilled.tslm",
@@ -84,5 +85,18 @@
   ],
   "generative": {
     "sample_figure": "docs/figures/earth_generation_samples.png"
+  },
+  "distillation": {
+    "steps": 300,
+    "batch_size": 64,
+    "probe_points": 192,
+    "native_points": 1024,
+    "native_repeats": 3,
+    "note": "fixed-snapshot conditioned/temporal student distillation -> neural_mlp TSLM -> native CPU/Vulkan validation"
+  },
+  "evolution": {
+    "enabled": true,
+    "config": "configs/earth_evolution.json",
+    "note": "tiny 1-generation Pareto run integrating Naturalness Score + memory with existing evolution engine"
   }
 }

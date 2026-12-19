@@ -38,6 +38,9 @@ from terrain_learning.evaluation.naturalness import (
 )
 from terrain_learning.evaluation.objectives import measure_model_naturalness
 from terrain_learning.evaluation.transfer import few_shot_adapt
+from terrain_learning.lod.hierarchy import (
+    spatial_feature_sample_weights, spatial_importance_from_heightfield, spatial_lod_policy_summary,
+)
 from terrain_learning.evolution.engine import SUPPORTED_OBJECTIVES, EvolutionEngine
 from terrain_learning.evolution.genome import Genome
 from terrain_learning.geology.causal import (
@@ -589,6 +592,15 @@ class TestConditioningAndMultiTask(unittest.TestCase):
         self.assertEqual(info["teacher_kind"], m.kind)
         self.assertTrue(info["fixed_condition_distillation"])
         self.assertIn("conditioning graph itself is not evaluated natively", info["note"])
+        from terrain_learning.export.tslm import eval_tslm, export_model, read_tslm_raw
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "distilled_conditioned.tslm"
+            export_model(student, path, "distilled_conditioned_snapshot")
+            manifest, blocks = read_tslm_raw(path, verify=True)
+            self.assertEqual(manifest["kind"], "neural_mlp")
+            tvals = eval_tslm(manifest, pts, blocks)
+            svals = student.eval_numpy(pts)
+            np.testing.assert_allclose(tvals, svals, atol=2e-3)
 
     def test_multitask_heads_masked_losses_and_training(self):
         bmin = np.array([0.0, 0.0, 0.0]); bmax = np.array([60.0, 40.0, 60.0])
@@ -785,6 +797,14 @@ class TestTemporalAndSpectral(unittest.TestCase):
         student, info = distill_temporal_snapshot(m, 0.5, sset, sset, config={"steps": 4, "batch_size": 16, "probe_points": 16, "eval_every": 4})
         self.assertIsInstance(student, NeuralSdf)
         self.assertEqual(info["distilled_time"], 0.5)
+        from terrain_learning.export.tslm import eval_tslm, export_model, read_tslm_raw
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "distilled_temporal.tslm"
+            export_model(student, path, "distilled_temporal_snapshot")
+            manifest, blocks = read_tslm_raw(path, verify=True)
+            self.assertEqual(manifest["kind"], "neural_mlp")
+            probe = pts[:5] if 'pts' in locals() else sset.points[:5]
+            np.testing.assert_allclose(eval_tslm(manifest, probe, blocks), student.eval_numpy(probe), atol=2e-3)
 
     def test_spectral_analysis_resolution_awareness_and_loss(self):
         rng = np.random.default_rng(0)
@@ -1153,6 +1173,56 @@ class TestGenerativeAndFeatureDiscovery(unittest.TestCase):
         self.assertFalse(fit_nc["contrastive"]["enabled"])
 
 
+class TestFeatureAwareLod(unittest.TestCase):
+    def test_hydrology_uncertainty_conditioning_spatial_policy_and_sample_weights(self):
+        n = 32; px = 10.0
+        xs = (np.arange(n) + 0.5) * px; X, Z = np.meshgrid(xs, xs)
+        # valley descending toward the centre line, then east; creates D8 channels
+        H = 120.0 - 0.25 * X + 0.004 * (Z - 0.5 * n * px) ** 2 + 0.02 * X * (1.0 + 0.1 * np.sin(Z / 30.0))
+        hf = Heightfield(n, n, 0.0, n * px, px, 3763, H.astype(np.float32), {})
+        unc = np.zeros((n, n), dtype=np.float32); unc[: n // 2, : n // 2] = 0.95
+        cond = np.zeros((n, n), dtype=np.float32); cond[n // 2:, n // 2:] = 0.8
+        pol = spatial_importance_from_heightfield(hf, region_id="synthetic_lod", grid_size=4,
+                                                  uncertainty_map=unc, conditioning_importance_map=cond,
+                                                  derived_hydrology=True)
+        self.assertEqual(len(pol["cells"]), 16)
+        self.assertIn("hydrology", pol["components_used"])
+        self.assertIn("uncertainty", pol["components_used"])
+        self.assertIn("conditioning", pol["components_used"])
+        self.assertTrue(pol["hydrology_context"]["available"])
+        self.assertGreater(pol["hydrology_context"]["channel_cells"], 0)
+        self.assertGreater(pol["feature_weights"]["hydrology"], 0.0)
+        # high uncertainty / conditioning cells get non-zero components matching supplied maps
+        tl = [c for c in pol["cells"] if c["ix"] == 0 and c["iz"] == 0][0]
+        br = [c for c in pol["cells"] if c["ix"] == 3 and c["iz"] == 3][0]
+        self.assertGreater(tl["components"]["uncertainty"], 0.5)
+        self.assertGreater(br["components"]["conditioning"], 0.5)
+        self.assertEqual(tl["components"]["conditioning"], 0.0)
+        self.assertIn("uncertainty maps and conditioning-importance maps retain", pol["note"])
+        for k in ("uncertainty_context", "conditioning_context", "provenance"):
+            self.assertIn(k, pol)
+        summary = spatial_lod_policy_summary(pol, [0, 1, 2, 3])
+        self.assertEqual(sum(summary["level_counts"].values()), 16)
+        self.assertEqual(len(summary["allocated_ladder_levels"]), 16)
+        with self.assertRaises(ValueError):
+            spatial_importance_from_heightfield(hf, grid_size=4, uncertainty_map=np.zeros((3, 3)))
+        # sample weights emphasize high uncertainty/channel/callable conditioning maps
+        rng = np.random.default_rng(0)
+        pts = rng.uniform([0, 0, 0], [n * px, 0, n * px], (200, 3))
+        from terrain_learning.datasets.groundtruth import SampleSet
+        s = SampleSet(pts, np.zeros(200), np.full(200, "approx_heightfield"), np.ones(200, np.float32),
+                      np.full(200, "derived"), np.full(200, "synthetic_lod"), np.full(200, "train"),
+                      np.ones(200, np.float32), np.zeros(200, np.float32), np.zeros((200, 3)))
+        w0 = spatial_feature_sample_weights(hf, s, derived_hydrology=False)
+        w1 = spatial_feature_sample_weights(hf, s, derived_hydrology=True, uncertainty_map=unc,
+                                             conditioning_importance_map=cond)
+        self.assertEqual(w1.shape, w0.shape)
+        self.assertTrue(np.all(np.isfinite(w1)) and np.all(w1 >= 1.0))
+        self.assertGreater(float(np.mean(w1 - w0)), 0.0)
+        with self.assertRaises(ValueError):
+            spatial_feature_sample_weights(hf, s, uncertainty_map=np.zeros((2, 2)))
+
+
 class TestCausalSubsurfaceAndTransfer(unittest.TestCase):
     def test_causal_graph_validation_interventions_and_honesty(self):
         g = default_geological_causal_graph()
@@ -1271,6 +1341,38 @@ class TestCausalSubsurfaceAndTransfer(unittest.TestCase):
             SeparateWaterField(hf_solid, lake_surfaces={"bad": _synthetic_hf(w=5, h=5)})
         with self.assertRaises(ValueError):
             SeparateWaterField(hf_solid, ocean_mask=np.zeros((2, 2), dtype=bool))
+
+    @unittest.skipUnless(REAL_DATA, "local prepared real DEM cache not available")
+    def test_evolution_engine_measures_naturalness_objective(self):
+        from terrain_learning.evolution.engine import EvolutionEngine
+        cfg = {
+            "name": "earth_evolution_unit", "region": "madeira_central", "seed": 3,
+            "population_size": 2, "generations": 1, "elitism": 1,
+            "mutation_rate": 0.7, "crossover_rate": 0.3,
+            "val_box_local": [2550.0, 2550.0, 3450.0, 3450.0],
+            "sample_cache_tag": "evolution_small", "graph_fit_steps": 6,
+            "graph_fit_points": 80, "graph_fit_lr": 0.06,
+            "topology_dims": [6, 3, 6],
+            "limits": {"max_graph_nodes": 48, "max_graph_parameters": 350},
+            "objectives": ["val_mae_m", "topology_violations", "serialized_kb",
+                           "inference_us_per_point", "naturalness_error", "model_memory_kb"],
+            "naturalness_grid": 5, "naturalness_levels": 24, "naturalness_iters": 6,
+            "naturalness_topology": False, "inference_timing_repeats": 1,
+        }
+        with tempfile.TemporaryDirectory() as td:
+            eng = EvolutionEngine(cfg, run_dir=Path(td) / "run")
+            res = eng.run()
+            self.assertEqual(len(res.get("failures", [])), 0)
+            self.assertGreaterEqual(res.get("archive_size", 0), 1)
+            self.assertEqual(len(res.get("history", [])), 1)
+            for entry in eng.archive.entries.values():
+                m = entry.metrics
+                self.assertIn("naturalness_error", m)
+                self.assertIsNotNone(m["naturalness_error"])
+                self.assertTrue(0.0 <= float(m["naturalness_error"]) <= 1.0)
+                self.assertGreater(len(m.get("naturalness_available_components", [])), 0)
+                self.assertAlmostEqual(m["model_memory_kb"], m["parameter_count"] * 4.0 / 1024.0, places=6)
+                self.assertIn("naturalness_error", entry.objective_names)
 
     def test_few_shot_transfer_and_evolution_objectives(self):
         rng = np.random.default_rng(0)

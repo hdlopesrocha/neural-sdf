@@ -12,7 +12,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from .groundtruth import SampleSet, heightfield_ground_truth
+from .groundtruth import SampleSet, domain_box_for_heightfield, heightfield_ground_truth
 from .raster import Heightfield
 
 VALID_TEMPORAL_PROVENANCE = ("measured", "derived", "simulated")
@@ -51,6 +51,13 @@ class TemporalTerrainDataset:
         self.vertical_reference = sorted(vrefs)[0]
         self.provenance_mixed = len(set(provs)) > 1
         self.measured_historical = all(p == "measured" for p in provs)
+        # shared domain bounds across all snapshots (used by distillation/export)
+        from .groundtruth import domain_box_for_heightfield as _dbox
+        dmin0, dmax0 = _dbox(ref)
+        for hf in snapshots[1:]:
+            a, b = _dbox(hf)
+            dmin0 = np.minimum(dmin0, a); dmax0 = np.maximum(dmax0, b)
+        self._domain_bounds = (dmin0, dmax0)
 
     @classmethod
     def from_checkpoint_files(cls, paths: Sequence[str | Path], times: Sequence[float],
@@ -103,7 +110,10 @@ class TemporalTerrainDataset:
                                          n_uniform=int(c["uniform"]), seed=int(seed) + i,
                                          near_band_m=max(2.0 * hf.pixel_size, 2.0), max_valid_fraction=0.9)
             s.provenance = np.full(len(s), prov, dtype=s.provenance.dtype)
+            dmin, dmax = domain_box_for_heightfield(hf) if self._domain_bounds is None else self._domain_bounds
             s.metadata.update({"time": float(t), "temporal_provenance": prov,
+                               "domain_min": list(map(float, dmin)),
+                               "domain_max": list(map(float, dmax)),
                                "temporal_dataset_region": self.region_id,
                                "provenance_mixed": self.provenance_mixed,
                                "measured_historical": self.measured_historical,

@@ -381,8 +381,11 @@ the tracked benchmark `benchmarks/earth_system_benchmark.json`; Markdown summary
   analytic Lipschitz bound, separate masked regression/classification heads
   and extended conditioned/multi-task `SampleSet` persistence.  A fixed-
   condition snapshot can be distilled with `distill_conditioned_snapshot` to
-  a standard exportable `NeuralSdf` student.  These are Python research
-  architectures (no native/Vulkan claim).
+  a standard exportable `NeuralSdf` student; fixed-condition/time snapshots
+  are exported as `neural_mlp` TSLM and validated on native CPU/Vulkan (warm
+  GPU ~0.17-0.18 µs/pt vs CPU ~1.3 µs/pt, measured).  The full conditioned/
+  multi-task/temporal graphs remain Python research architectures (no full-
+  graph native/Vulkan claim).
 - **Temporal 4D model** (`models/temporal.py`, `datasets/temporal.py`):
   `D(x,y,z,t,c)` with Fourier time features or learned keyframe latent
   interpolation, spatial-only Eikonal constraints, temporal smoothness,
@@ -395,7 +398,11 @@ the tracked benchmark `benchmarks/earth_system_benchmark.json`; Markdown summary
   reference separation, unavailable-label handling, optional diagnostic
   aggregate and weight sensitivity.  Evolution objectives add
   `naturalness_error`, `spectral_consistency_error`,
-  `hydrological_consistency_error` and `model_memory_kb`.
+  `hydrological_consistency_error` and `model_memory_kb`; a tiny
+  multi-objective evolution run integrating naturalness/memory is included.
+  Feature-aware spatial LoD policy additionally incorporates derived D8
+  channel/lake masks, optional uncertainty maps and conditioning/prototype-
+  importance maps.
 - **Generative & feature discovery** (`models/generative.py`,
   `natural_features.py`): lightweight conditional VAE over synthetic
   process-conditioned presets with differentiable resolved-band DFT spectral
@@ -432,10 +439,18 @@ multi-task models improved validation wMAE over the hierarchical baseline
 masked task errors; prototype-conditioning tokens improved synthetic validation
 reconstruction RMSE (20.938 -> 20.300 m) under an explicit side-information
 caveat; the spectral-auxiliary VAE run regressed reconstruction/spectral
-metrics versus its ablation.  Real-data reconstruction
-metrics still come from the short-budget controlled A--G run.  Unsupported
-models are explicitly marked Python-only; CPU/Vulkan support below is
-unchanged.
+metrics versus its ablation.  Fixed-snapshot distillation to `neural_mlp` TSLM
+validated native CPU/Vulkan parity (conditioned: 2.40 m mean teacher error,
+Vulkan 0.178 vs CPU 1.26 us/pt, max GPU-CPU diff 3.8e-5 m; temporal: 0.380 m
+teacher error, Vulkan 0.169 vs CPU 1.30 us/pt, max diff 3.3e-6 m).  A tiny
+1-generation Pareto evolution run with naturalness/memory objectives produced
+3 archive entries and exposed measured accuracy/naturalness/memory trade-offs
+(accuracy champion 104.68 m wMAE / 0.525 naturalness error / 7.02 KB vs
+naturalness-favoured hybrid 0.465 error / 158.23 m wMAE / 39.95 KB vs symbolic
+0.176 KB / 159.30 m wMAE).  Real-data reconstruction metrics still come from
+the short-budget controlled A--G run.  Unsupported full research graphs are
+explicitly marked Python-only; CPU/Vulkan support for exported snapshots is
+validated; other CPU/Vulkan support below is unchanged.
 
 ### CPU / Vulkan compatibility matrix
 
@@ -452,6 +467,7 @@ unchanged.
 | Hierarchical model (`hierarchical_neural_mlp`) | yes (Python and C++ CPU runtime, parity tested) | no | Native C++ sums active branches; Vulkan rejects multi-branch explicitly and falls back to CPU; GPU deployments use single-network distilled students (experiment G) |
 | Complete GPU ray-marcher (`terrain_render.comp`) | CPU reference `tsl-render` | yes (Fourier/plain MLP) | Single-dispatch GPU pipeline with fused fine+coarse view-distance LoD and optional octree-derived 3D spatial LoD grid (`--lod-octree/--lod-grid`); `--backend cpu|vulkan|auto`; unsupported models fail explicitly and fall back to CPU unless `--require-gpu` |
 | Heteroscedastic model (`heteroscedastic_neural_mlp`) | mean field yes (Python/C++ parity) | mean field yes | Trained bounded log-variance head; Python `eval_tslm_sigma` + calibration; native runtime evaluates the SDF mean field |
+| Conditioned / multi-task / temporal 4D research graphs | no (full graph Python only) | no | Validate in Python; fixed-condition/time snapshot distillation (`distill_conditioned_snapshot` / `distill_temporal_snapshot`) exports a standard `neural_mlp` TSLM validated on native CPU and Vulkan |
 
 ## Data licensing
 
@@ -523,7 +539,7 @@ The benchmark artefacts for the recorded run live under
 `docs/terrain_sdf_learning_final_report.tex` / `.pdf` (regenerate with
 `PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 && make docs`).  The automated suites pass with
-**462 C++ checks (0 failures, 0 skipped)** and **153 Python tests (0 failures,
+**462 C++ checks (0 failures, 0 skipped)** and **155 Python tests (0 failures,
 0 skipped)**; logs and parsed counts are written by
 `python3 scripts/run_tests.py` to `results/test_summary.json`.
 

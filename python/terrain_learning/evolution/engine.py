@@ -614,7 +614,9 @@ class EvolutionEngine:
                     model, self.region_id,
                     nx=int(self.cfg.get("naturalness_grid", 12)),
                     nz=int(self.cfg.get("naturalness_grid", 12)),
-                    include_topology=bool(self.cfg.get("naturalness_topology", False)))
+                    include_topology=bool(self.cfg.get("naturalness_topology", False)),
+                    levels=int(self.cfg.get("naturalness_levels", 72)),
+                    iters=int(self.cfg.get("naturalness_iters", 16)))
                 m.update({k: v for k, v in res.items() if k != "error"})
                 if "error" in res:
                     m["naturalness_measurement_note"] = res["error"]
@@ -794,8 +796,9 @@ class EvolutionEngine:
         else:
             m["geological_feature_preservation"] = 0.0
             m["geological_feature_error"] = 1.0
-        if any(o in ("cross_region_generalisation", "lod_transition_error", "uncertainty", "gpu_inference_cost")
-               for o in self.objectives):
+        if any(o in ("cross_region_generalisation", "lod_transition_error", "uncertainty",
+                     "gpu_inference_cost", "naturalness_error", "spectral_consistency_error",
+                     "hydrological_consistency_error") for o in self.objectives):
             # residual array uses the same validation predictions computed above
             self._measure_builtin_objectives(model, genome, model_path if model_bytes is not None else None,
                                              pts.astype(np.float64), np.abs(pred - val.targets), m,

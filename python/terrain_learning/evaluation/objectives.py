@@ -148,7 +148,8 @@ def measure_lod_transition_error(teacher, train: SampleSet, val: SampleSet, *,
 def measure_model_naturalness(model, region_id: str = "madeira_central", *,
                               nx: int = 12, nz: int = 12, include_topology: bool = False,
                               y_bounds: tuple[float, float] | None = None,
-                              reference_fraction: float = 1.0, seed: int = 0) -> dict[str, Any]:
+                              reference_fraction: float = 1.0, seed: int = 0,
+                              levels: int = 72, iters: int = 16) -> dict[str, Any]:
     """Measure Naturalness Score components for a model on a held-out block.
 
     The predicted surface is extracted from the SDF evaluator on a square
@@ -199,7 +200,8 @@ def measure_model_naturalness(model, region_id: str = "madeira_central", *,
         span = max(float(vals.max() - vals.min()), 20.0)
         y_bounds = (float(vals.min()) - 0.25 * span, float(vals.max()) + 0.35 * span)
     pred = extract_surface_height(lambda p: eval_model(model, p), gx.ravel(), gz.ravel(),
-                                  float(y_bounds[0]), float(y_bounds[1]), levels=72, iters=16).reshape(nz, nx)
+                                  float(y_bounds[0]), float(y_bounds[1]),
+                                  levels=max(8, int(levels)), iters=max(1, int(iters))).reshape(nz, nx)
     hf_ref = Heightfield(nx, nz, bx0, bz1, px, hf_full.epsg, ref_vals.astype(np.float32),
                          {**hf_full.metadata, "region_id": region_id, "evaluation_block_local": list(box)})
     rep = evaluate_naturalness(pred, hf_ref, pixel_size_m=px,

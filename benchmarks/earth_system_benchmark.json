@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "earth_system_benchmark",
-  "timestamp": "2026-12-19T20:12:35Z",
+  "timestamp": "2026-12-19T20:26:17Z",
   "environment": {
     "python": "3.12.4",
     "platform": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
@@ -17,7 +17,8 @@
       "npl": "configs/earth_npl.json",
       "conditioned": "configs/earth_conditioned.json",
       "temporal": "configs/earth_temporal.json",
-      "generative": "configs/earth_generative.json"
+      "generative": "configs/earth_generative.json",
+      "evolution": "configs/earth_evolution.json"
     },
     "reconstruction_source": "results/realism_controlled/controlled_comparison.json",
     "naturalness_model": "results/realism_controlled/model_G_lod_distilled.tslm",
@@ -93,6 +94,19 @@
     ],
     "generative": {
       "sample_figure": "docs/figures/earth_generation_samples.png"
+    },
+    "distillation": {
+      "steps": 300,
+      "batch_size": 64,
+      "probe_points": 192,
+      "native_points": 1024,
+      "native_repeats": 3,
+      "note": "fixed-snapshot conditioned/temporal student distillation -> neural_mlp TSLM -> native CPU/Vulkan validation"
+    },
+    "evolution": {
+      "enabled": true,
+      "config": "configs/earth_evolution.json",
+      "note": "tiny 1-generation Pareto run integrating Naturalness Score + memory with existing evolution engine"
     }
   },
   "datasets": {
@@ -132,7 +146,8 @@
     "generative",
     "feature_discovery",
     "causal_subsurface",
-    "transfer"
+    "transfer",
+    "evolution"
   ],
   "section_errors": {},
   "reconstruction_and_runtime": {
@@ -765,6 +780,105 @@
         "note": "Independent per-level validation and adjacent-level transition checks; runtime LoD blending support does not by itself guarantee zero visual popping."
       }
     },
+    "feature_aware_lod_policy": {
+      "region": "madeira_central",
+      "grid_size": 6,
+      "components_used": [
+        "relief",
+        "slope",
+        "ridge_valley_peak",
+        "water",
+        "hydrology"
+      ],
+      "feature_weights": {
+        "relief": 0.25,
+        "slope": 0.25,
+        "ridge_valley_peak": 0.25,
+        "water": 0.15,
+        "cave_features": 0.1,
+        "hydrology": 0.12,
+        "uncertainty": 0.1,
+        "conditioning": 0.08
+      },
+      "level_summary": {
+        "grid_size": 6,
+        "cell_count": 36,
+        "level_counts": {
+          "0": 13,
+          "2": 11,
+          "1": 12
+        },
+        "allocated_ladder_levels": {
+          "0": 0,
+          "1": 2,
+          "2": 2,
+          "3": 0,
+          "4": 2,
+          "5": 2,
+          "6": 0,
+          "7": 0,
+          "8": 1,
+          "9": 1,
+          "10": 2,
+          "11": 2,
+          "12": 2,
+          "13": 2,
+          "14": 1,
+          "15": 1,
+          "16": 1,
+          "17": 2,
+          "18": 2,
+          "19": 2,
+          "20": 0,
+          "21": 0,
+          "22": 0,
+          "23": 0,
+          "24": 1,
+          "25": 0,
+          "26": 1,
+          "27": 1,
+          "28": 0,
+          "29": 1,
+          "30": 1,
+          "31": 0,
+          "32": 0,
+          "33": 1,
+          "34": 1,
+          "35": 0
+        },
+        "finest_ladder_level": 0
+      },
+      "hydrology_context": {
+        "available": true,
+        "derived": true,
+        "note": "derived D8 drainage context; not observed water geometry",
+        "channel_threshold_cells": 200.0,
+        "channel_cells": 921,
+        "lake_cells": 611,
+        "sink_count": 62
+      },
+      "water_context": {
+        "features_total": 1082,
+        "features_in_region": 227,
+        "lake_polygons": 1,
+        "river_lines": 226,
+        "river_lines_with_width_tag": 1,
+        "river_length_m": 225517.98960700296,
+        "lake_cells": 1,
+        "river_cells": 1303,
+        "width_uncertainty_note": "River corridors are DERIVED context: width is from OSM width tags when present else an assumed half-width (8.0 m); default unknown width range (6.0, 16.0) m. Depth and water surface are unobserved.",
+        "provenance": "derived",
+        "licence": "(c) OpenStreetMap contributors, ODbL 1.0"
+      },
+      "provenance": {
+        "geometric": "derived from heightfield relief/slope/height quantiles",
+        "hydrology": "derived D8 channel/lake masks (not observed water geometry)",
+        "uncertainty_conditioning": "caller-supplied predicted/prior maps; not measured ground truth",
+        "osm_water": "2-D contextual vector data where present",
+        "cave_features": "explicit proposal points (simulated when labelled so)"
+      },
+      "note": "Spatial LoD allocation uses geometric and derived-context feature importance, not camera distance alone; water/channel masks are 2-D/D8 derived context and cave points, uncertainty maps and conditioning-importance maps retain their supplied provenance."
+    },
     "raymarch_benchmark": {
       "source": "results/raymarch_benchmark.json",
       "summary": {},
@@ -1235,6 +1349,60 @@
     }
   },
   "conditioned": {
+    "deployment_distillation": {
+      "model_path": "/home/hdlrocha/neural-sdf/results/earth_benchmark/distillation/conditioned_snapshot.tslm",
+      "serialized_bytes": 13120,
+      "kind": "neural_mlp",
+      "student_parameters": 1985,
+      "probe_points": 256,
+      "student_vs_teacher_mean_abs_m": 2.3988908115167673,
+      "student_vs_teacher_max_abs_m": 12.494155428474658,
+      "tslm_python_vs_student_mean_abs_m": 1.3087260701261094e-06,
+      "tslm_python_vs_student_max_abs_m": 1.4420145433291509e-05,
+      "student_support": {
+        "python_autodiff": true,
+        "native_cpp": true,
+        "vulkan": true,
+        "note": "distilled fixed-snapshot NeuralSdf exported as neural_mlp TSLM; full conditioned/temporal graph is not natively evaluated"
+      },
+      "native_benchmark": {
+        "gpu_inference_cost": 0.177619141,
+        "backend": "vulkan_neural_component",
+        "vulkan_supported": true,
+        "vulkan_initialized": true,
+        "device": "AMD Radeon Graphics (RADV REMBRANDT)",
+        "cpu_us_per_point": 1.26054297,
+        "cpu_neural_us_per_point": 1.26054297,
+        "max_abs_diff_vs_cpu": 3.81469727e-05,
+        "note": "For hybrid models Vulkan evaluates the neural residual only and the host adds the symbolic base on CPU; unsupported architectures report CPU fallback cost."
+      },
+      "teacher_kind": "conditioned_hierarchical_neural_mlp",
+      "fixed_condition": {
+        "numeric": [
+          0.9587480914876234,
+          -1.0348940479570843,
+          -0.477831603824733,
+          -0.8581588263134655,
+          -0.6738801921941098,
+          0.6100732973147356,
+          0.644131212633322,
+          -1.1356459654957525,
+          0.032957006371620697,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "categorical": [],
+        "note": "snapshot distilled at one fixed validation condition; point-dependent full conditioning graph is not natively evaluated"
+      },
+      "teacher_validation_wmae_m": 15.715437199174545,
+      "available": true
+    },
     "dataset": {
       "train_samples": 394,
       "val_samples": 196,
@@ -1466,7 +1634,7 @@
       "hierarchical_baseline": {
         "gradient_steps": 300,
         "batch_size": 64,
-        "train_seconds": 0.9831488069976331,
+        "train_seconds": 0.9163459330011392,
         "num_parameters": 1891,
         "val_weighted_mae_m": 16.635296879345375,
         "val_mae_m": 17.665558633965595,
@@ -1478,7 +1646,7 @@
       "conditioned_hierarchical": {
         "gradient_steps": 300,
         "batch_size": 64,
-        "train_seconds": 1.5318369860033272,
+        "train_seconds": 1.2032720919960411,
         "num_parameters": 2874,
         "val_weighted_mae_m": 15.715437199174545,
         "val_mae_m": 16.75462194064618,
@@ -1506,7 +1674,7 @@
       "multitask_conditioned": {
         "gradient_steps": 300,
         "batch_size": 64,
-        "train_seconds": 2.412153061995923,
+        "train_seconds": 1.688112240000919,
         "num_parameters": 6048,
         "val_weighted_mae_m": 15.780486321902625,
         "val_mae_m": 16.823706675109403,
@@ -1570,6 +1738,37 @@
     "note": "conditioned/multi-task models are Python research architectures (no native/Vulkan runtime); task labels are derived, not independent observations"
   },
   "temporal": {
+    "deployment_distillation": {
+      "model_path": "/home/hdlrocha/neural-sdf/results/earth_benchmark/distillation/temporal_snapshot.tslm",
+      "serialized_bytes": 13088,
+      "kind": "neural_mlp",
+      "student_parameters": 1985,
+      "probe_points": 256,
+      "student_vs_teacher_mean_abs_m": 0.38027849505560385,
+      "student_vs_teacher_max_abs_m": 1.8464225423178213,
+      "tslm_python_vs_student_mean_abs_m": 1.5792570226308596e-07,
+      "tslm_python_vs_student_max_abs_m": 1.040055554568653e-06,
+      "student_support": {
+        "python_autodiff": true,
+        "native_cpp": true,
+        "vulkan": true,
+        "note": "distilled fixed-snapshot NeuralSdf exported as neural_mlp TSLM; full conditioned/temporal graph is not natively evaluated"
+      },
+      "native_benchmark": {
+        "gpu_inference_cost": 0.168744141,
+        "backend": "vulkan_neural_component",
+        "vulkan_supported": true,
+        "vulkan_initialized": true,
+        "device": "AMD Radeon Graphics (RADV REMBRANDT)",
+        "cpu_us_per_point": 1.30099219,
+        "cpu_neural_us_per_point": 1.30099219,
+        "max_abs_diff_vs_cpu": 3.33786011e-06,
+        "note": "For hybrid models Vulkan evaluates the neural residual only and the host adds the symbolic base on CPU; unsupported architectures report CPU fallback cost."
+      },
+      "teacher_kind": "temporal_neural_mlp",
+      "distilled_time": 6.0,
+      "available": true
+    },
     "sequence": {
       "path": "/home/hdlrocha/neural-sdf/results/earth_benchmark/temporal/sequence",
       "times": [
@@ -1861,7 +2060,7 @@
         ],
         "gradient_steps": 140,
         "batch_size": 96,
-        "train_seconds": 0.5146548420016188,
+        "train_seconds": 0.2606377970005269,
         "num_parameters": 1890,
         "held_out_weighted_mae_before_m": 1.761865140953394,
         "held_out_weighted_mae_after_m": 0.9605262243316378,
@@ -1929,7 +2128,7 @@
         ],
         "gradient_steps": 140,
         "batch_size": 96,
-        "train_seconds": 0.5686040239961585,
+        "train_seconds": 0.2817180320053012,
         "num_parameters": 1938,
         "held_out_weighted_mae_before_m": 1.761865140953394,
         "held_out_weighted_mae_after_m": 1.038092236747493,
@@ -1990,7 +2189,7 @@
       "static_spatial_baseline": {
         "gradient_steps": 140,
         "batch_size": 96,
-        "train_seconds": 0.10826015500060748,
+        "train_seconds": 0.06627126399689587,
         "num_parameters": 1153,
         "held_out_weighted_mae_after_m": 1.0201746006941814,
         "all_snapshots_after": [
@@ -3913,7 +4112,7 @@
         "patches": 24,
         "pixel_size_m": 20.0,
         "patch_size": 8,
-        "seconds": 0.47549405400059186,
+        "seconds": 0.25100549700437114,
         "descriptor_dim": 44,
         "embedding_dim": 12,
         "n_clusters": 6,
@@ -4061,7 +4260,7 @@
         "patches": 72,
         "pixel_size_m": 30.0,
         "patch_size": 12,
-        "seconds": 1.5640381870034616,
+        "seconds": 0.7828070569958072,
         "descriptor_dim": 47,
         "embedding_dim": 12,
         "n_clusters": 6,
@@ -4865,7 +5064,7 @@
     "source_region": "madeira_central",
     "target_region": "madeira_west",
     "zero_shot_target_region": "lisbon_nw",
-    "source_model_training_seconds": 0.10858480300521478,
+    "source_model_training_seconds": 0.09053440400020918,
     "source_model_parameters": 1153,
     "few_shot": {
       "support_samples": 85,
@@ -4873,8 +5072,8 @@
       "steps": 20,
       "batch_size": 48,
       "lr": 0.004,
-      "train_seconds": 0.028740817004290875,
-      "seconds_per_step": 0.0014370408502145438,
+      "train_seconds": 0.021746714002802037,
+      "seconds_per_step": 0.0010873357001401017,
       "before_val_weighted_mae_m": 204.97608125224832,
       "after_val_weighted_mae_m": 204.96694470288645,
       "val_delta_weighted_mae_m": -0.009136549361869584,
@@ -4963,8 +5162,8 @@
     "summary": {
       "support_samples": 85,
       "adaptation_steps": 20,
-      "adaptation_seconds": 0.028740817004290875,
-      "seconds_per_step": 0.0014370408502145438,
+      "adaptation_seconds": 0.021746714002802037,
+      "seconds_per_step": 0.0010873357001401017,
       "target_heldout_block_before_wmae_m": 204.97608125224832,
       "target_heldout_block_after_wmae_m": 204.96694470288645,
       "target_delta_wmae_m": -0.009136549361869584,
@@ -4972,6 +5171,1324 @@
       "separate_region_zero_shot_after_m": 57.629646135439195
     },
     "note": "geographically disjoint support/held-out blocks; cross-region evaluation uses aligned local frames (translation), not geodetic datum conversion; report actual before/after deltas without assuming improvement"
+  },
+  "evolution": {
+    "config": {
+      "name": "earth_evolution",
+      "description": "Tiny reproducible multi-objective evolution run integrating Naturalness Score and memory objectives with the existing NSGA-II/Pareto engine. Short-budget controlled demonstration, not a production evolutionary optimisation claim.",
+      "region": "madeira_central",
+      "seed": 3,
+      "population_size": 3,
+      "generations": 1,
+      "elitism": 1,
+      "mutation_rate": 0.7,
+      "crossover_rate": 0.3,
+      "val_box_local": [
+        2550.0,
+        2550.0,
+        3450.0,
+        3450.0
+      ],
+      "sample_cache_tag": "evolution_small",
+      "graph_fit_steps": 10,
+      "graph_fit_points": 100,
+      "graph_fit_lr": 0.06,
+      "topology_dims": [
+        8,
+        4,
+        8
+      ],
+      "limits": {
+        "max_graph_nodes": 48,
+        "max_graph_parameters": 350
+      },
+      "objectives": [
+        "val_mae_m",
+        "topology_violations",
+        "graph_nodes",
+        "serialized_kb",
+        "inference_us_per_point",
+        "constraint_violations",
+        "naturalness_error",
+        "model_memory_kb"
+      ],
+      "naturalness_grid": 6,
+      "naturalness_topology": false,
+      "inference_timing_repeats": 1,
+      "naturalness_levels": 36,
+      "naturalness_iters": 8
+    },
+    "run_dir": "/home/hdlrocha/neural-sdf/results/earth_benchmark/evolution",
+    "seconds": 3.341857818995777,
+    "generations_completed": 0,
+    "generations_recorded": 1,
+    "archive_size": 3,
+    "failures": [],
+    "history": [
+      {
+        "generation": 0,
+        "population": [
+          {
+            "id": "g00-i00",
+            "generation": 0,
+            "parent_ids": [],
+            "kind": "hybrid",
+            "graph": {
+              "format": "tsl_sdf_graph",
+              "version": 1,
+              "root": 6,
+              "nodes": [
+                {
+                  "id": 0,
+                  "kind": "primitive",
+                  "op": "plane",
+                  "inputs": [],
+                  "params": {
+                    "n": [
+                      0.0,
+                      1.0,
+                      0.0
+                    ],
+                    "offset": 980.8968029785157
+                  },
+                  "feature": "base_plane",
+                  "meta": {}
+                },
+                {
+                  "id": 1,
+                  "kind": "primitive",
+                  "op": "ridge_segment",
+                  "inputs": [],
+                  "params": {
+                    "a": [
+                      4617.954943825745,
+                      3370.9603268921733
+                    ],
+                    "b": [
+                      1209.6569821066528,
+                      2223.535779380723
+                    ],
+                    "crest_y": 1807.2982177734375,
+                    "half_width": 1332.9800024639262,
+                    "height": 826.4014147949218
+                  },
+                  "feature": "ridge",
+                  "meta": {}
+                },
+                {
+                  "id": 2,
+                  "kind": "operator",
+                  "op": "smooth_union",
+                  "inputs": [
+                    0,
+                    1
+                  ],
+                  "params": {
+                    "k": 34.812797901287325
+                  },
+                  "feature": "ridge_union",
+                  "meta": {}
+                },
+                {
+                  "id": 3,
+                  "kind": "primitive",
+                  "op": "ridge_segment",
+                  "inputs": [],
+                  "params": {
+                    "a": [
+                      4941.867539111488,
+                      5429.835665301658
+                    ],
+                    "b": [
+                      2730.5607721587867,
+                      5919.83792914694
+                    ],
+                    "crest_y": 1792.5378466796874,
+                    "half_width": 794.8372742913825,
+                    "height": 811.6410437011717
+                  },
+                  "feature": "ridge",
+                  "meta": {}
+                },
+                {
+                  "id": 4,
+                  "kind": "operator",
+                  "op": "smooth_union",
+                  "inputs": [
+                    2,
+                    3
+                  ],
+                  "params": {
+                    "k": 34.812797901287325
+                  },
+                  "feature": "ridge_union",
+                  "meta": {}
+                },
+                {
+                  "id": 5,
+                  "kind": "primitive",
+                  "op": "heightfield_patch",
+                  "inputs": [],
+                  "params": {
+                    "center_x": 3000.0,
+                    "center_z": 3000.0,
+                    "size_x": 6000.0,
+                    "size_z": 6000.0,
+                    "heights": [
+                      [
+                        400.0813903808594,
+                        1366.5028686523438,
+                        886.1129048665363,
+                        724.5150756835938
+                      ],
+                      [
+                        1235.0419311523438,
+                        1495.4816487630208,
+                        890.7193145751952,
+                        772.7491455078125
+                      ],
+                      [
+                        1180.2506103515625,
+                        1436.9384256998699,
+                        1615.848368326823,
+                        1660.2932739257812
+                      ],
+                      [
+                        901.2943420410156,
+                        1510.8750101725261,
+                        1384.101847330729,
+                        1670.4732666015625
+                      ],
+                      [
+                        896.96484375,
+                        1271.5756225585938,
+                        952.9841512044269,
+                        1041.10400390625
+                      ]
+                    ]
+                  },
+                  "feature": "patch",
+                  "meta": {}
+                },
+                {
+                  "id": 6,
+                  "kind": "operator",
+                  "op": "smooth_union",
+                  "inputs": [
+                    4,
+                    5
+                  ],
+                  "params": {
+                    "k": 67.46081149990997
+                  },
+                  "feature": "patch_union",
+                  "meta": {}
+                }
+              ],
+              "metadata": {
+                "generator": "build_terrain_graph",
+                "build_config": {
+                  "n_ridges": 2,
+                  "n_valleys": 0,
+                  "patch_grid": [
+                    5,
+                    4
+                  ],
+                  "use_channels": false,
+                  "ridge_percentile": 92.0,
+                  "valley_percentile": 8.0,
+                  "smooth_k_ridge": 34.812797901287325,
+                  "smooth_k_valley": 18.819709270883326,
+                  "smooth_k_patch": 67.46081149990997,
+                  "seed": 123755
+                }
+              }
+            },
+            "neural": {
+              "encoding": "fourier",
+              "fourier": {
+                "num_frequencies": 3,
+                "include_input": true,
+                "sigma": 1.0,
+                "axis_aligned": false,
+                "seed": 0
+              },
+              "hash": {
+                "num_levels": 3,
+                "base_resolution": 4,
+                "max_resolution": 16,
+                "features_per_level": 2,
+                "table_size": 512
+              },
+              "mlp": {
+                "width": 24,
+                "depth_hidden": 3,
+                "activation": "tanh",
+                "final_scale": 1.0
+              },
+              "residual": {
+                "enabled": false,
+                "amplitude": 0.0
+              },
+              "seed": 743217327
+            },
+            "residual": {
+              "enabled": true,
+              "amplitude": 40.93781853410375
+            },
+            "sampling": {
+              "strategy": "mixed",
+              "mixture": {
+                "uniform": 0.35,
+                "surface": 0.25,
+                "error": 0.2,
+                "uncertainty": 0.1,
+                "feature": 0.1
+              },
+              "error_power": 2.0
+            },
+            "loss": {
+              "lambda_sdf": 1.0,
+              "lambda_eikonal": 0.1271695104402809,
+              "lambda_normal": 0.04461084371021749,
+              "lambda_residual_amp": 0.0,
+              "distance_scale": 100.0
+            },
+            "training": {
+              "steps": 140,
+              "batch_size": 512,
+              "lr": 0.00831412736368,
+              "lr_final_factor": 0.1,
+              "weight_decay": 0.0001,
+              "eval_every": 10000,
+              "early_stopping_patience": 4
+            },
+            "lod": {
+              "levels": 3
+            },
+            "semantic_head": false,
+            "seed": 506235709,
+            "macro_refs": [],
+            "mutation_log": [],
+            "spatial": {
+              "decomposition": "global",
+              "tiles": [],
+              "lod_allocation": "uniform"
+            },
+            "hierarchical": {
+              "enabled": false,
+              "octree_levels": 0,
+              "local_residuals": []
+            },
+            "shared_components": [],
+            "feature_components": []
+          },
+          {
+            "id": "g00-i01",
+            "generation": 0,
+            "parent_ids": [],
+            "kind": "hybrid",
+            "graph": {
+              "format": "tsl_sdf_graph",
+              "version": 1,
+              "root": 8,
+              "nodes": [
+                {
+                  "id": 0,
+                  "kind": "primitive",
+                  "op": "plane",
+                  "inputs": [],
+                  "params": {
+                    "n": [
+                      0.0,
+                      1.0,
+                      0.0
+                    ],
+                    "offset": 980.8968029785157
+                  },
+                  "feature": "base_plane",
+                  "meta": {}
+                },
+                {
+                  "id": 1,
+                  "kind": "primitive",
+                  "op": "ridge_segment",
+                  "inputs": [],
+                  "params": {
+                    "a": [
+                      4617.954943825745,
+                      3370.9603268921733
+                    ],
+                    "b": [
+                      1209.6569821066528,
+                      2223.535779380723
+                    ],
+                    "crest_y": 1807.2982177734375,
+                    "half_width": 1332.9800024639262,
+                    "height": 826.4014147949218
+                  },
+                  "feature": "ridge",
+                  "meta": {}
+                },
+                {
+                  "id": 2,
+                  "kind": "operator",
+                  "op": "smooth_union",
+                  "inputs": [
+                    0,
+                    1
+                  ],
+                  "params": {
+                    "k": 62.5193038360705
+                  },
+                  "feature": "ridge_union",
+                  "meta": {}
+                },
+                {
+                  "id": 3,
+                  "kind": "primitive",
+                  "op": "ridge_segment",
+                  "inputs": [],
+                  "params": {
+                    "a": [
+                      4941.867539111488,
+                      5429.835665301658
+                    ],
+                    "b": [
+                      2730.5607721587867,
+                      5919.83792914694
+                    ],
+                    "crest_y": 1792.5378466796874,
+                    "half_width": 794.8372742913825,
+                    "height": 811.6410437011717
+                  },
+                  "feature": "ridge",
+                  "meta": {}
+                },
+                {
+                  "id": 4,
+                  "kind": "operator",
+                  "op": "smooth_union",
+                  "inputs": [
+                    2,
+                    3
+                  ],
+                  "params": {
+                    "k": 62.5193038360705
+                  },
+                  "feature": "ridge_union",
+                  "meta": {}
+                },
+                {
+                  "id": 5,
+                  "kind": "primitive",
+                  "op": "channel_segment",
+                  "inputs": [],
+                  "params": {
+                    "a": [
+                      1875.2284757673492,
+                      0.0
+                    ],
+                    "b": [
+                      380.84016411560367,
+                      6000.0
+                    ],
+                    "rim_y": 763.981809387207,
+                    "half_width": 1800.0,
+                    "depth": 272.92571044921874,
+                    "flat_half_width": 360.0
+                  },
+                  "feature": "channel",
+                  "meta": {}
+                },
+                {
+                  "id": 6,
+                  "kind": "operator",
+                  "op": "smooth_subtraction",
+                  "inputs": [
+                    4,
+                    5
+                  ],
+                  "params": {
+                    "k": 22.385939220348675
+                  },
+                  "feature": "channel_subtract",
+                  "meta": {}
+                },
+                {
+                  "id": 7,
+                  "kind": "primitive",
+                  "op": "heightfield_patch",
+                  "inputs": [],
+                  "params": {
+                    "center_x": 3000.0,
+                    "center_z": 3000.0,
+                    "size_x": 6000.0,
+                    "size_z": 6000.0,
+                    "heights": [
+                      [
+                        400.0813903808594,
+                        1162.9471435546875,
+                        1454.0294799804688,
+                        906.7835998535156,
+                        724.5150756835938
+                      ],
+                      [
+                        1180.2506103515625,
+                        1102.8890991210938,
+                        1643.4006042480469,
+                        1328.9809875488281,
+                        1660.2932739257812
+                      ],
+                      [
+                        896.96484375,
+                        1160.2951049804688,
+                        998.3936767578125,
+                        743.9556884765625,
+                        1041.10400390625
+                      ]
+                    ]
+                  },
+                  "feature": "patch",
+                  "meta": {}
+                },
+                {
+                  "id": 8,
+                  "kind": "operator",
+                  "op": "smooth_union",
+                  "inputs": [
+                    6,
+                    7
+                  ],
+                  "params": {
+                    "k": 50.1107240770737
+                  },
+                  "feature": "patch_union",
+                  "meta": {}
+                }
+              ],
+              "metadata": {
+                "generator": "build_terrain_graph",
+                "build_config": {
+                  "n_ridges": 2,
+                  "n_valleys": 1,
+                  "patch_grid": [
+                    3,
+                    5
+                  ],
+                  "use_channels": true,
+                  "ridge_percentile": 92.0,
+                  "valley_percentile": 8.0,
+                  "smooth_k_ridge": 62.5193038360705,
+                  "smooth_k_valley": 22.385939220348675,
+                  "smooth_k_patch": 50.1107240770737,
+                  "seed": 752421
+                }
+              }
+            },
+            "neural": {
+              "encoding": "fourier",
+              "fourier": {
+                "num_frequencies": 4,
+                "include_input": true,
+                "sigma": 1.0,
+                "axis_aligned": false,
+                "seed": 0
+              },
+              "hash": {
+                "num_levels": 3,
+                "base_resolution": 4,
+                "max_resolution": 16,
+                "features_per_level": 2,
+                "table_size": 512
+              },
+              "mlp": {
+                "width": 64,
+                "depth_hidden": 3,
+                "activation": "tanh",
+                "final_scale": 1.0
+              },
+              "residual": {
+                "enabled": false,
+                "amplitude": 0.0
+              },
+              "seed": 580367939
+            },
+            "residual": {
+              "enabled": true,
+              "amplitude": 28.507349185674236
+            },
+            "sampling": {
+              "strategy": "mixed",
+              "mixture": {
+                "uniform": 0.35,
+                "surface": 0.25,
+                "error": 0.2,
+                "uncertainty": 0.1,
+                "feature": 0.1
+              },
+              "error_power": 2.0
+            },
+            "loss": {
+              "lambda_sdf": 1.0,
+              "lambda_eikonal": 0.0513805892394124,
+              "lambda_normal": 0.0717013825361575,
+              "lambda_residual_amp": 0.0,
+              "distance_scale": 100.0
+            },
+            "training": {
+              "steps": 140,
+              "batch_size": 512,
+              "lr": 0.0043400321561641135,
+              "lr_final_factor": 0.1,
+              "weight_decay": 0.0001,
+              "eval_every": 10000,
+              "early_stopping_patience": 4
+            },
+            "lod": {
+              "levels": 3
+            },
+            "semantic_head": false,
+            "seed": 370093574,
+            "macro_refs": [],
+            "mutation_log": [],
+            "spatial": {
+              "decomposition": "global",
+              "tiles": [],
+              "lod_allocation": "uniform"
+            },
+            "hierarchical": {
+              "enabled": false,
+              "octree_levels": 0,
+              "local_residuals": []
+            },
+            "shared_components": [],
+            "feature_components": []
+          },
+          {
+            "id": "g00-i02",
+            "generation": 0,
+            "parent_ids": [],
+            "kind": "symbolic",
+            "graph": {
+              "format": "tsl_sdf_graph",
+              "version": 1,
+              "root": 6,
+              "nodes": [
+                {
+                  "id": 0,
+                  "kind": "primitive",
+                  "op": "plane",
+                  "inputs": [],
+                  "params": {
+                    "n": [
+                      0.0,
+                      1.0,
+                      0.0
+                    ],
+                    "offset": 980.8968029785157
+                  },
+                  "feature": "base_plane",
+                  "meta": {}
+                },
+                {
+                  "id": 1,
+                  "kind": "primitive",
+                  "op": "ridge_segment",
+                  "inputs": [],
+                  "params": {
+                    "a": [
+                      4617.954943825745,
+                      3370.9603268921733
+                    ],
+                    "b": [
+                      1209.6569821066528,
+                      2223.535779380723
+                    ],
+                    "crest_y": 1807.2982177734375,
+                    "half_width": 1332.9800024639262,
+                    "height": 826.4014147949218
+                  },
+                  "feature": "ridge",
+                  "meta": {}
+                },
+                {
+                  "id": 2,
+                  "kind": "operator",
+                  "op": "smooth_union",
+                  "inputs": [
+                    0,
+                    1
+                  ],
+                  "params": {
+                    "k": 44.06908564050615
+                  },
+                  "feature": "ridge_union",
+                  "meta": {}
+                },
+                {
+                  "id": 3,
+                  "kind": "primitive",
+                  "op": "ridge_segment",
+                  "inputs": [],
+                  "params": {
+                    "a": [
+                      4941.867539111488,
+                      5429.835665301658
+                    ],
+                    "b": [
+                      2730.5607721587867,
+                      5919.83792914694
+                    ],
+                    "crest_y": 1792.5378466796874,
+                    "half_width": 794.8372742913825,
+                    "height": 811.6410437011717
+                  },
+                  "feature": "ridge",
+                  "meta": {}
+                },
+                {
+                  "id": 4,
+                  "kind": "operator",
+                  "op": "smooth_union",
+                  "inputs": [
+                    2,
+                    3
+                  ],
+                  "params": {
+                    "k": 44.06908564050615
+                  },
+                  "feature": "ridge_union",
+                  "meta": {}
+                },
+                {
+                  "id": 5,
+                  "kind": "primitive",
+                  "op": "heightfield_patch",
+                  "inputs": [],
+                  "params": {
+                    "center_x": 3000.0,
+                    "center_z": 3000.0,
+                    "size_x": 6000.0,
+                    "size_z": 6000.0,
+                    "heights": [
+                      [
+                        400.0813903808594,
+                        1162.9471435546875,
+                        1454.0294799804688,
+                        906.7835998535156,
+                        724.5150756835938
+                      ],
+                      [
+                        1239.2157185872395,
+                        1467.8177286783853,
+                        1187.1570943196616,
+                        1226.0710754394531,
+                        1211.5540161132815
+                      ],
+                      [
+                        576.9069519042969,
+                        1375.3904520670576,
+                        1361.1372477213542,
+                        1303.8707580566406,
+                        1632.1249593098958
+                      ],
+                      [
+                        896.96484375,
+                        1160.2951049804688,
+                        998.3936767578125,
+                        743.9556884765625,
+                        1041.10400390625
+                      ]
+                    ]
+                  },
+                  "feature": "patch",
+                  "meta": {}
+                },
+                {
+                  "id": 6,
+                  "kind": "operator",
+                  "op": "smooth_union",
+                  "inputs": [
+                    4,
+                    5
+                  ],
+                  "params": {
+                    "k": 79.08557770361313
+                  },
+                  "feature": "patch_union",
+                  "meta": {}
+                }
+              ],
+              "metadata": {
+                "generator": "build_terrain_graph",
+                "build_config": {
+                  "n_ridges": 2,
+                  "n_valleys": 0,
+                  "patch_grid": [
+                    4,
+                    5
+                  ],
+                  "use_channels": true,
+                  "ridge_percentile": 92.0,
+                  "valley_percentile": 8.0,
+                  "smooth_k_ridge": 44.06908564050615,
+                  "smooth_k_valley": 29.881236608365526,
+                  "smooth_k_patch": 79.08557770361313,
+                  "seed": 786893
+                }
+              }
+            },
+            "neural": {
+              "encoding": "fourier",
+              "fourier": {
+                "num_frequencies": 5,
+                "include_input": true,
+                "sigma": 1.0,
+                "axis_aligned": false,
+                "seed": 0
+              },
+              "hash": {
+                "num_levels": 3,
+                "base_resolution": 4,
+                "max_resolution": 16,
+                "features_per_level": 2,
+                "table_size": 512
+              },
+              "mlp": {
+                "width": 64,
+                "depth_hidden": 3,
+                "activation": "silu",
+                "final_scale": 1.0
+              },
+              "residual": {
+                "enabled": false,
+                "amplitude": 0.0
+              },
+              "seed": 250178059
+            },
+            "residual": {
+              "enabled": false,
+              "amplitude": 8.245562337150098
+            },
+            "sampling": {
+              "strategy": "mixed",
+              "mixture": {
+                "uniform": 0.35,
+                "surface": 0.25,
+                "error": 0.2,
+                "uncertainty": 0.1,
+                "feature": 0.1
+              },
+              "error_power": 2.0
+            },
+            "loss": {
+              "lambda_sdf": 1.0,
+              "lambda_eikonal": 0.14695935105298247,
+              "lambda_normal": 0.07030447759380407,
+              "lambda_residual_amp": 0.0,
+              "distance_scale": 100.0
+            },
+            "training": {
+              "steps": 110,
+              "batch_size": 512,
+              "lr": 0.007801425750714853,
+              "lr_final_factor": 0.1,
+              "weight_decay": 0.0001,
+              "eval_every": 10000,
+              "early_stopping_patience": 4
+            },
+            "lod": {
+              "levels": 3
+            },
+            "semantic_head": false,
+            "seed": 560430945,
+            "macro_refs": [],
+            "mutation_log": [],
+            "spatial": {
+              "decomposition": "global",
+              "tiles": [],
+              "lod_allocation": "uniform"
+            },
+            "hierarchical": {
+              "enabled": false,
+              "octree_levels": 0,
+              "local_residuals": []
+            },
+            "shared_components": [],
+            "feature_components": []
+          }
+        ],
+        "population_ids": [
+          "g00-i00",
+          "g00-i01",
+          "g00-i02"
+        ],
+        "best_val_mae_m": 104.67527523294493,
+        "archive_size": 3,
+        "archive_ids": [
+          "g00-i00",
+          "g00-i01",
+          "g00-i02"
+        ],
+        "population_diversity": 2,
+        "structure_diversity": 0.6666666666666666,
+        "behaviour_diversity": 1.0,
+        "primitive_composition_diversity": 0.88792947412232,
+        "diversity_score": 0.8515320469296622,
+        "screened_only_count": 0,
+        "progressive_stats": {
+          "screen": 0,
+          "medium": 0,
+          "full": 0
+        },
+        "fronts": 1,
+        "champions": {
+          "max_accuracy": "g00-i00",
+          "max_compression": "g00-i02",
+          "fastest_inference": "g00-i02",
+          "best_topology": "g00-i00",
+          "best_balanced": "g00-i00"
+        },
+        "failures": 0,
+        "elapsed_seconds": 3.092231635004282
+      }
+    ],
+    "archive": [
+      {
+        "id": "g00-i00",
+        "generation": 0,
+        "objective_names": [
+          "val_mae_m",
+          "topology_violations",
+          "graph_nodes",
+          "serialized_kb",
+          "inference_us_per_point",
+          "constraint_violations",
+          "naturalness_error",
+          "model_memory_kb"
+        ],
+        "objectives": [
+          104.67527523294493,
+          0.0,
+          7.0,
+          20.75,
+          2.2502460694795445,
+          0.0,
+          0.5250534339816055,
+          7.0234375
+        ],
+        "val_mae_m": 104.67527523294493,
+        "naturalness_error": 0.5250534339816055,
+        "spectral_consistency_error": 0.8258473618689564,
+        "hydrological_consistency_error": 0.33333333333333337,
+        "naturalness_available_components": [
+          "geometric_accuracy",
+          "normal_accuracy",
+          "curvature_consistency",
+          "spectral_similarity",
+          "anisotropic_consistency",
+          "hydrological_consistency"
+        ],
+        "model_memory_kb": 7.0234375,
+        "serialized_bytes": 21248,
+        "inference_us_per_point": 2.2502460694795445,
+        "topology_violations": 0,
+        "constraint_violations": [],
+        "naturalness_components": {
+          "geometric_accuracy": {
+            "score": 0.04196281960786533,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "normal_accuracy": {
+            "score": 0.6852502133773504,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "curvature_consistency": {
+            "score": 0.8787123119338915,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "spectral_similarity": {
+            "score": 0.17415263813104367,
+            "available": true,
+            "reference_type": "statistical_reference_spectrum",
+            "measured_ground_truth": false
+          },
+          "anisotropic_consistency": {
+            "score": 0.40293474639355015,
+            "available": true,
+            "reference_type": "statistical_reference_spectrum",
+            "measured_ground_truth": false
+          },
+          "hydrological_consistency": {
+            "score": 0.6666666666666666,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "geological_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "topological_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "measured",
+            "measured_ground_truth": false
+          },
+          "environmental_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "process_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "temporal_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "uncertainty_calibration": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          }
+        },
+        "model_kind": "hybrid"
+      },
+      {
+        "id": "g00-i01",
+        "generation": 0,
+        "objective_names": [
+          "val_mae_m",
+          "topology_violations",
+          "graph_nodes",
+          "serialized_kb",
+          "inference_us_per_point",
+          "constraint_violations",
+          "naturalness_error",
+          "model_memory_kb"
+        ],
+        "objectives": [
+          158.23113549803645,
+          0.0,
+          9.0,
+          54.765625,
+          5.717183597653275,
+          3.0,
+          0.4651604995693206,
+          39.9453125
+        ],
+        "val_mae_m": 158.23113549803645,
+        "naturalness_error": 0.4651604995693206,
+        "spectral_consistency_error": 0.8804217893985414,
+        "hydrological_consistency_error": 0.0,
+        "naturalness_available_components": [
+          "geometric_accuracy",
+          "normal_accuracy",
+          "curvature_consistency",
+          "spectral_similarity",
+          "anisotropic_consistency",
+          "hydrological_consistency"
+        ],
+        "model_memory_kb": 39.9453125,
+        "serialized_bytes": 56080,
+        "inference_us_per_point": 5.717183597653275,
+        "topology_violations": 0,
+        "constraint_violations": [
+          "regional_regression:q1",
+          "regional_regression:q2",
+          "regional_regression:q3"
+        ],
+        "naturalness_components": {
+          "geometric_accuracy": {
+            "score": 0.02533294037666838,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "normal_accuracy": {
+            "score": 0.7560556680989741,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "curvature_consistency": {
+            "score": 0.8675619928547038,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "spectral_similarity": {
+            "score": 0.11957821060145858,
+            "available": true,
+            "reference_type": "statistical_reference_spectrum",
+            "measured_ground_truth": false
+          },
+          "anisotropic_consistency": {
+            "score": 0.44050819065227176,
+            "available": true,
+            "reference_type": "statistical_reference_spectrum",
+            "measured_ground_truth": false
+          },
+          "hydrological_consistency": {
+            "score": 1.0,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "geological_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "topological_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "measured",
+            "measured_ground_truth": false
+          },
+          "environmental_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "process_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "temporal_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "uncertainty_calibration": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          }
+        },
+        "model_kind": "hybrid"
+      },
+      {
+        "id": "g00-i02",
+        "generation": 0,
+        "objective_names": [
+          "val_mae_m",
+          "topology_violations",
+          "graph_nodes",
+          "serialized_kb",
+          "inference_us_per_point",
+          "constraint_violations",
+          "naturalness_error",
+          "model_memory_kb"
+        ],
+        "objectives": [
+          159.30254502992602,
+          0.0,
+          7.0,
+          10.765625,
+          1.2841640568694856,
+          2.0,
+          0.5300283892078843,
+          0.17578125
+        ],
+        "val_mae_m": 159.30254502992602,
+        "naturalness_error": 0.5300283892078843,
+        "spectral_consistency_error": 0.5001862084725957,
+        "hydrological_consistency_error": 0.6,
+        "naturalness_available_components": [
+          "geometric_accuracy",
+          "normal_accuracy",
+          "curvature_consistency",
+          "spectral_similarity",
+          "anisotropic_consistency",
+          "hydrological_consistency"
+        ],
+        "model_memory_kb": 0.17578125,
+        "serialized_bytes": 11024,
+        "inference_us_per_point": 1.2841640568694856,
+        "topology_violations": 0,
+        "constraint_violations": [
+          "regional_regression:q0",
+          "regional_regression:q1"
+        ],
+        "naturalness_components": {
+          "geometric_accuracy": {
+            "score": 0.025389377857372383,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "normal_accuracy": {
+            "score": 0.5044054273027623,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "curvature_consistency": {
+            "score": 0.8160925383180805,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "spectral_similarity": {
+            "score": 0.49981379152740435,
+            "available": true,
+            "reference_type": "statistical_reference_spectrum",
+            "measured_ground_truth": false
+          },
+          "anisotropic_consistency": {
+            "score": 0.5741285297470746,
+            "available": true,
+            "reference_type": "statistical_reference_spectrum",
+            "measured_ground_truth": false
+          },
+          "hydrological_consistency": {
+            "score": 0.4,
+            "available": true,
+            "reference_type": "measured",
+            "measured_ground_truth": true
+          },
+          "geological_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "topological_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "measured",
+            "measured_ground_truth": false
+          },
+          "environmental_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "process_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "temporal_consistency": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          },
+          "uncertainty_calibration": {
+            "score": null,
+            "available": false,
+            "reference_type": "unavailable",
+            "measured_ground_truth": false
+          }
+        },
+        "model_kind": "symbolic_graph"
+      }
+    ],
+    "champions": {
+      "max_accuracy": {
+        "id": "g00-i00",
+        "objectives": {
+          "val_mae_m": 104.67527523294493,
+          "topology_violations": 0.0,
+          "graph_nodes": 7.0,
+          "serialized_kb": 20.75,
+          "inference_us_per_point": 2.2502460694795445,
+          "constraint_violations": 0.0,
+          "naturalness_error": 0.5250534339816055,
+          "model_memory_kb": 7.0234375
+        }
+      },
+      "max_compression": {
+        "id": "g00-i02",
+        "objectives": {
+          "val_mae_m": 159.30254502992602,
+          "topology_violations": 0.0,
+          "graph_nodes": 7.0,
+          "serialized_kb": 10.765625,
+          "inference_us_per_point": 1.2841640568694856,
+          "constraint_violations": 2.0,
+          "naturalness_error": 0.5300283892078843,
+          "model_memory_kb": 0.17578125
+        }
+      },
+      "fastest_inference": {
+        "id": "g00-i02",
+        "objectives": {
+          "val_mae_m": 159.30254502992602,
+          "topology_violations": 0.0,
+          "graph_nodes": 7.0,
+          "serialized_kb": 10.765625,
+          "inference_us_per_point": 1.2841640568694856,
+          "constraint_violations": 2.0,
+          "naturalness_error": 0.5300283892078843,
+          "model_memory_kb": 0.17578125
+        }
+      },
+      "best_topology": {
+        "id": "g00-i00",
+        "objectives": {
+          "val_mae_m": 104.67527523294493,
+          "topology_violations": 0.0,
+          "graph_nodes": 7.0,
+          "serialized_kb": 20.75,
+          "inference_us_per_point": 2.2502460694795445,
+          "constraint_violations": 0.0,
+          "naturalness_error": 0.5250534339816055,
+          "model_memory_kb": 7.0234375
+        }
+      },
+      "best_balanced": {
+        "id": "g00-i00",
+        "objectives": {
+          "val_mae_m": 104.67527523294493,
+          "topology_violations": 0.0,
+          "graph_nodes": 7.0,
+          "serialized_kb": 20.75,
+          "inference_us_per_point": 2.2502460694795445,
+          "constraint_violations": 0.0,
+          "naturalness_error": 0.5250534339816055,
+          "model_memory_kb": 7.0234375
+        }
+      }
+    },
+    "objective_names": [
+      "val_mae_m",
+      "topology_violations",
+      "graph_nodes",
+      "serialized_kb",
+      "inference_us_per_point",
+      "constraint_violations",
+      "naturalness_error",
+      "model_memory_kb"
+    ],
+    "note": "tiny short-budget Pareto evolution demonstration (3 candidates, 1 generation) using the existing NSGA-II engine; naturalness_error is coarse held-out-block 1 - mean available components; not a production convergence claim"
   },
   "limitations": [
     "No real DGT LiDAR tiles, GEBCO/EMODnet bathymetry, geological maps, climate reanalysis or satellite imagery were downloaded; catalogue metadata only.",
@@ -4981,5 +6498,5 @@
     "Controlled real-data reconstruction A-G remains short-budget and not converged.",
     "Feature-discovery clusters are unsupervised motif ids, not authoritative geological classes; benefit for reconstruction/compression/generation is not claimed without further ablations."
   ],
-  "total_seconds": 12.546587910001108
+  "total_seconds": 13.154459044999385
 }

@@ -61,6 +61,63 @@ def _synthetic_initial(size: int, px: float, *, seed: int = 0, name: str = "synt
         "licence": "project-generated synthetic data", "data_type": "synthetic_simulation_input"})
 
 
+def _teacher_sample_set(points: np.ndarray, values: np.ndarray, bmin, bmax, *,
+                        region: str = "distillation_snapshot") -> Any:
+    from terrain_learning.datasets.groundtruth import SampleSet
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    vals = np.asarray(values, dtype=np.float64).reshape(-1)
+    n = len(pts)
+    return SampleSet(
+        points=pts, targets=vals, target_type=np.full(n, "approx_heightfield"),
+        confidence=np.ones(n, np.float32), provenance=np.full(n, "simulated"),
+        region=np.full(n, region), split=np.full(n, "train"),
+        eikonal_weight=np.zeros(n, np.float32), normal_weight=np.zeros(n, np.float32),
+        normals=np.zeros((n, 3), np.float32),
+        metadata={"domain_min": [float(v) for v in bmin], "domain_max": [float(v) for v in bmax],
+                  "provenance": "simulated teacher-generated distillation samples",
+                  "synthetic": True, "ground_truth_type": "teacher_snapshot_distillation"})
+
+
+def _deployment_distillation_report(student, teacher_eval, points: np.ndarray, bmin, bmax,
+                                    out_path: Path, label: str, *, student_info: dict[str, Any],
+                                    native_points: int = 1024) -> dict[str, Any]:
+    """Export a compact distilled student to TSLM and validate Python/native parity."""
+    from terrain_learning.export.tslm import export_model, eval_tslm, read_tslm_raw
+    from terrain_learning.evaluation.objectives import measure_gpu_inference_cost
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    export_model(student, out_path, f"distilled_{label}", extra={
+        "distillation": {k: v for k, v in student_info.items() if k in ("teacher_kind", "distilled_time", "fixed_condition_distillation", "note")}})
+    manifest, blocks = read_tslm_raw(out_path, verify=True)
+    tslm_vals = eval_tslm(manifest, pts, blocks).astype(np.float64)
+    student_vals = np.asarray(student.eval_numpy(pts), dtype=np.float64).reshape(-1)
+    teacher_vals = np.asarray(teacher_eval, dtype=np.float64).reshape(-1)
+    py_diff_vs_student = np.abs(tslm_vals - student_vals)
+    student_err = np.abs(student_vals - teacher_vals)
+    rec: dict[str, Any] = {
+        "model_path": str(out_path), "serialized_bytes": int(out_path.stat().st_size),
+        "kind": manifest.get("kind"), "student_parameters": int(student.num_parameters()),
+        "probe_points": int(len(pts)),
+        "student_vs_teacher_mean_abs_m": float(student_err.mean()),
+        "student_vs_teacher_max_abs_m": float(student_err.max()),
+        "tslm_python_vs_student_mean_abs_m": float(py_diff_vs_student.mean()),
+        "tslm_python_vs_student_max_abs_m": float(py_diff_vs_student.max()),
+        "student_support": {"python_autodiff": True, "native_cpp": True, "vulkan": True,
+                            "note": "distilled fixed-snapshot NeuralSdf exported as neural_mlp TSLM; full conditioned/temporal graph is not natively evaluated"},
+    }
+    try:
+        # one warm-up process to bring the integrated GPU out of idle/clock ramp,
+        # then record the benchmark with the configured repeats.
+        try:
+            measure_gpu_inference_cost(out_path, points=int(native_points), repeats=1)
+        except Exception:
+            pass
+        rec["native_benchmark"] = measure_gpu_inference_cost(out_path, points=int(native_points), repeats=3)
+    except Exception as exc:
+        rec["native_benchmark"] = {"error": str(exc)}
+    return rec
+
+
 def _section_reconstruction_and_runtime(cfg: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"available": False, "note": "controlled real-data comparison artifact not found"}
     src = ROOT / cfg["reconstruction_source"]
@@ -109,6 +166,20 @@ def _section_reconstruction_and_runtime(cfg: dict[str, Any]) -> dict[str, Any]:
             "keys": sorted(ld.keys()),
             "summary": {k: v for k, v in ld.items() if isinstance(v, (int, float, str, bool))},
         }
+    # feature-aware spatial LoD policy using real terrain + derived hydrology
+    try:
+        from terrain_learning.lod.hierarchy import compute_spatial_importance, spatial_lod_policy_summary
+        pol = compute_spatial_importance("madeira_central", grid_size=6, derived_hydrology=True)
+        out["feature_aware_lod_policy"] = {
+            "region": "madeira_central", "grid_size": 6,
+            "components_used": pol["components_used"], "feature_weights": pol["feature_weights"],
+            "level_summary": spatial_lod_policy_summary(pol, [0, 1, 2, 3, 4]),
+            "hydrology_context": pol["hydrology_context"], "water_context": pol["water_context"],
+            "provenance": pol["provenance"],
+            "note": pol["note"],
+        }
+    except Exception as exc:
+        out["feature_aware_lod_policy"] = {"error": str(exc)}
     # raymarch benchmark summary
     rp = ROOT / cfg.get("raymarch_source", "results/raymarch_benchmark.json")
     if rp.exists():
@@ -407,7 +478,50 @@ def _section_conditioned(cfg: dict[str, Any]) -> dict[str, Any]:
                                       "charge": tasks.get(task, {}).get("charge", "derived")}
             rec["masked_task_metrics"] = task_metrics
         results[name] = rec
+    # --- fixed-condition snapshot distillation -> TSLM -> native CPU/Vulkan parity ---
+    deployment: dict[str, Any] = {"available": False}
+    try:
+        from terrain_learning.models.conditioned import distill_conditioned_snapshot
+        from terrain_learning.models.neural_sdf import NeuralSdf
+        model_cond = models["conditioned_hierarchical"]
+        # representative fixed validation condition (valid numeric entries, first categorical)
+        num0 = np.where(val.condition_valid[0], val.condition_numeric[0], 0.0)
+        cat0 = val.condition_categorical[0]
+        valid0 = np.ones(len(num0), dtype=bool)
+        cval0 = np.ones(len(cat0), dtype=bool)
+        def _cond_eval(p):
+            n = len(p)
+            return model_cond.eval_numpy(p, numeric=np.tile(num0, (n, 1)), valid=np.tile(valid0, (n, 1)),
+                                         categorical=np.tile(cat0, (n, 1)), categorical_valid=np.tile(cval0, (n, 1)))
+        rng_d = np.random.default_rng(123)
+        n_tr = 256; n_va = 128; n_pr = 256
+        p_tr = rng_d.uniform(bmin, bmax, (n_tr, 3)); p_va = rng_d.uniform(bmin, bmax, (n_va, 3))
+        tr_dist = _teacher_sample_set(p_tr, _cond_eval(p_tr), bmin, bmax, region="conditioned_snapshot")
+        va_dist = _teacher_sample_set(p_va, _cond_eval(p_va), bmin, bmax, region="conditioned_snapshot")
+        va_dist.split = np.full(n_va, "val")
+        student, sinfo = distill_conditioned_snapshot(
+            model_cond, tr_dist, va_dist, numeric=num0, valid=valid0, categorical=cat0,
+            categorical_valid=cval0,
+            config={"steps": int(cfg.get("distillation", {}).get("steps", 300)),
+                    "batch_size": 64, "probe_points": 192, "lambda_teacher": 1.0,
+                    "lambda_eikonal": 0.0, "lambda_normal": 0.0,
+                    "eval_every": int(cfg.get("distillation", {}).get("steps", 300)), "lr": 0.01})
+        probe_pts = rng_d.uniform(bmin, bmax, (n_pr, 3))
+        dep = _deployment_distillation_report(
+            student, _cond_eval(probe_pts), probe_pts, bmin, bmax,
+            ROOT / (Path(cfg["out_dir"]) / "distillation" / "conditioned_snapshot.tslm"),
+            "conditioned_snapshot", student_info=sinfo,
+            native_points=int(cfg.get("distillation", {}).get("native_points", 1024)))
+        dep["teacher_kind"] = model_cond.kind
+        dep["fixed_condition"] = {"numeric": num0.tolist(), "categorical": cat0.tolist(),
+                                  "note": "snapshot distilled at one fixed validation condition; point-dependent full conditioning graph is not natively evaluated"}
+        dep["teacher_validation_wmae_m"] = results["conditioned_hierarchical"]["val_weighted_mae_m"]
+        dep["available"] = True
+        deployment = dep
+    except Exception as exc:
+        deployment = {"available": False, "error": str(exc), "traceback": traceback.format_exc()[-1500:]}
     return {
+        "deployment_distillation": deployment,
         "dataset": {"train_samples": len(train), "val_samples": len(val),
                     "presets": list(ccfg["presets"]), "held_out_split": "per-preset seed 2",
                     "conditioning_numeric_dim": provider.numeric_dim,
@@ -450,6 +564,7 @@ def _section_temporal(cfg: dict[str, Any]) -> dict[str, Any]:
     bmin, bmax = domain_box_for_heightfield(hf)
     steps = int(tcfg["steps"]); batch = int(tcfg["batch_size"])
     results: dict[str, Any] = {}
+    trained_temporal: dict[str, Any] = {}
     for label, tcfg_key in (("temporal_fourier", "temporal_fourier"), ("temporal_latent_keyframes", "temporal_latent")):
         m = TemporalNeuralSdf({"spatial": tcfg["spatial"], "temporal": tcfg[tcfg_key]}, bmin, bmax)
         before = evaluate_temporal_snapshots(m, val_hold)
@@ -462,6 +577,7 @@ def _section_temporal(cfg: dict[str, Any]) -> dict[str, Any]:
         seconds = time.perf_counter() - t0
         hold_eval = evaluate_temporal_snapshots(m, val_hold)
         all_eval = evaluate_temporal_snapshots(m, batches)
+        trained_temporal[label] = m
         results[label] = {
             "held_out_snapshot_index": hold, "held_out_time": batches[hold]["time"],
             "train_snapshot_indices": [i for i in range(len(batches)) if i != hold],
@@ -495,7 +611,38 @@ def _section_temporal(cfg: dict[str, Any]) -> dict[str, Any]:
         "all_snapshots_after": all_static,
         "note": "static NeuralSdf sees training snapshots but has no time input; evaluated at all times",
     }
+    # --- fixed-time temporal snapshot distillation -> TSLM -> native CPU/Vulkan parity ---
+    deployment_t: dict[str, Any] = {"available": False}
+    try:
+        from terrain_learning.models.temporal import distill_temporal_snapshot
+        m_fourier = trained_temporal["temporal_fourier"]
+        t_snap = float(batches[hold]["time"])
+        rng_t = np.random.default_rng(321)
+        n_tr = 256; n_va = 128; n_pr = 256
+        p_tr = rng_t.uniform(bmin, bmax, (n_tr, 3)); p_va = rng_t.uniform(bmin, bmax, (n_va, 3))
+        tr_dist = _teacher_sample_set(p_tr, m_fourier.eval_numpy(p_tr, t_snap), bmin, bmax, region="temporal_snapshot")
+        va_dist = _teacher_sample_set(p_va, m_fourier.eval_numpy(p_va, t_snap), bmin, bmax, region="temporal_snapshot")
+        va_dist.split = np.full(n_va, "val")
+        student_t, sinfo_t = distill_temporal_snapshot(
+            m_fourier, t_snap, tr_dist, va_dist,
+            config={"steps": int(cfg.get("distillation", {}).get("steps", 300)),
+                    "batch_size": 64, "probe_points": 192, "lambda_teacher": 1.0,
+                    "lambda_eikonal": 0.0, "lambda_normal": 0.0,
+                    "eval_every": int(cfg.get("distillation", {}).get("steps", 300)), "lr": 0.01})
+        probe_pts = rng_t.uniform(bmin, bmax, (n_pr, 3))
+        dep_t = _deployment_distillation_report(
+            student_t, m_fourier.eval_numpy(probe_pts, t_snap), probe_pts, bmin, bmax,
+            ROOT / (Path(cfg["out_dir"]) / "distillation" / "temporal_snapshot.tslm"),
+            "temporal_snapshot", student_info=sinfo_t,
+            native_points=int(cfg.get("distillation", {}).get("native_points", 1024)))
+        dep_t["teacher_kind"] = m_fourier.kind
+        dep_t["distilled_time"] = t_snap
+        dep_t["available"] = True
+        deployment_t = dep_t
+    except Exception as exc:
+        deployment_t = {"available": False, "error": str(exc), "traceback": traceback.format_exc()[-1500:]}
     return {
+        "deployment_distillation": deployment_t,
         "sequence": {"path": str(seq_dir), "times": seq.times, "steps": seq.steps,
                      "process": seq.process_name, "provenance": "simulated", "synthetic": True,
                      "measured_historical": False,
@@ -973,6 +1120,54 @@ def _section_transfer(cfg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _section_evolution(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Run a tiny reproducible multi-objective evolution with naturalness objective."""
+    from terrain_learning.evolution.engine import EvolutionEngine
+    ecfg = load_config(ROOT / cfg["configs"]["evolution"])
+    out_dir = ROOT / (Path(cfg["out_dir"]) / "evolution")
+    # fresh directory for reproducible run artifacts (results/ is git-ignored)
+    if out_dir.exists():
+        import shutil
+        shutil.rmtree(out_dir)
+    t0 = time.perf_counter()
+    eng = EvolutionEngine(ecfg, run_dir=out_dir)
+    res = eng.run()
+    elapsed = time.perf_counter() - t0
+    entries = []
+    for e in eng.archive.entries.values():
+        m = e.metrics
+        entries.append({
+            "id": e.id, "generation": e.generation,
+            "objective_names": list(e.objective_names), "objectives": list(e.objectives),
+            "val_mae_m": m.get("val_mae_m"),
+            "naturalness_error": m.get("naturalness_error"),
+            "spectral_consistency_error": m.get("spectral_consistency_error"),
+            "hydrological_consistency_error": m.get("hydrological_consistency_error"),
+            "naturalness_available_components": m.get("naturalness_available_components"),
+            "model_memory_kb": m.get("model_memory_kb"),
+            "serialized_bytes": m.get("serialized_bytes"),
+            "inference_us_per_point": m.get("inference_us_per_point"),
+            "topology_violations": m.get("topology_violations"),
+            "constraint_violations": m.get("constraint_violations"),
+            "naturalness_components": m.get("naturalness_components"),
+            "model_kind": m.get("model_kind"),
+        })
+    return {
+        "config": ecfg, "run_dir": str(out_dir), "seconds": float(elapsed),
+        "generations_completed": int(res.get("generations_completed", 0)),
+        "generations_recorded": int(len(res.get("history", []))),
+        "archive_size": int(res.get("archive_size", len(entries))),
+        "failures": res.get("failures", []),
+        "history": res.get("history", []),
+        "archive": entries,
+        "champions": {k: {"id": v.get("id"), "objectives": v.get("objectives")}
+                      for k, v in (res.get("champions") or {}).items()},
+        "objective_names": list(SUPPORTED := ecfg.get("objectives", [])),
+        "note": ("tiny short-budget Pareto evolution demonstration (3 candidates, 1 generation) using the existing NSGA-II engine; "
+                 "naturalness_error is coarse held-out-block 1 - mean available components; not a production convergence claim"),
+    }
+
+
 def _write_markdown(summary: dict[str, Any], path: Path) -> None:
     lines = ["# Earth System Benchmark", "",
              f"Generated: {summary['timestamp']}", "",
@@ -988,6 +1183,10 @@ def _write_markdown(summary: dict[str, Any], path: Path) -> None:
                          f"{r.get('validation_weighted_mae_m')} | {r.get('heightfield_val_block_mae_m')} | {r.get('heightfield_val_block_rmse_m')} | "
                          f"{r.get('normal_angle_mean_deg')} | {r.get('critical_features_within_tolerance')} |")
         lines += ["", f"A->G height-field MAE change: {rec.get('improvements_A_to_G', {}).get('heightfield_val_block_mae_change_m')} m (negative = improvement; short-budget, not converged).", ""]
+        fl = rec.get("feature_aware_lod_policy")
+        if fl and "components_used" in fl:
+            lines += ["Feature-aware spatial LoD policy (real terrain + derived hydrology):",
+                      f"- components={fl['components_used']}; hydrology={fl.get('hydrology_context')}; levels={fl.get('level_summary', {}).get('level_counts')}", ""]
     m = summary.get("multimodal", {})
     if m:
         lines += ["## Multimodal / land--ocean / catalogue", ""]
@@ -1082,6 +1281,24 @@ def _write_markdown(summary: dict[str, Any], path: Path) -> None:
         s = tr["summary"]
         lines += ["## Few-shot cross-region transfer (real locally cached regions)", "",
                   f"- support samples={s['support_samples']}, steps={s['adaptation_steps']}, adaptation time={s['adaptation_seconds']:.3f} s ({s['seconds_per_step']*1000:.1f} ms/step); target held-out block wMAE before={s['target_heldout_block_before_wmae_m']:.3f} after={s['target_heldout_block_after_wmae_m']:.3f} m (delta {s['target_delta_wmae_m']:.3f} m); zero-shot other region before={s['separate_region_zero_shot_before_m']} after={s['separate_region_zero_shot_after_m']}.", ""]
+    # deployment distillation summary
+    for label, sec in (("conditioned", summary.get("conditioned", {}).get("deployment_distillation")),
+                       ("temporal", summary.get("temporal", {}).get("deployment_distillation"))):
+        if sec and sec.get("available"):
+            nb = sec.get("native_benchmark") or {}
+            lines += [f"## Deployment distillation ({label} fixed snapshot -> TSLM neural_mlp)", "",
+                      f"- TSLM `{sec.get('model_path')}`: {sec.get('serialized_bytes')} bytes, {sec.get('student_parameters')} parameters; student-vs-teacher mean abs error {sec.get('student_vs_teacher_mean_abs_m'):.4f} m; Python TSLM-vs-student max diff {sec.get('tslm_python_vs_student_max_abs_m'):.3g} m.",
+                      f"- Native benchmark: backend={nb.get('backend')}, Vulkan supported={nb.get('vulkan_supported')}, GPU={nb.get('gpu_inference_cost')} us/pt, CPU={nb.get('cpu_us_per_point')} us/pt, max GPU-CPU diff={nb.get('max_abs_diff_vs_cpu')}",
+                      f"- Caveat: fixed condition/time snapshot only; full conditioned/temporal graph is not natively evaluated.", ""]
+    ev = summary.get("evolution", {})
+    if ev:
+        lines += ["## Multi-objective evolution with naturalness objective", "",
+                  f"- Run directory: {ev.get('run_dir')}; recorded {ev.get('generations_recorded', ev.get('generations_completed'))} generation(s); archive {ev.get('archive_size')} entries; failures {len(ev.get('failures', []))}; elapsed {ev.get('seconds'):.2f} s.",
+                  f"- Objectives: {ev.get('objective_names')}",
+                  "", "| id | val wMAE (m) | naturalness error | model memory KB | serialized bytes |", "|---|---:|---:|---:|---:|"]
+        for e in ev.get("archive", []):
+            lines.append(f"| {e['id']} | {e.get('val_mae_m')} | {e.get('naturalness_error')} | {e.get('model_memory_kb')} | {e.get('serialized_bytes')} |")
+        lines += ["", ev.get("note", ""), ""]
     lines += ["## Limitations", ""] + [f"- {x}" for x in summary.get("limitations", [])] + [""]
     path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -1091,7 +1308,7 @@ def main() -> int:
     ap.add_argument("--config", default="configs/earth_benchmark.json")
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--tracked-out", default=None)
-    ap.add_argument("--sections", default="", help="comma-separated subset: reconstruction,multimodal,npl,conditioned,temporal,spectral_naturalness,generative,feature_discovery,causal_subsurface,transfer")
+    ap.add_argument("--sections", default="", help="comma-separated subset: reconstruction,multimodal,npl,conditioned,temporal,spectral_naturalness,generative,feature_discovery,causal_subsurface,transfer,evolution")
     args = ap.parse_args()
     cfg = load_config(ROOT / args.config)
     if args.out_dir:
@@ -1124,6 +1341,7 @@ def main() -> int:
         "feature_discovery": ("feature_discovery", _section_feature_discovery),
         "causal_subsurface": ("causal_subsurface", _section_causal_subsurface),
         "transfer": ("transfer", _section_transfer),
+        "evolution": ("evolution", _section_evolution),
     }
     wanted = [s.strip() for s in args.sections.split(",") if s.strip()] if args.sections else list(section_fns.keys())
     for sec in wanted:

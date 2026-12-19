@@ -98,13 +98,13 @@ Multi-task & SDF-only models. & \code{MultiTaskConditionedSDF} with per-task reg
 4D temporal & None. & \code{TemporalNeuralSdf} ($D(p,t,c)$) with Fourier time features or learned keyframe latent interpolation, bounded temporal residual, temporal-only smoothness regularisation, \code{TemporalTerrainDataset} provenance, snapshot distillation to supported CPU/Vulkan students. No measured multi-epoch history exists locally. \\
 Spectral & None. & Resolution-aware radial/directional power spectra, Haar wavelets, structure tensor, variograms, scale roughness, fractal-dimension proxy, spectral similarity and configurable spectral loss; differentiable resolved-band DFT auxiliary loss for VAE patches. \\
 Generative & None beyond deterministic fits. & Lightweight conditional VAE over synthetic process-conditioned patches; no 3D diffusion (not justified by local data/compute). Diversity, condition separation, near-duplicate checks and spectral ablation measured. \\
-Feature discovery & Grammar macro discovery only. & Interpretable patch descriptors, InfoNCE contrastive projection on dihedral augmentations, deterministic k-means prototypes (\code{cluster_NN} only), similarity search, provenance, soft prototype tokens and prototype sheets. No claim of improved reconstruction/compression yet. \\
+Feature discovery & Grammar macro discovery only. & Interpretable patch descriptors, InfoNCE contrastive projection on dihedral augmentations, deterministic k-means prototypes (\code{cluster_NN} only), similarity search, provenance, soft prototype tokens, prototype sheets and a measured synthetic prototype-token conditioning ablation (side-information caveat). \\
 Causal & None. & Explicit inspectable geological CausalGraph with \code{process_model}/\code{hypothesis} evidence tags and paired deterministic NPL \code{do} interventions. Responses are simulated, not proven observational causality. \\
 Subsurface & Surface-only. & \code{LayeredSubsurfaceModel} with explicit approximate interfaces, units and per-layer provenance; default/synthetic priors clearly flagged. \code{SeparateWaterField} separates water volumes/surfaces from solid terrain/seabed. Surface DEM is never treated as underground geology. \\
 Naturalness & Feature/topology/realism metrics. & 12-component Naturalness Score with independent normalization, measured-vs-statistical/simulated reference separation, unavailable labels left unavailable, optional diagnostic aggregate with weight sensitivity. \\
-Evolution & NSGA-II/Pareto engine with extended objectives. & Added \code{naturalness_error}, \code{spectral_consistency_error}, \code{hydrological_consistency_error} and \code{model_memory_kb} objectives with built-in measurement/caveats. \\
+Evolution & NSGA-II/Pareto engine with extended objectives. & Added \code{naturalness_error}, \code{spectral_consistency_error}, \code{hydrological_consistency_error} and \code{model_memory_kb} objectives with built-in measurement/caveats; a tiny 1-generation Pareto run integrating naturalness/memory is included in the benchmark. \\
 Benchmark & Existing benchmark/audit/realism suites. & Added tracked reproducible Earth System Benchmark \fpath{benchmarks/earth_system_benchmark.json} and \fpath{scripts/run_earth_intelligence_benchmark.py} with equal-budget experiments and honest limitations. \\
-Runtime & CPU hierarchical/heteroscedastic mean; Vulkan Fourier/plain + spatial LoD. & New conditioned/multi-task/temporal/generative models are Python research components; compact snapshot distillation to \code{neural_mlp} is tested. No unverified Vulkan support is claimed. \\
+Runtime & CPU hierarchical/heteroscedastic mean; Vulkan Fourier/plain + spatial LoD. & Conditioned/multi-task/temporal/generative graphs remain Python research components; fixed-condition/time snapshots are distilled to \code{neural_mlp} TSLM, exported and validated on native CPU and Vulkan (measured parity/latency in Sec. 16). No unverified full-graph Vulkan support is claimed. \\
 \bottomrule
 \end{longtable}
 
@@ -560,7 +560,18 @@ distilled/exported to deterministic compact TSLM (\code{neural_mlp},
 distillation from the temporal model to a \code{NeuralSdf} student is
 implemented and tested, and conditioned/multi-task models can be distilled at
 fixed condition(s) (or a point-dependent condition callable) via
-\code{distill_conditioned_snapshot} into a standard exportable student.  CPU/Python numerical parity is tested for legacy and
+\code{distill_conditioned_snapshot} into a standard exportable student.
+Measured fixed-snapshot deployment (300 student steps, 1985-parameter
+\code{neural_mlp} TSLM): conditioned snapshot 13,120 bytes with
+student-vs-teacher mean abs error 2.40 m, Python TSLM-vs-student max diff
+$1.44\times10^{-5}$ m, warm Vulkan 0.178 $\mu$s/point vs CPU 1.261
+$\mu$s/point and max GPU-CPU diff $3.8\times10^{-5}$ m; temporal snapshot
+(held-out time 6.0) 13,088 bytes with student-vs-teacher mean abs error
+0.380 m, Python parity max $1.04\times10^{-6}$ m, warm Vulkan 0.169
+$\mu$s/point vs CPU 1.301 $\mu$s/point and max GPU-CPU diff
+$3.3\times10^{-6}$ m.  These validate the distil/export/native/Vulkan path
+for fixed snapshots only, not the full conditioned/temporal graph.
+CPU/Python numerical parity is tested for legacy and
 new Python paths; native parity is claimed only for supported exported models.
 \item \textbf{Measured runtime (existing tiny plane fixture, 400 max steps):}
 Vulkan single model at 1280$\times$720 is 437.6 mean ms (2.29 FPS, 2.11M
@@ -587,6 +598,15 @@ A) while operating at about
 and temporal models add parameters (benchmark: baseline hierarchy 1891,
 conditioned 2874, multi-task 6048; temporal Fourier 1890, latent 1938, static
 baseline 1153) and must be distilled before compact runtime deployment.
+Feature-aware spatial LoD policy was extended to include derived D8
+channel/lake masks, optional uncertainty maps and conditioning/prototype-
+importance maps in addition to relief, slope, ridge/valley/peak, OSM water and
+cave proposals; sample/discillation weights can emphasize the same fields
+(with derived/prior provenance recorded).  On the real Madeira policy grid
+(6$\times$6) the components used were relief, slope, ridge/valley/peak, water
+and hydrology (derived hydrology: 921 channel cells, 611 lake cells, 62 sinks),
+allocating 13/12/11 cells to levels 0/1/2; exact weighting remains configurable
+and LoD-stability/compression gains are not claimed without dedicated ablations.
 Prototype tokens and geological/hydrological feature-aware refinement are
 available as experimental mechanisms, but no compression or LoD-stability
 improvement is claimed without further measured ablations.
@@ -599,9 +619,10 @@ and separate water semantics, catalogue entries: implemented and tested.
 reference simulations, process datasets and budgets: implemented and tested;
 SPH/phase-field/SWE not selected; D$\infty$ routing implemented as an optional hydrology mode.
 \item[C] Conditioning provider, conditioned hierarchical FiLM/residual model,
-masked multi-task heads/losses, conditioned sample persistence and geomorphology
-targets: implemented and tested; 300-step equal-budget synthetic benchmark
-improves validation wMAE and masked task errors over baseline.
+masked multi-task heads/losses, conditioned sample persistence, geomorphology
+targets and fixed-condition snapshot distillation: implemented and tested;
+300-step equal-budget synthetic benchmark improves validation wMAE and masked
+task errors over baseline.
 \item[D] Spectral/anisotropic/wavelet/variogram analyses, resolution-aware
 spectral loss, Naturalness Score components and evolution objectives:
 implemented and tested; spectral generative auxiliary loss measured as
@@ -614,8 +635,10 @@ evaluation and self-supervised natural feature discovery: implemented and
 tested; 3D diffusion not selected.
 \item[G] Geological causal graph and paired NPL interventions: implemented and
 tested; causal claims limited to simulated process responses/hypotheses.
-\item[H] LoD/runtime preservation, runtime summary, tracked Earth System
-Benchmark, configs, tests, figures, README and reports: implemented.
+\item[H] LoD/runtime preservation, hydrology/uncertainty/conditioning-aware
+spatial LoD policy, fixed-snapshot distillation/export/native/Vulkan validation,
+multi-objective evolution benchmark, tracked Earth System Benchmark, configs,
+tests, figures, README and reports: implemented.
 \end{enumerate}
 
 \section{Risks and computational costs}
@@ -648,7 +671,7 @@ underground structures.
 \section{Test and benchmark plan and measured results}
 \subsection{Automated tests}
 The pre-existing suites remain green: 462 C++ checks, 0 failures, 0 skipped.
-The Python suite is extended with 27 new tests in
+The Python suite is extended with 29 new tests in
 \fpath{tests/python/test_earth_intelligence.py} covering provenance/QC,
 land--ocean and water semantics, conditioning attachments, NPL
 determinism/budgets/synthetic labels/pipeline entry, conditioned model
@@ -658,7 +681,7 @@ and DFT loss, naturalness components/aggregate sensitivity/optional labels,
 generative VAE training/ablation/evaluation/roundtrip, feature discovery
 contrastive/clustering/search/provenance, causal graph/interventions,
 layered subsurface/separate water, few-shot transfer and evolution objective
-integration, optional D$\infty$ routing and conditioned snapshot distillation.  Final Python total is 153 tests, 0 failures, 0 skipped (see
+integration, optional D$\infty$ routing, conditioned snapshot distillation, TSLM export parity, feature-aware LoD extensions and evolution-engine naturalness objective measurement.  Final Python total is 155 tests, 0 failures, 0 skipped (see
 \fpath{results/test_summary.json} and the final run log).
 
 \subsection{Earth System Benchmark}
@@ -681,6 +704,8 @@ Feature discovery & Synthetic 24 patches: 6 clusters, InfoNCE loss 0.103, preset
 Causal NPL interventions & Precipitation $\times2$: $-0.041$ m; weak rock $0.4$: $-0.116$ m; uplift $\times2.5$: $+0.600$ m; sea level $+25$ m: flooded $+0.441$; erosion $\times2$: $-0.081$ m & Paired approximate simulations under fixed initial terrain; not empirical causal proof. \\
 Subsurface \& water & 3 synthetic-prior layers under real DSM crop; probe material [0,1,2,3,0] at depths [-1,1.5,6,18,45] m; inner water probe [1,0] & Layer priors are not observed geology; ocean water volume/surface kept separate from solid seabed. \\
 Few-shot transfer (real cached regions) & 85 support samples, 20 steps, 0.031 s; target held-out wMAE 204.976$\to$204.967 m; other-region zero-shot 57.641$\to$57.630 m & Cost measured; improvements are tiny under 20 steps; local-frame translation alignment only, different relief makes cross-region errors not directly comparable. \\
+Fixed-snapshot deployment & Conditioned: 13.1 kB TSLM, 1985 params, 2.40 m mean teacher error, Vulkan 0.178 vs CPU 1.26 $\mu$s/pt; temporal: 13.1 kB TSLM, 1985 params, 0.380 m teacher error, Vulkan 0.169 vs CPU 1.30 $\mu$s/pt & Fixed-condition/time snapshot only; full conditioned/temporal graph remains Python-side; warm Vulkan-CPU max diff $3.8\times10^{-5}$/$3.3\times10^{-6}$ m. \\
+Evolution with naturalness objective (1 gen, 3 candidates) & Archive 3, failures 0; accuracy champion val wMAE 104.68 m / naturalness error 0.525 / 7.02 KB; naturalness-favoured hybrid 0.465 error but 158.23 m wMAE / 39.95 KB; symbolic 0.176 KB / 1.28 $\mu$s/pt / 159.30 m wMAE & Tiny short-budget Pareto run; exposes measured trade-offs between accuracy, naturalness, memory and constraints; not a convergence claim. \\
 \bottomrule
 \end{longtable}
 
@@ -713,7 +738,7 @@ export surface), \fpath{processes/npl.py}, \fpath{models/conditioned.py},
 \fpath{evaluation/transfer.py}, \fpath{evolution/engine.py},
 \fpath{geology/causal.py}, \fpath{geology/subsurface.py},
 \fpath{scripts/run_earth_intelligence_benchmark.py},
-\fpath{configs/earth_*.json}, \fpath{tests/python/test_earth_intelligence.py},
+\fpath{configs/earth_*.json} (including \fpath{configs/earth_evolution.json}), \fpath{tests/python/test_earth_intelligence.py},
 \fpath{benchmarks/earth_system_benchmark.json},
 \fpath{docs/figures/earth_generation_samples.png},
 \fpath{docs/figures/earth_feature_prototypes.png}, \fpath{README.md} and this

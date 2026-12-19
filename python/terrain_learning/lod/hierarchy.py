@@ -340,24 +340,57 @@ def transition_consistency(coarse, fine, val, n_points: int = 1500, seed: int = 
 
 def compute_spatial_importance(region_id: str, *, grid_size: int = 4, val_box=None,
                                feature_weights: dict[str, float] | None = None,
-                               cave_feature_points: np.ndarray | None = None) -> dict[str, Any]:
+                               cave_feature_points: np.ndarray | None = None,
+                               uncertainty_map: np.ndarray | None = None,
+                               conditioning_importance_map: np.ndarray | None = None,
+                               derived_hydrology: bool = True) -> dict[str, Any]:
     """Allocate LoD importance over a local 2-D x/z grid from real terrain features.
 
     Importance combines local relief, mean slope, ridge/valley/peak presence,
-    derived OSM water context and optional cave/feature proposal points.
-    Recommended levels: 0 = highest geometric detail (peaks, ridges, river
-    banks, steep slopes), 1 = medium, 2 = low (flat/simple cells).  The caller
-    maps these to available ladder levels.  Distance alone is never used.
+    derived OSM water context, optional derived D8 channel/lake network,
+    optional uncertainty and conditioning/prototype-importance maps, and
+    optional cave/feature proposal points.  Recommended levels: 0 = highest
+    geometric detail (peaks, ridges, river banks/corridors, high-uncertainty
+    or conditioning-important cells, steep slopes), 1 = medium, 2 = low
+    (flat/simple cells).  The caller maps these to available ladder levels;
+    distance alone is never used.
     """
     hf = load_region(region_id)
+    return spatial_importance_from_heightfield(
+        hf, region_id=region_id, grid_size=grid_size,
+        feature_weights=feature_weights, cave_feature_points=cave_feature_points,
+        uncertainty_map=uncertainty_map,
+        conditioning_importance_map=conditioning_importance_map,
+        derived_hydrology=derived_hydrology)
+
+
+def spatial_importance_from_heightfield(
+        hf, *, region_id: str = "local_heightfield", grid_size: int = 4,
+        feature_weights: dict[str, float] | None = None,
+        cave_feature_points: np.ndarray | None = None,
+        uncertainty_map: np.ndarray | None = None,
+        conditioning_importance_map: np.ndarray | None = None,
+        derived_hydrology: bool = False) -> dict[str, Any]:
+    """Heightfield-based feature-aware spatial LoD policy.
+
+    Optional ``uncertainty_map`` / ``conditioning_importance_map`` may be
+    HxW grids matching the heightfield or ``grid_size`` x ``grid_size`` grids
+    (normalized to [0,1]; values are clipped into range).  Derived hydrology
+    uses D8 channel/lake masks and is tagged derived context, not observed
+    geometry; uncertainty and conditioning maps are caller-supplied priors or
+    predicted diagnostics and retain that caveat in the returned metadata.
+    """
     n = max(1, int(grid_size))
     weights = {"relief": 0.25, "slope": 0.25, "ridge_valley_peak": 0.25,
-               "water": 0.15, "cave_features": 0.10}
+               "water": 0.15, "cave_features": 0.10,
+               "hydrology": 0.12, "uncertainty": 0.10, "conditioning": 0.08}
     if feature_weights:
         weights.update({str(k): float(v) for k, v in feature_weights.items()})
     H = np.asarray(hf.data, dtype=np.float64)
     valid_mask = np.isfinite(H)
     valid = H[valid_mask]
+    if valid.size == 0:
+        raise ValueError("heightfield has no valid cells")
     p15, p85, p99 = (float(np.percentile(valid, q)) for q in (15.0, 85.0, 99.0))
     gy, gx = np.gradient(H, hf.pixel_size)
     slope = np.sqrt(gx * gx + gy * gy)
@@ -374,7 +407,6 @@ def compute_spatial_importance(region_id: str, *, grid_size: int = 4, val_box=No
         if wpath.exists():
             frame = RegionFrame.from_region(get_region(region_id))
             wm = water_masks(wpath, frame)
-            # resample mask to heightfield grid indices
             for j in range(hf.height):
                 fj = min(frame.height - 1, int(j * frame.height / max(hf.height, 1)))
                 ii = np.clip((np.arange(hf.width) * frame.width / max(hf.width, 1)).astype(int), 0, frame.width - 1)
@@ -382,14 +414,57 @@ def compute_spatial_importance(region_id: str, *, grid_size: int = 4, val_box=No
             water_meta = {k: v for k, v in wm.items() if not isinstance(v, np.ndarray)}
     except Exception as exc:  # pragma: no cover
         water_meta = {"error": str(exc)}
-    # water boundary emphasis: cells containing water or adjacent to water
-    water_cells = water_mask
+    # OSM water cells plus immediate adjacent boundary cells for bank emphasis
+    water_cells = water_mask.copy()
+    if water_mask.any():
+        bank = water_mask.copy()
+        bank[1:, :] |= water_mask[:-1, :]
+        bank[:-1, :] |= water_mask[1:, :]
+        bank[:, 1:] |= water_mask[:, :-1]
+        bank[:, :-1] |= water_mask[:, 1:]
+        water_cells = bank
+    # derived D8 channel/lake network (not observed 3-D water geometry)
+    hydro_mask = np.zeros_like(valid_mask)
+    hydro_meta = {"available": False, "derived": True,
+                  "note": "derived D8 drainage context; not observed water geometry"}
+    if derived_hydrology:
+        try:
+            from ..datasets.geomorphology import extract_hydrology
+            threshold = max(16.0, 0.005 * hf.width * hf.height)
+            hyd = extract_hydrology(hf, channel_threshold_cells=threshold)
+            hydro_mask = valid_mask & (hyd["channel_mask"] | hyd["lake_mask"] | hyd["lake_candidate_mask"])
+            hydro_meta.update({
+                "available": True, "channel_threshold_cells": float(threshold),
+                "channel_cells": int(hyd["channel_mask"].sum()),
+                "lake_cells": int(hyd["lake_mask"].sum()),
+                "sink_count": int(hyd["sink_count"]),
+            })
+        except Exception as exc:  # pragma: no cover
+            hydro_meta.update({"error": str(exc)})
+    def _prepare_map(m, name):
+        if m is None:
+            return None, {"provided": False}
+        arr = np.asarray(m, dtype=np.float64)
+        if arr.shape == (n, n):
+            grid_vals = np.clip(np.where(np.isfinite(arr), arr, 0.0), 0.0, 1.0)
+            return grid_vals, {"provided": True, "source": "cell_grid", "shape": list(arr.shape)}
+        if arr.shape == H.shape:
+            return arr, {"provided": True, "source": "heightfield_grid", "shape": list(arr.shape)}
+        raise ValueError(f"{name} shape {arr.shape} must match heightfield {H.shape} or policy grid {(n, n)}")
+    unc_arr, unc_meta = _prepare_map(uncertainty_map, "uncertainty_map")
+    cond_arr, cond_meta = _prepare_map(conditioning_importance_map, "conditioning_importance_map")
     cave_pts = None if cave_feature_points is None else np.asarray(cave_feature_points, dtype=np.float64).reshape(-1, 3)
     cells: list[dict[str, Any]] = []
     raw_importances: list[float] = []
     used_components = ["relief", "slope", "ridge_valley_peak"]
     if water_mask.any():
         used_components.append("water")
+    if hydro_mask.any():
+        used_components.append("hydrology")
+    if unc_arr is not None and np.isfinite(unc_arr).any():
+        used_components.append("uncertainty")
+    if cond_arr is not None and np.isfinite(cond_arr).any():
+        used_components.append("conditioning")
     if cave_pts is not None and cave_pts.shape[0] > 0:
         used_components.append("cave_features")
     wsum = max(sum(max(weights.get(k, 0.0), 0.0) for k in used_components), 1e-12)
@@ -415,12 +490,33 @@ def compute_spatial_importance(region_id: str, *, grid_size: int = 4, val_box=No
                         max(3.0 * fin.sum(), 1.0))
             rvp = float(np.clip(rvp, 0.0, 1.0))
             wfrac = float(water_cells[sl].mean()) if water_cells[sl].size else 0.0
+            hfrac = float(hydro_mask[sl].mean()) if hydro_mask[sl].size else 0.0
             cave_score = 0.0
             if cave_pts is not None and cave_pts.shape[0] > 0:
                 inside = (cave_pts[:, 0] >= x0) & (cave_pts[:, 0] <= x1) & (cave_pts[:, 2] >= z0) & (cave_pts[:, 2] <= z1)
                 cave_score = 1.0 if inside.any() else 0.0
+            if unc_arr is not None:
+                if unc_arr.shape == (n, n):
+                    uncn = float(unc_arr[iz, ix])
+                else:
+                    u_sl = unc_arr[sl]
+                    uncn = float(np.nanmean(u_sl)) if np.isfinite(u_sl).any() else 0.0
+                uncn = float(np.clip(uncn, 0.0, 1.0))
+            else:
+                uncn = 0.0
+            if cond_arr is not None:
+                if cond_arr.shape == (n, n):
+                    condn = float(cond_arr[iz, ix])
+                else:
+                    c_sl = cond_arr[sl]
+                    condn = float(np.nanmean(c_sl)) if np.isfinite(c_sl).any() else 0.0
+                condn = float(np.clip(condn, 0.0, 1.0))
+            else:
+                condn = 0.0
             comp = {"relief": relief_n, "slope": slope_n, "ridge_valley_peak": rvp,
-                    "water": min(1.0, wfrac * 3.0), "cave_features": cave_score}
+                    "water": min(1.0, wfrac * 3.0), "cave_features": cave_score,
+                    "hydrology": min(1.0, hfrac * 4.0),
+                    "uncertainty": uncn, "conditioning": condn}
             imp = sum(max(weights.get(k, 0.0), 0.0) * comp.get(k, 0.0) for k in used_components) / wsum
             raw_importances.append(float(imp))
             cells.append({
@@ -444,12 +540,20 @@ def compute_spatial_importance(region_id: str, *, grid_size: int = 4, val_box=No
         "cells": cells, "feature_weights": weights, "components_used": used_components,
         "thresholds": {"ridge_m": p85, "valley_m": p15, "peak_m": p99, "slope_p95": slope_ref,
                        "normalized_high": q_hi, "normalized_medium": q_lo},
-        "water_context": water_meta,
-        "recommended_levels": {"0": "highest detail (peaks, ridges, slopes, water edges)",
+        "water_context": water_meta, "hydrology_context": hydro_meta,
+        "uncertainty_context": unc_meta, "conditioning_context": cond_meta,
+        "provenance": {
+            "geometric": "derived from heightfield relief/slope/height quantiles",
+            "hydrology": "derived D8 channel/lake masks (not observed water geometry)",
+            "uncertainty_conditioning": "caller-supplied predicted/prior maps; not measured ground truth",
+            "osm_water": "2-D contextual vector data where present",
+            "cave_features": "explicit proposal points (simulated when labelled so)",
+        },
+        "recommended_levels": {"0": "highest detail (peaks, ridges, slopes, water edges, channels, high uncertainty/conditioning importance)",
                                "1": "medium detail", "2": "low detail (flat/simple cells)"},
         "note": ("Spatial LoD allocation uses geometric and derived-context feature importance, "
-                 "not camera distance alone; water masks are 2-D derived context and cave points "
-                 "are explicit feature proposals (simulated when labelled so)."),
+                 "not camera distance alone; water/channel masks are 2-D/D8 derived context and cave points, "
+                 "uncertainty maps and conditioning-importance maps retain their supplied provenance."),
     }
 
 
@@ -475,8 +579,17 @@ def spatial_lod_policy_summary(policy: dict[str, Any], ladder_levels: list[int] 
     return out
 
 
-def spatial_feature_sample_weights(hf, samples) -> np.ndarray:
-    """Importance weights for training/distillation samples from terrain features."""
+def spatial_feature_sample_weights(hf, samples, *, derived_hydrology: bool = False,
+                                   uncertainty_map: np.ndarray | None = None,
+                                   conditioning_importance_map: np.ndarray | None = None) -> np.ndarray:
+    """Importance weights for training/distillation samples from terrain features.
+
+    Optional derived D8 channel/lake masks, uncertainty maps and conditioning/
+    prototype-importance maps add emphasis for feature-aware distillation.
+    Maps must match the heightfield grid (or be None); derived hydrology is
+    labelled derived context, never observed water geometry.
+    """
+    from ..datasets.raster import Heightfield
     pts = np.asarray(samples.points, dtype=np.float64)
     h, gx, gz = hf.sample_with_gradient(pts[:, 0], pts[:, 2])
     slope = np.sqrt(gx * gx + gz * gz)
@@ -487,6 +600,28 @@ def spatial_feature_sample_weights(hf, samples) -> np.ndarray:
     w[valid] += 1.5 * np.clip(slope[valid] / 1.5, 0.0, 1.0)
     w[valid] += 1.0 * (h[valid] >= p85) + 1.0 * (h[valid] <= p15) + 1.5 * (h[valid] >= p99)
     w[valid] += 1.0 * (np.asarray(samples.normal_weight)[valid] > 0)
+    def _sample_map(arr, name):
+        a = np.asarray(arr, dtype=np.float32)
+        if a.shape != hf.data.shape:
+            raise ValueError(f"{name} shape {a.shape} must match heightfield {hf.data.shape}")
+        gh = Heightfield(hf.width, hf.height, hf.origin_e, hf.origin_n, hf.pixel_size, hf.epsg, a, {})
+        return np.asarray(gh.sample(pts[:, 0], pts[:, 2]), dtype=np.float64)
+    if derived_hydrology:
+        try:
+            from ..datasets.geomorphology import extract_hydrology
+            threshold = max(16.0, 0.005 * hf.width * hf.height)
+            hyd = extract_hydrology(hf, channel_threshold_cells=threshold)
+            hm = (hyd["channel_mask"] | hyd["lake_mask"] | hyd["lake_candidate_mask"]).astype(np.float32)
+            hv = _sample_map(hm, "hydrology mask")
+            w[valid] += 2.0 * np.clip(np.nan_to_num(hv[valid]), 0.0, 1.0)
+        except Exception:
+            pass
+    if uncertainty_map is not None:
+        uv = np.clip(np.nan_to_num(_sample_map(uncertainty_map, "uncertainty_map")), 0.0, 1.0)
+        w[valid] += 2.0 * uv[valid]
+    if conditioning_importance_map is not None:
+        cv = np.clip(np.nan_to_num(_sample_map(conditioning_importance_map, "conditioning_importance_map")), 0.0, 1.0)
+        w[valid] += 1.5 * cv[valid]
     return np.where(np.isfinite(w) & (w > 0), w, 1.0)
 
 
