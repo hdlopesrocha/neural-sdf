@@ -1,0 +1,80 @@
+{
+  "protocol": {
+    "renderer": "bin/tsl-render: direct SDF sphere tracing (no height grid, no dataset reads)",
+    "camera": {
+      "eye_xz": [
+        1000,
+        5350
+      ],
+      "clearance_m": 470,
+      "target": [
+        3300,
+        1250,
+        2600
+      ],
+      "fov_deg": 46
+    },
+    "sun": {
+      "az_deg": 270,
+      "el_deg": 18
+    },
+    "exposure": 1.0,
+    "resolution": [
+      640,
+      360
+    ],
+    "ss": 1
+  },
+  "panels": [
+    {
+      "model": "results/benchmark_full/baseline/model.tslm",
+      "png": "renders/comparison/landscape_neural_baseline.png",
+      "seconds": 41.36,
+      "log": [
+        "[render] model results/benchmark_full/baseline/model.tslm (neural_mlp) bounds (0,178,0)-(6000,2210,6000) surface y ~ 434..1765 m",
+        "[render] camera eye (1000.0, 1490.9, 5350.0) target (3300.0, 1250.0, 2600.0) fov 46.0 deg; sun az 270 el 18",
+        "[render] wrote renders/comparison/landscape_neural_baseline.ppm (640x360, ss=1) in 40.99s; rays=230400 hits=63.7% primary evals=10558494 avg primary steps/ray=45.8 total model evals=16706236"
+      ],
+      "key": "neural_baseline",
+      "label": "Neural SDF baseline (Fourier MLP, 10,945 params)"
+    },
+    {
+      "model": "results/benchmark_full/grammar/symbolic.tslm",
+      "png": "renders/comparison/landscape_symbolic_graph.png",
+      "seconds": 1.82,
+      "log": [
+        "[render] model results/benchmark_full/grammar/symbolic.tslm (symbolic_graph) bounds (0,178,0)-(6000,2210,6000) surface y ~ 549..1868 m",
+        "[render] camera eye (1000.0, 1319.7, 5350.0) target (3300.0, 1250.0, 2600.0) fov 46.0 deg; sun az 270 el 18",
+        "[render] wrote renders/comparison/landscape_symbolic_graph.ppm (640x360, ss=1) in 1.57s; rays=230400 hits=67.6% primary evals=5801211 avg primary steps/ray=25.2 total model evals=11063409"
+      ],
+      "key": "symbolic_graph",
+      "label": "Symbolic grammar SDF graph (75 params)"
+    },
+    {
+      "model": "results/benchmark_full/hybrid/hybrid.tslm",
+      "png": "renders/comparison/landscape_hybrid.png",
+      "seconds": 17.34,
+      "log": [
+        "[render] model results/benchmark_full/hybrid/hybrid.tslm (hybrid) bounds (0,178,0)-(6000,2210,6000) surface y ~ 519..1907 m",
+        "[render] camera eye (1000.0, 1344.8, 5350.0) target (3300.0, 1250.0, 2600.0) fov 46.0 deg; sun az 270 el 18",
+        "[render] wrote renders/comparison/landscape_hybrid.ppm (640x360, ss=1) in 17.16s; rays=230400 hits=68.7% primary evals=6067998 avg primary steps/ray=26.3 total model evals=11552760"
+      ],
+      "key": "hybrid",
+      "label": "Hybrid graph + bounded residual (6,460 params)"
+    },
+    {
+      "model": "results/benchmark_full/evolution/models/g01-i02.tslm",
+      "png": "renders/comparison/landscape_evolution_best.png",
+      "seconds": 6.58,
+      "log": [
+        "[render] model results/benchmark_full/evolution/models/g01-i02.tslm (hybrid) bounds (0,178,0)-(6000,2210,6000) surface y ~ 597..1770 m",
+        "[render] camera eye (1000.0, 1436.2, 5350.0) target (3300.0, 1250.0, 2600.0) fov 46.0 deg; sun az 270 el 18",
+        "[render] wrote renders/comparison/landscape_evolution_best.ppm (640x360, ss=1) in 6.39s; rays=230400 hits=63.3% primary evals=6771544 avg primary steps/ray=29.4 total model evals=11800770"
+      ],
+      "key": "evolution_best",
+      "label": "Evolution champion g01-i02 (max accuracy)"
+    }
+  ],
+  "contact_sheet": "renders/landscape_comparison.png",
+  "timestamp_utc": "2026-12-19T03:58:05Z"
+}

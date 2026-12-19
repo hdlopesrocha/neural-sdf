@@ -1,0 +1,50 @@
+{
+  "out_png": "renders/landscape_golden_ridge.png",
+  "model": "results/benchmark_full/baseline/model.tslm",
+  "model_sha256": "97f05435b73676b9c24a23b735f449c5163308acfac7a80620738986c592158e",
+  "model_bytes": 50416,
+  "renderer": "bin/tsl-render: direct SDF sphere tracing (no height grid, no dataset reads); SDF-gradient normals, SDF-traced soft sun shadows, SDF ambient occlusion, procedural sky/clouds/materials, ACES tone map",
+  "camera": {
+    "eye": [
+      4600.0,
+      1548.3,
+      1100.0
+    ],
+    "target": [
+      2900.0,
+      1400.0,
+      3000.0
+    ],
+    "fov_deg": 50.0,
+    "sun_az_deg": 265.0,
+    "sun_el_deg": 17.0
+  },
+  "config": {
+    "preset": "ridge",
+    "supersampling": 2,
+    "resolution": [
+      1280,
+      720
+    ],
+    "exposure": 1.08,
+    "fog": 7e-05,
+    "clouds": 0.55,
+    "max_steps": 2400,
+    "step_scale": 0.75
+  },
+  "stats": {
+    "render_seconds": 301.23,
+    "rays": 3686400,
+    "hit_fraction_pct": 63.2,
+    "primary_evals": 118956792,
+    "avg_primary_steps_per_ray": 32.3,
+    "total_model_evals": 213286016
+  },
+  "log": [
+    "[render] model results/benchmark_full/baseline/model.tslm (neural_mlp) bounds (0,178,0)-(6000,2210,6000) surface y ~ 434..1765 m",
+    "[render] camera eye (4600.0, 1548.3, 1100.0) target (2900.0, 1400.0, 3000.0) fov 50.0 deg; sun az 265 el 17",
+    "[render] wrote renders/landscape_golden_ridge.ppm (1280x720, ss=2) in 301.23s; rays=3686400 hits=63.2% primary evals=118956792 avg primary steps/ray=32.3 total model evals=213286016",
+    "ridge_exit=0"
+  ],
+  "timestamp_utc": "2026-12-19T03:57:21Z"
+}
