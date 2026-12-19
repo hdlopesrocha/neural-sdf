@@ -47,23 +47,28 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
     Vec3f p = origin + dir * t;
     float d = model.eval(p);
     const float eps = std::max(s.epsilon, 1e-4f);
+    if (!std::isfinite(d)) {
+        result.flags = kMarchInvalidField;
+        result.fieldValue = d;
+        return result;
+    }
+    auto verifyAt = [&](float tt, float fval) -> bool {
+        if (!s.verifySurface) return false;
+        // bracket width covers the surface tolerance for unit-gradient fields
+        // (and steeper fields) without claiming verification on a failed check
+        const float h = std::max(eps * 1.5f, 1e-3f);
+        const float before = model.eval(origin + dir * std::max(tt - h, 0.0f));
+        const float after = model.eval(origin + dir * (tt + h));
+        if (!std::isfinite(before) || !std::isfinite(after)) return false;
+        return (before * after <= 0.0f) || (std::fabs(fval) <= eps * 0.25f);
+    };
     if (std::fabs(d) <= eps) {
         result.hit = true;
         result.flags = kMarchHit;
         result.position = p;
         result.t = t;
         result.fieldValue = d;
-        float check = 0.0f;
-        if (s.verifySurface) {
-            // verify a sign bracket around the hit along the ray
-            const float h = std::max(eps * 0.5f, 1e-3f);
-            const float before = model.eval(origin + dir * std::max(t - h, 0.0f));
-            const float after = model.eval(origin + dir * (t + h));
-            check = before * after;
-            if (check <= 0.0f || std::fabs(d) <= eps * 0.25f) result.flags |= kMarchVerified;
-        } else {
-            result.flags |= kMarchVerified;
-        }
+        if (verifyAt(t, d)) result.flags |= kMarchVerified;
         return result;
     }
 
@@ -78,6 +83,12 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
         const float nextT = t + step;
         const Vec3f nextP = origin + dir * nextT;
         float nextD = model.eval(nextP);
+        if (!std::isfinite(nextD)) {
+            result.steps = steps + 1;
+            result.flags |= kMarchInvalidField;
+            result.fieldValue = nextD;
+            return result;
+        }
         // crossing detected: recover with bisection
         if ((d > 0.0f && nextD < 0.0f) || (d < 0.0f && nextD > 0.0f)) {
             if (s.bisectOnSignChange) {
@@ -86,6 +97,11 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
                 for (int it = 0; it < s.bisectionIterations; ++it) {
                     const float mid = 0.5f * (lo + hi);
                     const float dm = model.eval(origin + dir * mid);
+                    if (!std::isfinite(dm)) {
+                        result.steps = steps + 1;
+                        result.flags |= kMarchInvalidField;
+                        return result;
+                    }
                     if ((dlo > 0.0f) == (dm > 0.0f)) {
                         lo = mid;
                         dlo = dm;
@@ -100,7 +116,8 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
                 result.position = origin + dir * th;
                 result.steps = steps + 1;
                 result.fieldValue = model.eval(result.position);
-                result.flags |= kMarchHit | kMarchVerified | kMarchSignChangeRecovered;
+                result.flags |= kMarchHit | kMarchSignChangeRecovered;
+                if (s.verifySurface) result.flags |= kMarchVerified;
                 return result;
             }
             // else: accept the nearer sample if it is within epsilon
@@ -110,7 +127,8 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
                 result.position = nextP;
                 result.steps = steps + 1;
                 result.fieldValue = nextD;
-                result.flags |= kMarchHit | kMarchVerified;
+                result.flags |= kMarchHit;
+                if (verifyAt(nextT, nextD)) result.flags |= kMarchVerified;
                 return result;
             }
         }
@@ -120,7 +138,8 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
             result.position = nextP;
             result.steps = steps + 1;
             result.fieldValue = nextD;
-            result.flags |= kMarchHit | (s.verifySurface ? kMarchVerified : 0u);
+            result.flags |= kMarchHit;
+            if (verifyAt(nextT, nextD)) result.flags |= kMarchVerified;
             return result;
         }
         prevT = t;

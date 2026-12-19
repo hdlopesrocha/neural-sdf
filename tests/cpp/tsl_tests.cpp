@@ -156,6 +156,22 @@ void testHeightfieldRoundtrip() {
     std::remove("/tmp/tsl_test_heightfield_bad.tslh");
 }
 
+void testTslmMalformed(const Json& fixtures) {
+    std::string err;
+    TslmFile file;
+    check(loadTslmFile(fixturePath("malformed/valid_control.tslm"), file, &err),
+          "valid minimal TSLM accepted by format validator: " + err);
+    const Json& list = fixtures["malformed_tslm"];
+    check(list.isArray() && list.size() >= 8, "malformed TSLM fixture list present");
+    for (size_t i = 0; i < list.size(); ++i) {
+        const std::string name = list.at(i).asString();
+        TslmFile bad;
+        std::string e;
+        const bool ok = loadTslmFile(fixturePath("malformed/" + name), bad, &e);
+        check(!ok, "malformed TSLM rejected: " + name + " (" + e + ")");
+    }
+}
+
 void testTslmAndParity(const Json& fixtures) {
     std::string err;
     // ---- neural ----
@@ -339,6 +355,42 @@ void testConservativeMarching(const Json& fixtures) {
     MarchResult m3 = marchRay(symbolic, Vec3f{50.0f, 120.0f, 50.0f}, Vec3f{0, -1, 0}, s2);
     check((m3.flags & kMarchUncertainLipschitz) != 0, "symbolic march flags uncertain (non-validated) Lipschitz bound");
     check(m3.hit, "symbolic march still finds the surface with fallback/bisection");
+
+    // verifySurface=false must not claim kMarchVerified for an unverified hit
+    {
+        Model slab;
+        check(slab.load(fixturePath("thin_slab.tslm"), &err), "load thin_slab.tslm: " + err);
+        const auto probe = pointsFromJson(fixtures["thin_slab"]["probe"]);
+        std::vector<float> vals(probe.size());
+        slab.evalBatch(probe.data(), probe.size(), vals.data());
+        for (size_t i = 0; i < probe.size(); ++i) {
+            const double ref = fixtures["thin_slab"]["values"].at(i).asNumber();
+            check(std::fabs(vals[i] - ref) < 1e-3, "thin slab probe value matches reference");
+        }
+        // solid occupies y in (49, 51): centre negative, outside positive
+        check(vals[0] < 0.0f && vals[1] > 0.0f && vals[2] > 0.0f, "thin slab sign convention");
+        MarchSettings ms;
+        ms.epsilon = 0.02f; ms.maxSteps = 6000; ms.maxDistance = 200.0f;
+        MarchResult thin = marchRay(slab, Vec3f{5.0f, 100.0f, 5.0f}, Vec3f{0, -1, 0}, ms);
+        check(thin.hit, "conservative march hits thin 2 m slab");
+        near(thin.position.y, 51.0, 0.08, "thin slab top surface height recovered");
+        check((thin.flags & kMarchUncertainLipschitz) != 0, "symbolic slab march flagged uncertain Lipschitz");
+        check((thin.flags & (kMarchSignChangeRecovered | kMarchVerified)) != 0, "thin slab hit recovered/verified");
+        MarchSettings noverify = ms;
+        noverify.verifySurface = false;
+        MarchResult thin2 = marchRay(slab, Vec3f{5.0f, 100.0f, 5.0f}, Vec3f{0, -1, 0}, noverify);
+        check(thin2.hit, "thin slab hit with verifySurface=false");
+        check((thin2.flags & kMarchVerified) == 0,
+              "verified flag absent when verifySurface=false and no verification requested");
+        check((thin2.flags & kMarchHit) != 0, "hit accepted by field tolerance with verifySurface=false");
+
+        // NaN field: must flag invalid and never report a hit
+        Model nanm;
+        check(nanm.load(fixturePath("nan_neural.tslm"), &err), "load nan_neural.tslm: " + err);
+        MarchResult nanr = marchRay(nanm, Vec3f{5.0f, 10.0f, 5.0f}, Vec3f{0, -1, 0}, ms);
+        check(!nanr.hit, "NaN field never produces a hit");
+        check((nanr.flags & kMarchInvalidField) != 0, "NaN field sets invalid-field flag");
+    }
 }
 
 std::vector<uint8_t> gridFromLambda(int nx, int ny, int nz, const std::function<bool(int, int, int)>& f) {
@@ -595,6 +647,34 @@ void testVulkan(const Json& fixtures) {
     double maxDiff = 0.0;
     for (size_t i = 0; i < pts.size(); ++i) maxDiff = std::max(maxDiff, static_cast<double>(std::fabs(gpu[i] - cpu[i])));
     check(maxDiff < 5e-3, "Vulkan output matches CPU reference within tolerance (max diff " + std::to_string(maxDiff) + ")");
+    // compatibility matrix: hybrid neural residual is supported; host adds
+    // symbolic base on CPU; symbolic and hash models are rejected explicitly.
+    Model hybrid;
+    if (hybrid.load(fixturePath("tiny_hybrid.tslm"), &err)) {
+        std::string hreason;
+        check(vk.supports(hybrid, &hreason), "Vulkan supports hybrid neural residual (" + hreason + ")");
+        auto hpts = pointsFromJson(fixtures["hybrid"]["points"]);
+        std::vector<float> hgpu, hcpu(hpts.size());
+        for (size_t i = 0; i < hpts.size(); ++i) hcpu[i] = hybrid.neural().eval(hpts[i]);
+        check(vk.evaluate(hybrid, hpts.data(), hpts.size(), hgpu, &err), "Vulkan hybrid residual evaluate: " + err);
+        double hd = 0.0;
+        for (size_t i = 0; i < hpts.size(); ++i) hd = std::max(hd, static_cast<double>(std::fabs(hgpu[i] - hcpu[i])));
+        check(hd < 5e-3, "hybrid Vulkan residual matches CPU neural residual (max diff " + std::to_string(hd) + ")");
+        // invalid input handling
+        std::vector<float> badOut;
+        check(!vk.evaluate(neural, nullptr, 4, badOut, &err), "Vulkan rejects null input buffer with non-zero count");
+        check(vk.evaluate(neural, nullptr, 0, badOut, &err), "Vulkan accepts null input buffer with zero count");
+        // boundary / outside-bounds numerical agreement
+        std::vector<Vec3f> edge = {Vec3f{0, 0, 0}, Vec3f{100, 40, 100}, Vec3f{50, 20, 50}, Vec3f{1000, -500, 250}};
+        std::vector<float> egpu, ecpu(edge.size());
+        for (size_t i = 0; i < edge.size(); ++i) ecpu[i] = neural.eval(edge[i]);
+        check(vk.evaluate(neural, edge.data(), edge.size(), egpu, &err), "Vulkan boundary/outside evaluate: " + err);
+        double ed = 0.0;
+        for (size_t i = 0; i < edge.size(); ++i) ed = std::max(ed, static_cast<double>(std::fabs(egpu[i] - ecpu[i])));
+        check(ed < 5e-3, "Vulkan boundary/outside parity (max diff " + std::to_string(ed) + ")");
+    } else {
+        check(false, "load tiny_hybrid.tslm for Vulkan hybrid test: " + err);
+    }
     // boundary cases: zero points, one point, large batch (grow buffers)
     std::vector<float> emptyOut;
     check(vk.evaluate(neural, pts.data(), 0, emptyOut, &err), "Vulkan evaluate zero points");
@@ -669,6 +749,7 @@ int main() {
         std::fprintf(stderr, "FAIL: invalid fixtures.json: %s\n", err.c_str());
         return 2;
     }
+    testTslmMalformed(fixtures);
     testTslmAndParity(fixtures);
     testConservativeMarching(fixtures);
     testVoxelTopology();

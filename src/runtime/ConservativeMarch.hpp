@@ -10,7 +10,11 @@
 // sign changes of the field and, on a crossing, bisects the interval to
 // recover the surface (flag SIGN_CHANGE_RECOVERED), so a violated bound does
 // not silently miss the intersection.  A hit is accepted only when
-// |D(p)| <= epsilon, optionally verified by a local bracket check.
+// |D(p)| <= epsilon.  kMarchVerified is set only when a hit was actually
+// verified by a local sign-bracket check (or recovered by bisection of a
+// bracketed sign change); it is never set when verifySurface == false unless
+// bisection recovery itself supplies the bracket.  Non-finite field values set
+// kMarchInvalidField and never produce a hit.
 
 #include <cstdint>
 
@@ -27,6 +31,7 @@ enum MarchFlags : uint32_t {
     kMarchUncertainLipschitz = 1u << 4,
     kMarchEmpiricalOnlyMetadata = 1u << 5,
     kMarchRayExitedBounds = 1u << 6,
+    kMarchInvalidField = 1u << 7,   // NaN/Inf field value; no geometric claim
 };
 
 struct MarchSettings {

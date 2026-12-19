@@ -205,6 +205,249 @@ def main() -> int:
     fixtures["ill"] = {"rays": rays, "lipschitz": L, "naive_misses": misses, "max_steps_conservative": 6000,
                        "note": "validated analytic Lipschitz bound is loose; conservative marching + bisection finds surfaces that naive |D| stepping skips (with many more steps)"}
 
+    # ---- 6. NaN neural fixture (invalid field handling) -------------------
+    nanm = NeuralSdf({"encoding": "fourier", "fourier": {"num_frequencies": 1, "include_input": True, "seed": 1},
+                      "mlp": {"width": 8, "depth_hidden": 1, "activation": "silu", "final_scale": 1.0}, "seed": 2},
+                     [0, 0, 0], [10, 10, 10])
+    nan_path = OUT / "nan_neural.tslm"
+    export_model(nanm, nan_path, "fixture_nan_neural")
+    from terrain_learning.export.tslm import read_tslm_raw, write_tslm
+    nan_manifest, nan_blocks = read_tslm_raw(nan_path, verify=True)
+    first_weight = next(k for k in nan_blocks if k.startswith("mlp.layer") and k.endswith(".W"))
+    nan_blocks[first_weight] = nan_blocks[first_weight].copy()
+    nan_blocks[first_weight].reshape(-1)[0] = np.nan
+    write_tslm(nan_path, nan_manifest, [(b["name"], nan_blocks[b["name"]], b["dtype"]) for b in nan_manifest["blocks"]])
+
+    # ---- 7. thin slab symbolic fixture (conservative march regression) ----
+    gs = SdfGraph()
+    p_hi = gs.add("plane", params={"n": [0, 1, 0], "offset": 51.0})
+    p_lo = gs.add("plane", params={"n": [0, -1, 0], "offset": -49.0})
+    gs.add("intersection", [p_hi, p_lo], params={})
+    slab_model = SymbolicModel(gs, [0.0, 0.0, 0.0], [10.0, 100.0, 10.0])
+    export_model(slab_model, OUT / "thin_slab.tslm", "fixture_thin_slab")
+    slab_probe = np.array([[5.0, 50.0, 5.0], [5.0, 52.0, 5.0], [5.0, 48.0, 5.0]])
+    fixtures["thin_slab"] = {"probe": slab_probe.tolist(), "values": eval_tslm(str(OUT / "thin_slab.tslm"), slab_probe).tolist()}
+
+    # ---- 8. malformed TSLM files (format hardening tests) ------------------
+    import hashlib
+    import struct
+    import time
+    mal_dir = OUT / "malformed"
+    mal_dir.mkdir(exist_ok=True)
+
+    def build_raw(blocks_spec, *, manifest_mut=None, header_version=1, manifest_version=1,
+                  truncate=None, bad_digest=False, valid_bounds=True):
+        """blocks_spec: list of dicts {name,dtype,shape,payload,offset?}."""
+        payloads = [b["payload"] for b in blocks_spec]
+        manifest = {
+            "format": "TSLM", "format_version": manifest_version, "kind": "test",
+            "bounds_min": [0.0, 0.0, 0.0], "bounds_max": [1.0, 1.0, 1.0],
+            "checksums": {"algorithm": "SHA-256", "block_digests_included": True, "file_digest": "trailing_32_bytes"},
+            "blocks": [],
+        }
+        if not valid_bounds:
+            manifest["bounds_min"] = [0.0, 2.0, 0.0]
+            manifest["bounds_max"] = [1.0, 1.0, 1.0]
+        if manifest_mut:
+            manifest_mut(manifest)
+        start = 0
+        for _ in range(12):
+            mb = json.dumps(manifest, indent=1).encode("utf-8")
+            start = (24 + len(mb) + 15) & ~15
+            off = start
+            descr = []
+            for i, b in enumerate(blocks_spec):
+                boff = b.get("offset", off)
+                if "shape" not in b or "dtype" not in b:
+                    descr.append({"name": b["name"], "dtype": b.get("dtype", "float32"),
+                                  "shape": b.get("shape", [4]), "offset": boff,
+                                  "nbytes": b.get("nbytes", len(b["payload"])),
+                                  "sha256": b.get("sha256", hashlib.sha256(b["payload"]).hexdigest())})
+                else:
+                    descr.append({"name": b["name"], "dtype": b["dtype"], "shape": b["shape"],
+                                  "offset": boff, "nbytes": b.get("nbytes", len(b["payload"])),
+                                  "sha256": b.get("sha256", hashlib.sha256(b["payload"]).hexdigest())})
+                if "offset" not in b:
+                    off = (off + len(b["payload"]) + 15) & ~15
+            manifest["blocks"] = descr
+            if start == getattr(build_raw, "_last", None):
+                break
+            build_raw._last = start
+        mb = json.dumps(manifest, indent=1).encode("utf-8")
+        start = (24 + len(mb) + 15) & ~15
+        out = bytearray(FILE_HEADER.pack(MAGIC, header_version, 0, len(mb), int(time.time())))
+        out += mb
+        out += b"\x00" * (start - len(out))
+        for b in blocks_spec:
+            if "offset" in b:
+                target = b["offset"]
+                if target >= len(out):
+                    out += b"\x00" * (target - len(out))
+                out += b["payload"]
+            else:
+                for p in [b["payload"]]:
+                    out += p
+                    pad = (16 - len(out) % 16) % 16
+                    out += b"\x00" * pad
+        return bytes(out)
+
+    from terrain_learning.export.tslm import FILE_HEADER, MAGIC, _align16
+    payload16 = np.arange(4, dtype="<f4").tobytes()
+    def write_mal(name, raw):
+        (mal_dir / name).write_bytes(raw)
+        return "malformed/" + name
+
+    # compute a valid file to derive data_start for offset tests
+    valid_manifest = json.dumps({"format": "TSLM", "format_version": 1, "kind": "test",
+                                 "bounds_min": [0, 0, 0], "bounds_max": [1, 1, 1], "blocks": []}).encode()
+    # easiest: build valid raw then mutate manifest? We'll build via helper and inspect
+    valid_blocks = [{"name": "a", "payload": payload16}, {"name": "b", "payload": payload16}]
+    b1 = {"name": "a", "payload": payload16}
+    b2 = {"name": "b", "payload": payload16}
+    b2dup = {"name": "b", "payload": payload16}
+    manifest_files = []
+    def sha_of(p):
+        return hashlib.sha256(p).hexdigest()
+    # derive data_start for one-block valid manifest by calling build_raw-like loop
+    tmp_manifest = {"format": "TSLM", "format_version": 1, "kind": "test",
+                    "bounds_min": [0, 0, 0], "bounds_max": [1, 1, 1],
+                    "checksums": {"algorithm": "SHA-256", "block_digests_included": True, "file_digest": "trailing_32_bytes"},
+                    "blocks": []}
+    fixed_offsets = []
+    for _ in range(12):
+        mb = json.dumps(tmp_manifest, indent=1).encode()
+        start = (24 + len(mb) + 15) & ~15
+        tmp_manifest["blocks"] = [{"name": "a", "dtype": "float32", "shape": [4], "offset": start,
+                                   "nbytes": 16, "sha256": sha_of(payload16)}]
+        if fixed_offsets and fixed_offsets[-1] == start:
+            break
+        fixed_offsets.append(start)
+    data_start = start
+
+    # 8a. valid control
+    raw_valid = bytearray()
+    mb = json.dumps({**tmp_manifest, "blocks": [{"name": "a", "dtype": "float32", "shape": [4],
+                                                   "offset": data_start, "nbytes": 16,
+                                                   "sha256": sha_of(payload16)}]}, indent=1).encode()
+    # rebuild with final manifest length fixed point to guarantee offset consistency
+    ctrl = {"format": "TSLM", "format_version": 1, "kind": "test", "bounds_min": [0, 0, 0], "bounds_max": [1, 1, 1],
+            "checksums": {"algorithm": "SHA-256", "block_digests_included": True, "file_digest": "trailing_32_bytes"},
+            "blocks": []}
+    ds = 0
+    for _ in range(12):
+        mb = json.dumps(ctrl, indent=1).encode()
+        ns = _align16(24 + len(mb))
+        ctrl["blocks"] = [{"name": "a", "dtype": "float32", "shape": [4], "offset": ns, "nbytes": 16,
+                           "sha256": sha_of(payload16)}]
+        if ns == ds:
+            break
+        ds = ns
+    mb = json.dumps(ctrl, indent=1).encode()
+    data_start = _align16(24 + len(mb))
+    out = bytearray(FILE_HEADER.pack(MAGIC, 1, 0, len(mb), int(time.time()))) + mb
+    out += b"\x00" * (data_start - len(out)) + payload16
+    pad = (16 - len(out) % 16) % 16
+    out += b"\x00" * pad
+    good_raw = bytes(out) + hashlib.sha256(bytes(out)).digest()
+    (mal_dir / "valid_control.tslm").write_bytes(good_raw)
+
+    def finalize(manifest_obj, payload_blocks, *, header_version=1, mutate_raw=None, flip_digest=False):
+        mb = json.dumps(manifest_obj, indent=1).encode()
+        ds = _align16(24 + len(mb))
+        # manifest offsets must match final bytes; caller supplies offsets already
+        arr = bytearray(FILE_HEADER.pack(MAGIC, header_version, 0, len(mb), int(time.time()))) + mb
+        arr += b"\x00" * (ds - len(arr))
+        for p in payload_blocks:
+            arr += p
+            arr += b"\x00" * ((16 - len(arr) % 16) % 16)
+        if mutate_raw:
+            arr = mutate_raw(arr)
+        digest = hashlib.sha256(bytes(arr)).digest()
+        if flip_digest:
+            digest = bytes([digest[0] ^ 0xFF]) + digest[1:]
+        return bytes(arr) + digest
+
+    # helper to build a manifest fixed point for descriptors
+    def craft(descriptors_fn, payload_blocks, **kw):
+        m = {"format": "TSLM", "format_version": 1, "kind": "test",
+             "bounds_min": [0, 0, 0], "bounds_max": [1, 1, 1],
+             "checksums": {"algorithm": "SHA-256", "block_digests_included": True, "file_digest": "trailing_32_bytes"},
+             "blocks": []}
+        last = None
+        for _ in range(15):
+            mb = json.dumps(m, indent=1).encode()
+            ds = _align16(24 + len(mb))
+            m["blocks"] = descriptors_fn(ds)
+            if ds == last:
+                break
+            last = ds
+        return finalize(m, payload_blocks, **kw)
+
+    malformed = []
+    # overlap: two block descriptors point at same offset with same payload
+    malformed.append(write_mal("overlap.tslm", craft(lambda ds: [
+        {"name": "a", "dtype": "float32", "shape": [4], "offset": ds, "nbytes": 16, "sha256": sha_of(payload16)},
+        {"name": "b", "dtype": "float32", "shape": [4], "offset": ds, "nbytes": 16, "sha256": sha_of(payload16)},
+    ], [payload16])))
+    # duplicate block name at two offsets
+    payload16b = np.array([5, 6, 7, 8], dtype="<f4").tobytes()
+    malformed.append(write_mal("duplicate_name.tslm", craft(lambda ds: [
+        {"name": "a", "dtype": "float32", "shape": [4], "offset": ds, "nbytes": 16, "sha256": sha_of(payload16)},
+        {"name": "a", "dtype": "float32", "shape": [4], "offset": ds + 16, "nbytes": 16, "sha256": sha_of(payload16b)},
+    ], [payload16, payload16b])))
+    # offset inside manifest (before data start)
+    malformed.append(write_mal("offset_in_manifest.tslm", craft(lambda ds: [
+        {"name": "a", "dtype": "float32", "shape": [4], "offset": 32, "nbytes": 16, "sha256": sha_of(payload16)},
+    ], [payload16])))
+    # zero shape dimension
+    malformed.append(write_mal("zero_shape.tslm", craft(lambda ds: [
+        {"name": "a", "dtype": "float32", "shape": [0, 4], "offset": ds, "nbytes": 0, "sha256": sha_of(b"")},
+    ], [b""])))
+    # huge shape product / overflow
+    malformed.append(write_mal("huge_shape.tslm", craft(lambda ds: [
+        {"name": "a", "dtype": "float32", "shape": [100000, 100000, 100000], "offset": ds, "nbytes": 16,
+         "sha256": sha_of(payload16)},
+    ], [payload16])))
+    # shape/nbytes mismatch
+    malformed.append(write_mal("shape_mismatch.tslm", craft(lambda ds: [
+        {"name": "a", "dtype": "float32", "shape": [2], "offset": ds, "nbytes": 16, "sha256": sha_of(payload16)},
+    ], [payload16])))
+    # unknown dtype
+    malformed.append(write_mal("unknown_dtype.tslm", craft(lambda ds: [
+        {"name": "a", "dtype": "float64", "shape": [2], "offset": ds, "nbytes": 16, "sha256": sha_of(payload16)},
+    ], [payload16])))
+    # bad manifest version
+    def _badfmt(m):
+        m["format_version"] = 2
+    m_badfmt = {"format": "TSLM", "format_version": 2, "kind": "test", "bounds_min": [0, 0, 0], "bounds_max": [1, 1, 1],
+                "checksums": {"algorithm": "SHA-256"}, "blocks": []}
+    last = None
+    for _ in range(15):
+        mb = json.dumps(m_badfmt, indent=1).encode(); ds = _align16(24 + len(mb))
+        m_badfmt["blocks"] = [{"name": "a", "dtype": "float32", "shape": [4], "offset": ds, "nbytes": 16,
+                               "sha256": sha_of(payload16)}]
+        if ds == last: break
+        last = ds
+    malformed.append(write_mal("bad_manifest_version.tslm", finalize(m_badfmt, [payload16])))
+    # trailing digest flip
+    malformed.append(write_mal("bad_digest.tslm", craft(lambda ds: [
+        {"name": "a", "dtype": "float32", "shape": [4], "offset": ds, "nbytes": 16, "sha256": sha_of(payload16)},
+    ], [payload16], flip_digest=True)))
+    # truncated file
+    good = (mal_dir / "valid_control.tslm").read_bytes()
+    malformed.append(write_mal("truncated.tslm", good[:len(good) // 2]))
+    # unsupported file header version
+    malformed.append(write_mal("bad_header_version.tslm", craft(lambda ds: [
+        {"name": "a", "dtype": "float32", "shape": [4], "offset": ds, "nbytes": 16, "sha256": sha_of(payload16)},
+    ], [payload16], header_version=9)))
+    fixtures["malformed_tslm"] = malformed
+    # also make a malformed file where payload digest is wrong
+    def wrong_block_digest(ds):
+        return [{"name": "a", "dtype": "float32", "shape": [4], "offset": ds, "nbytes": 16,
+                 "sha256": "0" * 64}]
+    malformed.append(write_mal("bad_block_digest.tslm", craft(wrong_block_digest, [payload16])))
+    fixtures["malformed_tslm"] = malformed
+
     (OUT / "fixtures.json").write_text(json.dumps(fixtures, indent=1))
     print(f"fixtures written to {OUT}: neural, hash, symbolic ({len(g.nodes)} nodes), hybrid, ill-conditioned (L={L:.2f}, naive misses={misses}/{len(rays)})")
     return 0

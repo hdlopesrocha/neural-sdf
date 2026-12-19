@@ -30,6 +30,11 @@ from ..datasets.field_types import APPROXIMATE_SDF, model_distance_validity_meta
 MAGIC = b"TSLM"
 FORMAT_VERSION = 1
 FILE_HEADER = struct.Struct("<4sIIIQ")  # 24 bytes
+BLOCK_DTYPES = {"float32": ("<f4", 4), "int32": ("<i4", 4), "uint8": ("u1", 1)}
+MAX_MANIFEST_BYTES = 64 * 1024 * 1024
+MAX_BLOCKS = 4096
+MAX_BLOCK_BYTES = 1024 * 1024 * 1024
+MAX_SHAPE_DIMS = 8
 
 
 def _align16(n: int) -> int:
@@ -77,15 +82,27 @@ def write_tslm(path: str | Path, manifest: dict[str, Any], blocks: list[tuple[st
     created = int(manifest.get("created_unix", time.time()))
     manifest["created_unix"] = created
     manifest["blocks"] = []
+    # Checksum metadata is fixed before serialisation (the trailing 32-byte
+    # digest cannot be embedded in the bytes it hashes; it is declared here).
+    manifest["checksums"] = {
+        "algorithm": "SHA-256",
+        "block_digests_included": True,
+        "per_block_digest_field": "blocks[].sha256",
+        "file_digest": "trailing_32_bytes",
+    }
     data_start = 0
     # Iterate layout to a fixed point: block offsets depend on the manifest
     # length (which contains the offsets).
     for _ in range(10):
         manifest_bytes = json.dumps(manifest, indent=1).encode("utf-8")
+        if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+            raise ValueError("TSLM manifest exceeds maximum size")
         new_start = _align16(FILE_HEADER.size + len(manifest_bytes))
         off = new_start
         descr = []
         for e in entries:
+            if e["nbytes"] > MAX_BLOCK_BYTES:
+                raise ValueError(f"TSLM block exceeds maximum size: {e['name']}")
             descr.append({
                 "name": e["name"], "dtype": e["dtype"], "shape": e["shape"],
                 "offset": off, "nbytes": e["nbytes"], "sha256": _sha256(e["payload"]),
@@ -110,7 +127,6 @@ def write_tslm(path: str | Path, manifest: dict[str, Any], blocks: list[tuple[st
         out += b"\x00" * (_align16(len(out)) - len(out))
     digest = hashlib.sha256(bytes(out)).digest()
     out += digest
-    manifest["checksums"] = {"file_sha256": digest.hex(), "algorithm": "SHA-256 over all bytes before the trailing digest"}
     p.write_bytes(bytes(out))
     return p
 
@@ -124,21 +140,100 @@ def read_tslm_raw(path: str | Path, verify: bool = True) -> tuple[dict[str, Any]
         raise ValueError("bad TSLM magic")
     if version != FORMAT_VERSION:
         raise ValueError(f"unsupported TSLM version {version}")
+    end = len(raw) - 32
+    if header_len <= 0 or header_len > MAX_MANIFEST_BYTES or FILE_HEADER.size + header_len > end:
+        raise ValueError("invalid TSLM manifest length")
     if verify:
         if hashlib.sha256(raw[:-32]).digest() != raw[-32:]:
             raise ValueError("TSLM file checksum mismatch")
-    manifest = json.loads(raw[FILE_HEADER.size:FILE_HEADER.size + header_len].decode("utf-8"))
+    try:
+        manifest = json.loads(raw[FILE_HEADER.size:FILE_HEADER.size + header_len].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid TSLM manifest JSON: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError("TSLM manifest must be a JSON object")
+    if manifest.get("format") != "TSLM":
+        raise ValueError("manifest.format must be TSLM")
+    if int(manifest.get("format_version", -1)) != FORMAT_VERSION:
+        raise ValueError("manifest.format_version mismatch")
+    cks = manifest.get("checksums")
+    if cks is not None:
+        if not isinstance(cks, dict):
+            raise ValueError("manifest.checksums must be an object")
+        if cks.get("algorithm") not in (None, "SHA-256"):
+            raise ValueError("unsupported manifest checksum algorithm")
+    bounds_min = manifest.get("bounds_min")
+    bounds_max = manifest.get("bounds_max")
+    if bounds_min is not None or bounds_max is not None:
+        if not (isinstance(bounds_min, list) and isinstance(bounds_max, list) and len(bounds_min) == 3 and len(bounds_max) == 3):
+            raise ValueError("manifest bounds_min/bounds_max must be 3-vectors")
+        try:
+            bmin = [float(v) for v in bounds_min]
+            bmax = [float(v) for v in bounds_max]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("manifest bounds must be numeric") from exc
+        if not all(np.isfinite(v) for v in bmin + bmax) or not all(b > a for a, b in zip(bmin, bmax)):
+            raise ValueError("manifest bounds are invalid")
+    blocks_json = manifest.get("blocks", [])
+    if not isinstance(blocks_json, list):
+        raise ValueError("manifest.blocks must be an array")
+    if len(blocks_json) > MAX_BLOCKS:
+        raise ValueError("manifest.blocks exceeds maximum count")
+    data_start = _align16(FILE_HEADER.size + header_len)
     blocks: dict[str, np.ndarray] = {}
-    end = len(raw) - 32
-    for b in manifest.get("blocks", []):
-        off = int(b["offset"]); n = int(b["nbytes"])
-        if off % 16 != 0 or off < FILE_HEADER.size + header_len or off + n > end:
-            raise ValueError(f"invalid block layout for {b.get('name')}")
+    names: set[str] = set()
+    intervals: list[tuple[int, int, str]] = []
+    for b in blocks_json:
+        if not isinstance(b, dict):
+            raise ValueError("block descriptor must be an object")
+        name = b.get("name")
+        if not isinstance(name, str) or not name:
+            raise ValueError("block with empty or invalid name")
+        if name in names:
+            raise ValueError(f"duplicate block name: {name}")
+        names.add(name)
+        dtype = b.get("dtype")
+        if dtype not in BLOCK_DTYPES:
+            raise ValueError(f"unsupported block dtype: {dtype}")
+        np_dtype, elem_size = BLOCK_DTYPES[dtype]
+        try:
+            off = int(b["offset"])
+            n = int(b["nbytes"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"block offset/nbytes invalid: {name}") from exc
+        if off < data_start or off % 16 != 0 or n < 0:
+            raise ValueError(f"invalid block layout for {name}")
+        if n > MAX_BLOCK_BYTES:
+            raise ValueError(f"block exceeds maximum size: {name}")
+        if off + n > end:
+            raise ValueError(f"block out of bounds: {name}")
+        shape = b.get("shape")
+        if not isinstance(shape, list) or len(shape) > MAX_SHAPE_DIMS:
+            raise ValueError(f"block shape must be an array: {name}")
+        count = 1
+        for d in shape:
+            if isinstance(d, bool) or not isinstance(d, int) or d <= 0:
+                raise ValueError(f"block shape must contain positive integers: {name}")
+            count *= d
+            if count * elem_size > MAX_BLOCK_BYTES:
+                raise ValueError(f"block shape product too large: {name}")
+        if count * elem_size != n:
+            raise ValueError(f"block shape/size mismatch: {name}")
         payload = raw[off:off + n]
-        if verify and _sha256(payload) != b["sha256"]:
-            raise ValueError(f"block checksum mismatch: {b.get('name')}")
-        dt = {"float32": "<f4", "int32": "<i4", "uint8": "u1"}[b["dtype"]]
-        blocks[b["name"]] = np.frombuffer(payload, dtype=dt).reshape(b["shape"]).copy()
+        digest = b.get("sha256")
+        if not isinstance(digest, str):
+            raise ValueError(f"block missing sha256: {name}")
+        if verify and _sha256(payload) != digest:
+            raise ValueError(f"block checksum mismatch: {name}")
+        intervals.append((off, off + n, name))
+        blocks[name] = np.frombuffer(payload, dtype=np_dtype).reshape(shape).copy()
+    # strictly non-overlapping block payloads
+    intervals.sort()
+    for i in range(1, len(intervals)):
+        prev_off, prev_end, prev_name = intervals[i - 1]
+        cur_off, cur_end, cur_name = intervals[i]
+        if cur_off < prev_end:
+            raise ValueError(f"overlapping blocks: {prev_name} and {cur_name}")
     return manifest, blocks
 
 

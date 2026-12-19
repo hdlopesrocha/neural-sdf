@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <cstdlib>
 #include <fstream>
 
@@ -496,6 +497,10 @@ bool VulkanInference::evaluate(const Model& model, const Vec3f* pointsLocal, siz
     }
     if (!supports(model, error)) return false;
     if (count == 0) return true;
+    if (pointsLocal == nullptr) {
+        if (error) *error = "null point buffer with non-zero count";
+        return false;
+    }
 #if !defined(TSL_HAVE_VULKAN)
     if (error) *error = "built without Vulkan";
     return false;
@@ -536,7 +541,8 @@ bool VulkanInference::evaluate(const Model& model, const Vec3f* pointsLocal, siz
         layerDesc.push_back(bOff);
     }
     if (weights.size() * sizeof(float) > impl_->maxStorageRange ||
-        count * 16 > impl_->maxStorageRange || count * sizeof(float) > impl_->maxStorageRange) {
+        count > impl_->maxStorageRange / 16 || count > impl_->maxStorageRange / sizeof(float) ||
+        count > static_cast<size_t>(std::numeric_limits<uint32_t>::max())) {
         return fail("model or batch exceeds maxStorageBufferRange on this device");
     }
     if (!impl_->createHostBuffer(impl_->weightsBuf, weights.size() * sizeof(float), error)) return false;
