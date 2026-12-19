@@ -1,0 +1,1160 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=1.9cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.4em}
+\setlist[enumerate]{leftmargin=1.7em}
+\title{Neural SDF --- Deep Technical Audit, Mathematical Improvements\\ and Evolutionary Architecture\\\large Phase 1 audit report (documentation only)}
+\author{neural-sdf project}
+\date{19 December 2026}
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Scope, status and method}
+
+This document is the Phase~1 audit required before any implementation change.
+It was produced by reading the actual repository source, tests, configuration
+and recorded benchmark artefacts at commit \code{21b4bd2} (remote
+\code{git@github.com:hdlopesrocha/neural-sdf.git}, branch \code{main}).  No
+source file, test, dataset, build file or configuration was modified while
+producing this report.  The only repository change in this phase is this
+\LaTeX{} document (and its compiled PDF).
+
+The repository has no \fpath{AGENTS.md}, \fpath{CLAUDE.md}, or
+\fpath{CONTRIBUTING.md}; no additional project instructions were present.
+The working tree was clean before the audit.  The previous recorded test run
+in \fpath{results/test_summary.json} reports 386 C++ checks (0 failures,
+0 skips) and 49 Python tests (0 failures, 0 skips); those results are the
+baseline against which regressions will be checked.
+
+\paragraph{Status labels used throughout.}
+\begin{description}[leftmargin=1.8em,style=nextline]
+\item[EXISTS] implemented, wired into training/evaluation/runtime and covered
+  by at least one test.
+\item[PARTIAL] some code exists but does not meet the requirement, lacks
+  validation or is disconnected from the main pipeline.
+\item[PROPOSED] design introduced in this report; \emph{not} implemented and
+  not claimed as complete.
+\item[REPRODUCED] a problem observed by running existing code or by a
+  read-only probe script during this audit.
+\item[INFERRED] a problem deduced from source/mathematical inspection that
+  has not yet been isolated by a dedicated regression test.
+\end{description}
+
+\section{Executive summary}
+
+The repository is a working research prototype with a substantial and
+well-structured base: a NumPy reverse-mode autodiff engine with forward-mode
+spatial dual tensors, deterministic neural training, a typed SDF graph grammar
+with fitting and macro discovery, a hybrid base+residual model, an NSGA-II
+evolution engine with Pareto archive and checkpoints, voxel topology and
+persistent homology, a neural octree and LoD ladder, TSLM export/reference
+evaluation with SHA-256, a C++20 runtime with conservative raymarching, a
+Vulkan compute backend, an adaptive-detail landscape renderer and a hard test
+suite.  However, the audit found that several requirements of a robust
+geological SDF framework are met only partially or not at all.
+
+The most important verified findings are:
+\begin{enumerate}
+\item \textbf{Mislabelled approximate fields (REPRODUCED).} The simulated cave
+  ground truth labels every sample \code{exact_sdf}, although the cave field is
+  an analytic union of an approximate ellipsoid formula and tapered
+  capsules (variable endpoint radius) that are not exact Euclidean distances.
+  A numerical probe against a surface cloud on a $3{:}1{:}1$ ellipsoid showed
+  up to $0.97$\,m error for the cave ellipsoid formula (grid-cloud reference
+  limited by its own discretisation); the error is documented in the grammar
+  for similar formulas but not in the cave generator.
+\item \textbf{No propagated field classification (REPRODUCED).} \code{SampleSet}
+  carries \code{target_type} strings but no canonical
+  \code{EXACT_SDF}/\code{APPROXIMATE_SDF}/\code{IMPLICIT_FIELD}/\code{UNKNOWN_DISTANCE_FIELD}
+  classification; \code{target_type} is not exported in TSLM manifests, and the
+  Eikonal loss ignores target type completely.
+\item \textbf{Eikonal semantics are field-agnostic (INFERRED, code inspection).}
+  \code{compute_losses} always penalises $(\lVert\nabla D\rVert-1)^2$ weighted
+  only by a pre-computed per-sample weight, with no distinction between exact
+  and approximate or implicit targets, no surface/curvature/uncertainty
+  weighting beyond the static array, and no guard against improving gradient
+  norm while degrading the surface.
+\item \textbf{Lipschitz validity and SDF validity are conflated in metadata
+  (REPRODUCED/INFERRED).} The neural analytic bound is a valid conservative
+  upper bound (with a $\sqrt{2}$ looseness in the Fourier term) but the manifest
+  has no separate fields for distance-field validity, Eikonal error, surface
+  error, gradient/normal accuracy, numerical uncertainty or bound-validation
+  method.  A valid Lipschitz bound is not evidence of unit-gradient correctness.
+\item \textbf{Octree empty-space certification is absent and interior features
+  can be missed (INFERRED; boundary probe REPRODUCED for same-sign corners).}
+  \code{NeuralOctree.build_adaptive} uses corner trilinear error at $2^3$
+  probes only, never applies a Lipschitz certificate, never marks uncertain
+  cells and has no feature-aware or uncertainty-driven refinement.  A small
+  structure between the eight corners and the eight probe locations is not
+  sampled; the node record fields \code{uncertainty}, \code{sample_count},
+  \code{lipschitz}, \code{semantic} exist in TSLO but are never populated.
+\item \textbf{Deduplication is quadratic and has no descriptors or sharing
+  transforms (INFERRED).} Both \code{python/terrain_learning/lod/octree.py}
+  and \code{src/octree/NeuralOctree.cpp} scan a linear list of representatives
+  for every leaf ($O(N\cdot R)$), matching only exact corner values and a
+  $4^3$ interior stencil.  There are no canonical descriptors, hash buckets,
+  translation/rotation/scale handling, shared instance transforms or quality
+  reporting.  Macro discovery in \code{grammar/discovery.py} is
+  value-preserving subgraph replacement, not geometric component reuse.
+\item \textbf{TSLM integrity checks are incomplete (REPRODUCED).}
+  \begin{itemize}
+  \item \code{write_tslm} computes the blocks and writes the file before
+    assigning \code{manifest["checksums"]}; the embedded manifest therefore
+    carries an empty or absent \code{checksums} object (read-back from a fresh
+    file returns \code{None} in the probe, \code{{}} for model exports).
+  \item Two blocks with overlapping payloads at the same offset are accepted
+    by both \code{read_tslm_raw} and the C++ \code{loadTslmFile} (probe file
+    with blocks \code{a} and \code{b} both at the same aligned offset loaded
+    successfully in both implementations).
+  \item Python does not validate \code{format}/\code{format_version}, packed
+    offsets against the padded manifest end, block overlap, shape products or
+    allocation limits; C++ does not check overlap or upper bounds on shape
+    product overflow, and permits offsets inside manifest padding.
+  \end{itemize}
+\item \textbf{Conservative marcher produces misleading verification flags
+  (INFERRED, source inspection).} In \code{ConservativeMarch.cpp},
+  \code{kMarchVerified} is set whenever \code{verifySurface == false} without
+  any bracket check, and the \code{|nextD| <= eps} acceptance path sets
+  \code{kMarchVerified} without calling the bracket check even when
+  \code{verifySurface == true}.  Non-finite field values are not handled and
+  can yield NaN trajectories.
+\item \textbf{Evolution and LoD cover only part of the requirement (INFERRED).
+  } Evolution genomes already describe graph structure, neural architecture,
+  residual and sampling, and operators mutate these; but fitness has only six
+  objectives, lacks volumetric/normal/feature/GPU/LoD-transition/generalisation/
+  uncertainty terms, has no progressive evaluation, and diversity is a count of
+  unique structure hashes.  LoD supports only a global model ladder; there is
+  no spatial LoD allocation, no semantic importance, no transition blending
+  or crack/hole test, and the transition metric is explicitly numerical.
+\item \textbf{Topology evaluation is single-resolution and not
+  geological-feature-specific.} \code{topology/metrics.py} evaluates one voxel
+  grid at a time; the evolution/LoD code supplies one
+  \code{12x6x12} grid.  River connectivity is a 2D cell comparison of a
+  derived water mask with an arbitrary 60\% coverage threshold.  Heightfield
+  references are used for terrain solids, which cannot represent caves,
+  overhangs or tunnels; the cave branch uses a volumetric reference, but its
+  semantics are air void = True'' while the shared topology helpers define
+  inside solid = True'' (a convention inversion that must be handled
+  explicitly in cave evaluation).
+\item \textbf{Benchmark methodology is weak.} Native timing loops use two
+  warm-up/measured passes of 256 points, report only a mean, have no median,
+  P95, throughput, memory or device-section metadata, and CPU/Vulkan tables
+  are sensitive to shared-GPU load (already noted in the reports).
+\end{enumerate}
+
+\section{Repository inventory and verified baseline}
+
+\subsection{Structure (EXISTS)}
+\begin{itemize}
+\item \fpath{python/terrain_learning/}: \code{autodiff/} (Tensor, nn,
+  Adam, Fourier/HashGrid/MLP with dual spatial derivatives);
+  \code{datasets/} (registry, raster, vector, mesh, pointcloud, prepare,
+  splits, groundtruth, cave); \code{models/} (NeuralSdf, SymbolicModel,
+  HybridModel); \code{training/} (Sampler, losses, Trainer, metrics, active);
+  \code{grammar/} (graph DAG, operators, evaluator, fit, library, discovery);
+  \code{evolution/} (genome, operators, NSGA-II/Pareto, engine);
+  \code{topology/} (voxel metrics, persistent homology);
+  \code{lod/} (NeuralOctree, LoD hierarchy/distillation);
+  \code{export/} (TSLM); \code{evaluation/} (experiment drivers);
+  \code{studio/} (offscreen renderer, CLI, dashboard, Qt hook).
+\item \fpath{src/}: C++20 \code{core} (JSON, SHA-256, config, hardware, math),
+  \code{data/Heightfield}, \code{geospatial/GdalWarp},
+  \code{geometry/VoxelTopology}, \code{grammar/SdfGraph},
+  \code{neural/NeuralSdf}, \code{runtime/} (ModelFormat, Model,
+  ConservativeMarch, OctreeBridge), \code{octree/NeuralOctree},
+  \code{vulkan/VulkanInference}, \code{tools/} (tsl-data, tsl-inspect,
+  tsl-run, tsl-render).
+\item \fpath{shaders/neural_sdf.comp}; \fpath{tests/python/} (7 test modules
+  + fixture generator); \fpath{tests/cpp/tsl_tests.cpp};
+  \fpath{configs/} (8 JSON configs); \fpath{scripts/};
+  \fpath{datasets/registry.json}, \fpath{datasets/splits.json};
+  \fpath{docs/} (6 prior reports + this audit); \fpath{renders/}.
+\item Recorded artifacts under git-ignored \fpath{results/benchmark_full/}
+  (baseline, grammar, hybrid, active, evolution, discovery, cave, LoD,
+  native/Vulkan, studio, unified comparison) and \fpath{results/test_summary.json}.
+\end{itemize}
+
+\subsection{Existing test coverage (EXISTS)}
+\begin{itemize}
+\item C++ (386 checks): JSON, SHA-256, TSLH load/checksum, TSLM
+  validation/parity (neural, hash, symbolic, single ridge segment, hybrid,
+  residual amplitude), tamper/truncated rejection, conservative march
+  (16/16 ill-conditioned rays recovered, naive misses all), voxel topology
+  known shapes, octree build/serialisation/dedup rejection, engine bridge
+  layout, Vulkan RADV+llvmpipe parity, optional GDAL warp.
+\item Python (49 tests): autodiff finite differences, Eikonal dual gradients,
+  deterministic training/checkpoint, registry/TSLH/splits, heightfield
+  taxonomy and analytic plane, conversion error, UTM/GDAL agreement, vector
+  masks, LAS/OBJ/PLY, mesh/voxel SDF, simulated cave provenance, grammar
+  primitives/operators/validation/fitting/discovery/library, TSLM roundtrips,
+  evolution dominance/NSGA-II/archive/engine pause-resume-failure, sampler,
+  distillation, octree dedup/unsafe rejection, topology/persistent homology,
+  studio and baseline experiment helpers, native parity if binaries exist.
+\item \textbf{Not covered:} field classification, Eikonal semantics by target
+  type, Lipschitz-vs-validity metadata, octree small internal structure/
+  empty-space certificates/multi-criteria refinement, multi-resolution
+  topology, feature-specific topology, progressive evolution evaluation,
+  representation-level diversity, descriptor/hash dedup, cross-transform
+  equivalence, LoD spatial allocation/transition continuity, malformed TSLM
+  overlap/offset/overflow cases, NaN conservative marching, benchmark
+  percentile methodology.
+\end{itemize}
+
+\subsection{Recorded baseline metrics used for before/after comparisons}
+From \fpath{results/benchmark_full/}: neural baseline validation-block weighted
+MAE $83.98$\,m, held-out block height MAE $116.46$\,m, analytic Lipschitz
+bound $10{,}835.7$, 10{,}945 parameters, 49.2\,KB; symbolic graph height MAE
+$107.69$\,m, 13 nodes, 75 parameters, 7.7\,KB; hybrid height MAE $108.60$\,m,
+6{,}460 parameters, 36.5\,KB; active learning uniform $101.85$\,m vs adaptive
+$103.39$\,m (negative result); evolution 3 generations $\times$ 6, archive 9,
+best validation wMAE $122.57$\,m; discovery one accepted macro, nodes
+$82\to58$, preservation difference $\sim4.5\times10^{-13}$\,m; LoD ladder
+non-monotonic and feature preservation failing for students (reported
+honestly); simulated cave compressed candidate lower sample MAE
+(2.454\,m vs 2.519\,m) but 23 components vs 1 and closed thin passage.
+
+\section{Requirement-by-requirement status matrix}
+
+\begin{longtable}{@{}L{4.6cm}L{2.1cm}L{8.4cm}@{}}
+\toprule
+Requirement & Status & Evidence / gap \\
+\midrule
+Autodiff, training, export & EXISTS & NumPy reverse+forward dual autodiff,
+Adam, cosine LR, checkpoints, TSLM writer/evaluator. \\
+Typed SDF grammar + fitting & EXISTS & 16 primitives/operators, validation,
+Adam fitting, macros, TSLM. \\
+Hybrid base+neural residual & EXISTS & Bounded residual, analytic bound sum. \\
+NSGA-II evolution + checkpoints & EXISTS/PARTIAL & Pareto, mutation,
+crossover, elite, restarts; objectives/representation gaps below. \\
+Evolution of representation (not only parameters) & PARTIAL & Genome has
+graph, neural config, residual, sampling, loss, macro refs; mutation covers
+graph ops and MLP/Fourier/residual/sampling; missing hash-grid mutation,
+spatial decomposition/hierarchical/LoD allocation, shared/local residual
+structure, feature-specific components. \\
+Multi-objective fitness (12 objectives) & PARTIAL & Only 6 objectives
+(\code{val_mae_m}, \code{topology_violations}, \code{graph_nodes},
+\code{serialized_kb}, \code{inference_us_per_point},
+\code{constraint_violations}); Pareto archive exists. \\
+Geological feature objectives & PARTIAL & Heightfield ridge/valley/peak and
+2D water masks in LoD feature evaluation; not in evolution fitness; no caves/
+tunnels/layers/cliffs objectives in evolution. \\
+Progressive evaluation & PROPOSED & Currently full validation on every
+candidate. \\
+Diversity & PARTIAL & Crowding distance + novelty distance and structure-hash
+count; no composition/spatial-behaviour diversity. \\
+Generalisation & PARTIAL & Held-out spatial block + 4 quadrant ledger inside
+training region; cross-region tests exist for baseline only. \\
+Field classification & PROPOSED & No 4-class enum; target\_type strings only. \\
+Lipschitz vs distance validity & PARTIAL & Separate \code{lipschitz}
+manifest object, but validity metadata missing. \\
+Field-aware Eikonal & PROPOSED & Loss is target-agnostic. \\
+Octree empty-space certificate & PROPOSED & Not implemented. \\
+Multi-criteria subdivision & PROPOSED & Only trilinear error at probes. \\
+Feature-aware sampling (octree/LoD) & PARTIAL & Feature-importance sampler
+exists for training batches; not for octree/LoD sampling. \\
+Multi-resolution topology & PROPOSED & Single resolution per call. \\
+Geological topology validators & PARTIAL & 2D river connectivity + water
+mask features; no cave/tunnel/lake connectivity suite beyond voxel stats. \\
+Reference representations & PARTIAL & Cave uses volumetric occupancy;
+terrain uses heightfield solid reference; water uses 2D derived masks. \\
+Descriptor/hash dedup & PROPOSED & Linear representative scan, corner
+match only (plus interior verification). \\
+Shared representations + instance transforms & PROPOSED & Leaf
+\code{rep_ref} shares identical signatures only; no transform instances. \\
+Compression quality report & PARTIAL & Node counts/sizes/preservation
+diff recorded; no per-component error/topology/instance table. \\
+Spatial LoD & PROPOSED & Global teacher/student ladder only. \\
+LoD transition continuity & PARTIAL & Numerical field/column difference only;
+explicitly no runtime transition. \\
+Runtime conservative march & EXISTS/PARTIAL & Validated-bound stepping,
+fallback, bisection; flag/NaN issues found. \\
+CPU/Vulkan compatibility matrix & PARTIAL & Code enforces Fourier MLP-only
+(Vulkan), host adds symbolic base for hybrid; no explicit documented matrix
+in repository docs. \\
+TSLM integrity & PARTIAL & SHA-256 enforcement; manifest checksum ordering
+and overlap/offset/overflow validation gaps. \\
+Benchmark methodology & PARTIAL & Some repeats/time breakdowns; no
+median/P95/throughput/memory systematic collection. \\
+Tests & EXISTS/PARTIAL & Strong baseline; new feature regression tests missing. \\
+\bottomrule
+\end{longtable}
+
+\section{SDF mathematical correctness audit}
+
+\subsection{Exact SDFs versus approximate implicit fields}
+
+Sign convention is consistent: negative inside the solid (below terrain or
+inside the closed cave air void interpretation for cave), zero on the surface,
+positive outside.  The repository defines target strings in
+\fpath{datasets/groundtruth.py}: \code{exact_sdf}, \code{approx_heightfield},
+\code{voxel_sdf}, \code{vertical_residual}, \code{unsigned_distance},
+\code{occupancy}, \code{missing}.  This is a useful data-provenance taxonomy
+but it is \emph{not} the required mathematical field classification and is
+not propagated to TSLM manifests or used by losses.
+
+\begin{table}[htbp]\centering\small
+\begin{tabularx}{\linewidth}{@{}L{3.4cm}L{2.6cm}Y@{}}
+\toprule
+Generator / primitive & True class & Mathematical notes \\
+\midrule
+\code{plane(n,offset)} & EXACT\_SDF & $n\cdot p-\text{offset}$; exact only when
+$\lVert n\rVert=1$ (validation allows arbitrary $n$ within $[-1,1]^3$;
+spec default is unit but a non-unit \code{n} silently produces a scaled
+field; graph Lipschitz bound uses $\lVert n\rVert$). \\
+\code{sphere} & EXACT\_SDF & $\lVert p-c\rVert-r$. \\
+\code{box}, \code{rounded_box}, \code{capsule}, \code{cylinder}, \code{torus}
+& EXACT\_SDF & Standard closed-form distances. \\
+\code{ellipsoid(center,radii)} & APPROXIMATE\_SDF & Implementation returns
+$(\lVert (p-c)/r\rVert-1)\min(r)$ (conservative lower bound; exact only for
+spheres).  The cave module uses a different formula
+$k_0(k_0-1)/k_1$ with $k_0=\lVert q/r\rVert$, $k_1=\lVert q/r^2\rVert$,
+which is also approximate (IQ-style bound, good near surface, unbounded
+relative error far away). \\
+\code{cone(a,b,ra,rb)} & APPROXIMATE\_SDF & Tapered capsule approximation
+(grammar spec \code{exact=False}), Lipschitz bound
+$1+|r_a-r_b|/\lVert b-a\rVert$. \\
+\code{capsule} with varying radii in \code{datasets/cave.py} &
+APPROXIMATE\_SDF & Cave \code{_capsule_sdf} linearly interpolates radius
+along the projected axis parameter $t$; this is the same tapered-capsule
+approximation as \code{cone}, not an exact Euclidean distance. \\
+\code{heightfield_patch}, \code{ridge_segment}, \code{valley_segment},
+\code{channel_segment} & APPROXIMATE\_SDF / IMPLICIT\_FIELD & Slope-scaled
+bilinear/slope formulas; cliff segment is max of half-space-like fields. \\
+\code{smooth_union/intersection/subtraction} & inherited & Smoothed
+polynomial CSG perturbs the distance profile near the blend region; exact
+if inputs exact? No: smooth min is not an exact SDF even for exact primitives
+(it only approximates the true offset surface), although the Lipschitz
+operator bound is conservative.  Hard CSG of exact SDFs need not be exact
+for all configurations (e.g.\ scaled coordinate transforms, non-uniform
+scaling are not supported). \\
+Heightfield \code{approx_sdf} & APPROXIMATE\_SDF & $(y-h)/\sqrt{1+\lVert\nabla h\rVert^2}$;
+exact only for a planar slope (verified analytically); general error measured
+by \code{heightfield_conversion_error}. \\
+\code{voxel_sdf} & APPROXIMATE\_SDF & Signed distance to voxel
+boundary/occupancy centres; limited to \code{max_distance_cells} and grid
+resolution. \\
+Mesh surface samples & EXACT surface / inherited field & Surface samples
+carry target zero and mesh normals; volume targets use \code{voxel_sdf}.
+The mix is stored only in \code{target_type}. \\
+Simulated cave union & APPROXIMATE\_SDF & Current labels say
+\code{exact_sdf} (bug); actual field is analytic min-union of approximate
+ellipsoid and tapered capsule terms.  The union of exact SDFs via min is
+itself only an approximate SDF near concave creases; this is not noted. \\
+OSM water masks & derived 2D context & Not a volumetric field at all: cells
+mark horizontal water/river corridors with inferred widths; depth and water
+surface are unobserved. \\
+\bottomrule
+\end{tabularx}
+\caption{Field classification audit of every source of signed targets.}
+\end{table}
+
+\paragraph{Reproduced probe.} Direct evaluation of
+\code{simulated_cave_ground_truth} shows \code{set(target_type) ==
+\{'exact_sdf'\}} while \code{default_cave_primitives()} contains nine tapered
+capsules and two ellipsoids (all approximate).  On a $3{:}1{:}1$ ellipsoid
+with 4000 sample surface points the cave formula deviated from the cloud
+distance by up to $0.97$\,m (cloud discretisation included); the grammar-style
+conservative formula deviated by up to $1.16$\,m.  These values are a
+calibration of approximation magnitude, not a worst-case proof; the audit
+therefore requires documenting error estimates/bounds where available and never
+silently treating these fields as exact Euclidean distances.
+
+\paragraph{Required field classes (PROPOSED).}
+\begin{description}[leftmargin=1.8em,style=nextline]
+\item[EXACT\_SDF] The field equals the signed Euclidean distance to the
+  zero set (for the represented solid) everywhere in the domain of interest.
+\item[APPROXIMATE\_SDF] A signed scalar whose zero set is intended to match
+  the surface and whose magnitude approximates distance; may satisfy a
+  conservative Lipschitz bound; not exact.  Approximation formula and error
+  estimate/bound must be documented.
+\item[IMPLICIT\_FIELD] A scalar with reliable sign/zero set but no distance
+  semantics (e.g.\ vertical residual, snow/water indicator, arbitrary scalar
+  height comparison).
+\item[UNKNOWN\_DISTANCE\_FIELD] sign/magnitude provenance not established or
+  not validated (e.g.\ loaded external voxel grids without calibration).
+\end{description}
+
+\paragraph{Propagation design (PROPOSED).}  A single module (for example
+\fpath{datasets/field_types.py}) would define the enum, ordered mapping tables
+and helpers; \code{SampleSet} would gain an optional \code{field_class}
+array (automatically inferred for legacy NPZ files from \code{target_type} for
+backward compatibility) and \code{metadata["field_classification"]};
+\code{heightfield_ground_truth} would store the slope-scaled formula and
+measured conversion error range; the cave generator would use a new
+\code{approx_sdf} target type (weight 1.0) and per-primitive class metadata;
+mesh ground truth would mark surface samples as exact-surface/zero with
+\code{field_class} taken from the underlying volume field; TSLM manifests
+would carry \code{field_classification} (map of target classes + notes +
+approximation\_error\_m fields) under a new optional metadata object without
+changing file layout or version.  Existing files without the key remain valid.
+
+\subsection{Lipschitz validity is not distance-field validity}
+
+The neural analytic bound \code{NeuralSdf.analytic_lipschitz_bound} bounds
+the gradient norm in $q$-space and converts to metres by dividing by the
+smallest half-extent.  The audit verified each factor:
+\begin{itemize}
+\item Fourier encoding: for $W\in\mathbb{R}^{3L\times 3}$ and features
+  $[\sin(Wq),\cos(Wq)]$, $\lVert \partial f/\partial q\rVert
+  = \sqrt{\sum_j \lVert w_j\rVert^2}$ exactly; the code uses
+  $\sqrt{2\sum_j\lVert w_j\rVert^2}$, which is a valid but $\sqrt{2}$-loose
+  bound (INFERRED, safe direction).  The raw input term adds $1$.
+\item Hash grid: trilinear interpolation derivative per axis is bounded by
+  $2\cdot\mathrm{res}\cdot\max_i\lVert f_i\rVert$; summing over levels and
+  axes yields $2\sqrt{3}\,(\sum_l \mathrm{res}_l)\max_i\lVert f_i\rVert$,
+  which is conservative (code matches this).
+\item MLP: product of exact spectral norms and activation Lipschitz constants
+  (SiLU max derivative $\approx1.0998$, code uses $1.1000001$; sigmoid
+  $0.25$, tanh/sine/relu/softplus $1$).  Bounded tanh residual output and
+  residual amplitude scaling do not increase the bound.
+\item Physical metric conversion divides by $\min$ half-extent, conservative.
+  The runtime multiplies a validated value by $1.001$ for float32 rounding;
+  Python reference evaluator does not, so the manifest value itself is the
+  exact-arithmetic bound and runtime steps are conservatively padded.
+\end{itemize}
+The graph operator bound (\code{grammar/operators.py::lipschitz_bound}) is
+conservative for exact primitives and operator rules (smooth CSG max bound,
+transform/scaling/rotation unchanged, bounded deformation product factor,
+repeat unchanged) but terrain primitives are approximate, which is why
+symbolic/hybrid exports mark \code{guaranteed: false}.  Cave primitives are
+not in the grammar; the cave field has no Lipschitz metadata at all.
+
+However, all of these are \emph{upper bounds on gradient norm}.  A field can
+satisfy a valid Lipschitz bound while having the wrong distance profile
+(e.g.\ $D=0.2d_{\text{true}}$ has Lipschitz $0.2$ and correct zero set but
+is not a valid SDF), wrong normals, or inconsistent sign away from the
+surface.  The manifest currently has only:
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}L{3.0cm}L{3.6cm}Y@{}}
+\toprule
+Metadata & Current content & Gap \\
+\midrule
+\code{lipschitz} & type, value, method, guaranteed, optional components/note &
+mixes Lipschitz upper bound with claims about field validity; no safety
+margin or bound-validation experiment record. \\
+\code{uncertainty} & type empirical'', value null, guaranteed false &
+not populated by training/benchmarks. \\
+\code{error_metadata} & validated\_error\_bound\_m = null & no surface
+error, Eikonal error, normal error, distance-profile error or validation
+method fields. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Proposed separated metadata (PROPOSED).}  Extend the manifest
+(non-breaking keys) with:
+\begin{itemize}
+\item \code{field_classification}: per source/region class, formula,
+  approximation notes, estimated/bounded error.
+\item \code{lipschitz}: keep bound fields, add \code{validity} (e.g.\
+  \code{validated_analytic_upper_bound} versus \code{unvalidated}),
+  \code{safety\_factor}, \code{numerical\_margin}.
+\item \code{distance\_validity}: \code{is\_exact\_sdf}, \code{eikonal\_error}
+  ($\mathrm{mean}((\lVert\nabla D\rVert-1)^2)$ and distribution on its
+  validation set), \code{surface\_error\_m}, \code{gradient\_error},
+  \code{normal\_angle\_deg}, \code{bound\_validation\_method} (analytic only /
+  sampled grid with resolution and sample count), \code{empirical\_uncertainty}
+  and separate \code{numerical\_uncertainty}.
+\item Update \code{Model} in C++ to expose these as parsed fields (read-only
+  accessors) without changing eval semantics; the conservative marcher keeps
+  using only \code{lipschitz.guaranteed}.
+\end{itemize}
+
+\subsection{Eikonal training semantics (PARTIAL / PROPOSED)}
+
+Current loss (\fpath{training/losses.py}):
+\begin{equation}
+\mathcal{L} = \lambda_{\mathrm{sdf}}\frac{\sum_i w_i (D_i-t_i)^2}{W}
++ \lambda_{\mathrm{eik}}\frac{\sum_i e_i(\lVert\nabla D_i\rVert-1)^2}{\sum_i e_i}
++ \lambda_{\mathrm{n}}\frac{\sum_i n_i(1-\cos\theta_i)}{\sum_i n_i}
++ \lambda_{\mathrm{amp}}\frac{\sum_i w_i (D_i/A)^2}{W}.
+\end{equation}
+Problems: (i) the unit-gradient target is applied equally to
+\code{approx_heightfield}, \code{voxel_sdf}, exact and implicit samples; a
+heightfield approximate field does not have unit gradient (for a planar slope
+the slope-scaled formula is exact, but real terrain gradients deviate); forcing
+unit gradient on approximate targets can trade surface accuracy for gradient
+magnitude.  (ii) There is no surface neighbourhood or curvature/uncertainty
+weighting beyond the static per-sample array.  (iii) Normal loss is skipped
+when all weights are zero, good, but \code{cos} gradients can be ill-defined if
+$\nabla D=0$ (epsilon stabilises sqrt).  (iv) Distillation in
+\code{lod/hierarchy.py} duplicates an ad-hoc loss with the same unconditional
+Eikonal term rather than using \code{compute_losses}, risking drift between
+training and distillation semantics.
+
+\paragraph{Proposed field-aware Eikonal (PROPOSED).}
+\begin{itemize}
+\item Add to \code{LossConfig}: \code{eikonal_mode} in
+  \{\code{auto}, \code{unit}, \code{off}\}, with backward-compatible default
+  \code{auto} meaning: apply unit-Eikonal only to samples whose field class is
+  \code{EXACT_SDF} (or explicitly flagged), multiply approximate-target
+  Eikonal by configurable \code{lambda_eikonal_approx} (default small, e.g.\
+  $0$ unless requested), and use a calibrated distance-consistency loss
+  $(\lVert\nabla D\rVert-\gamma)^2$ only if the approximate field's expected
+  slope scale $\gamma$ is documented.  Implicit/unknown fields receive no
+  Eikonal penalty.
+\item Propagate per-batch \code{field_class} (or target type code) through
+  \code{Sampler.Batch}; for legacy \code{Batch} construction without the
+  field, fall back to \code{target_type} lookup via indices and the SampleSet
+  (with \code{auto} semantics only when a SampleSet is present).
+\item Surface weighting: optional \code{eikonal_surface_band_m} weight
+  $w_{\mathrm{surf}}=\exp(-|t_i|/b)$ or $1/(1+(|t|/b)^2)$; optional
+  adaptive weight from residual $|D_i-t_i|$ and/or uncertainty; optional
+  curvature proxy from finite-difference gradient variation or local target
+  variance.  All weights configurable and recorded in the loss breakdown.
+\item Guard: report surface/SDF loss separately; acceptance test ensures
+  turning Eikonal on does not allow a solution with lower Eikonal loss but
+  materially worse surface MAE on a controlled planar/sphere fixture.
+\item Refactor LoD distillation and active-learning training paths to call
+  the shared loss helper (or a field-aware distillation helper) so semantics
+  cannot diverge.
+\end{itemize}
+
+\section{Adaptive octree and feature preservation audit}
+
+\subsection{Current algorithm (EXISTS/PARTIAL)}
+\code{python/terrain_learning/lod/octree.py::build_adaptive} evaluates the
+field at the 8 cube corners and at $P^3$ interior probes ($P=2$ default, at
+$1/3,2/3$ per axis), compares probes to trilinear corner interpolation, and
+splits if \code{max_err > error_threshold} while depth/budget allow.  It
+never uses a Lipschitz certificate, never evaluates sign uncertainty inside a
+cell with same-sign corners, never sets \code{semantic}, \code{uncertainty},
+\code{sample_count}, \code{lipschitz}, \code{center_value} is only stored in
+TSLO but not filled by the builder, and uses a single queue order (breadth
+first).  C++ \code{NeuralOctree.cpp} implements the same single-criterion
+split.\footnote{The C++ octree builder is not directly used by the Python LoD
+driver except through exported TSLO; parity between both builders is limited
+to format tests.}
+
+\paragraph{Verified failure mode.}  A cell whose corners and eight probes all
+see a positive constant field but which contains a small negative sphere
+between probes never raises interpolation error (probe error is zero) and is
+left as a leaf.  In a read-only probe, default \code{probes=2} with a small
+structure placed away from probe locations is not sampled by the criteria.
+This is exactly the same-sign corners, interior structure'' case required by
+the task.  Even with zero interior error, a conservative empty-space
+certificate would be the only proof that nothing can be inside.
+
+\subsection{Proposed certification and multi-criteria subdivision (PROPOSED)}
+
+For a leaf cell centred at $c$ with side $s$, maximum distance from the
+centre to any point is $r=\frac{\sqrt{3}}{2}s$ (for a cube).  Given a
+\emph{validated} Lipschitz constant $L$ (from \code{manifest.lipschitz.value}
+with \code{guaranteed == true}, plus the runtime numerical safety factor and an
+additional configurable margin $\eta>0$):
+\[
+|D(c)| > (1+\eta)\,L\,r \quad\Longrightarrow\quad
+D \text{ has no zero in the cell.}
+\]
+The certificate is only valid for a guaranteed upper bound; unvalidated
+symbolic/hybrid bounds or empirical uncertainty must never certify emptiness.
+Additionally we impose $D(c)$ computed at the cell centre; this requires one
+extra field sample (which can be cached in \code{center_value}).
+
+\paragraph{Cell state model (PROPOSED).}  Each cell receives an explicit
+status: \code{certified\_empty} (Lipschitz certificate holds),
+\code{surface\_containing} (sign change at corners/probes),
+\code{uncertain} (no valid bound or certificate unavailable, or criteria
+disagree), and \code{interior\_uniform} (all samples same sign and no
+certificate; must be sampled further until budget or a valid bound
+certifies).  Never infer empty'' from equal corner signs.
+
+\paragraph{Multi-criteria split rule (PROPOSED).}  A leaf is split when any
+independent criterion exceeds its threshold:
+\begin{enumerate}
+\item interpolation error (existing);
+\item surface-position error proxy from field values vs cell size and
+  estimated Lipschitz;
+\item gradient/normal variation across corners/probes (finite differences or
+  model gradient where available);
+\item curvature proxy / second differences;
+\item topological uncertainty: same-sign but uncertified cell, or sign-change
+  in probes not seen at corners, or multiple probe sign components;
+\item semantic/feature importance weight (configurable per feature type:
+  cave entrance, tunnel, arch, ridge, cliff, channel, water boundary);
+\item model empirical uncertainty (if available);
+\item Lipschitz certificate failure (uncertified same-sign cell).
+\end{enumerate}
+A priority score drives budget allocation rather than uniform resolution; the
+builder accepts callbacks/mask for feature importance and uncertainty and
+records the per-criterion reasons in node metadata.
+
+\paragraph{Feature-aware sampling (PROPOSED).}  Accept optional feature
+proposal points/masks (ridge lines, valley floors, river banks/lake shores,
+cave entrances/tunnel centreline proximity, cliff edges) and bias refinement
+priority toward cells intersecting those features; configurable
+\code{feature_importance} multipliers.  For caves these proposals come from
+the simulated primitive metadata; for terrain from the existing
+ridge/valley masks and water vectors (labelled derived context).
+
+\paragraph{Acceptance criteria.}
+\begin{itemize}
+\item Small internal sphere (radius $\ge$ cell/8) with same-sign corners is
+  either detected by refinement or explicitly marked \code{uncertain}, never
+  \code{certified\_empty}.
+\item Certified empty cells for a plane/sphere satisfy the inequality and
+  contain no zero-crossing in dense random sampling.
+\item Unvalidated model bounds never certify emptiness (negative test).
+\item Budget is spent more in high-curvature/feature/uncertain cells than in
+  flat interior cells at equal error threshold.
+\item TSLO roundtrip preserves new status/uncertainty/error/semantic fields
+  (existing layout fields are sufficient; flags/lod/semantic bits reused
+  without format break).
+\end{itemize}
+
+\section{Topology evaluation audit}
+
+\subsection{Current implementation (EXISTS/PARTIAL)}
+\code{topology/metrics.py} evaluates one 3D occupancy grid (from a field
+sampled at voxel centres) via \code{analyze_occupancy}: 6-connected solid
+components, 6-connected enclosed empty regions (cavities), Euler
+characteristic via unique voxel cells (V-E+F-C), tunnels =
+components+cavities$-$Euler.  Boundary convention pads empty background.
+\code{components_2d} and \code{river_connectivity} compare binary masks with
+recall/precision/IoU, component counts, per-component recall, a
+largest component fragments'' count and \code{connectivity_preserved} =
+recall$\ge$0.85 $\land$ fragments$\le$1 $\land$ component counts equal.
+Existing tests cover known voxel shapes, broken passage, torus H1, two
+spheres H0, and Python/C++ agreement.
+
+\subsection{Gaps}
+\begin{itemize}
+\item Single resolution per call; no coarse/medium/fine aggregation, no
+  resolution-sensitivity reporting, no convergence or persistence across
+  scales.  Evolution and LoD use one fixed sequence (default $12\times6\times12$).
+\item No geological-feature-specific topology suite: rivers use one 2D
+  connectivity heuristic with arbitrary thresholds; lakes only exist as a
+  cells mask; caves use voxel stats but cave occupancy semantics is air void
+  = True'' while shared metrics define inside solid = True'' (the cave
+  benchmark passes a field sign that yields void inside negative and solid
+  outside; results were interpreted on data-type specific terms but the helper
+  does not encode the semantic).  No ridge/valley/cliff topological
+  preservation metric beyond height tolerance fractions.
+\item Reference issue: terrain topology references are built from
+  heightfield-derived solids, which cannot represent overhangs, caves or
+  tunnels.  Simulated cave references are volumetric and explicitly labelled
+  simulated, which is appropriate, but real cave scans are absent.  OSM water
+  is a 2D derived mask (location/corridors); its code already notes no depth
+  or water surface, but \code{build_feature_reference} names its cells
+  \code{river_mask}/\code{lake_mask} and the critical-feature score treats
+  height error at those cells as water feature preservation; this must not be
+  described as validating volumetric river-channel topology.
+\end{itemize}
+
+\paragraph{Proposed multi-resolution and feature-specific evaluation
+(PROPOSED).}  Add a \code{MultiResolutionTopology} evaluator taking a field,
+bounds and a resolution ladder (e.g.\ coarse $12\times6\times12$, medium
+$32\times16\times32$, fine $64\times32\times64$ or scaled to aspect ratio and
+a cell budget) with adaptive shifting/refinement; report per-resolution
+metrics, stability/agreement flags, and confidence notes; cache coarse
+results for evolutionary screening.  Define feature validators:
+terrain (components/cavities/tunnels of solid, ridge/valley connectivity and
+cliff edge preservation), rivers (branching graph and connected components
+from the derived mask, clearly labelled 2D context), lakes (enclosed
+components at plausible flat water level if elevation evidence exists,
+otherwise explicitly unvalidated), caves (air-void connectivity, entrances,
+tunnels, chambers, thin passages using volumetric occupancy with explicit
+semantics parameter).  Cave topology must use the simulated volumetric
+reference or real scans, never a heightfield.
+
+\section{Evolutionary optimisation audit}
+
+\subsection{Existing (EXISTS/PARTIAL)}
+\code{Genome} already stores kind (\code{neural}, \code{symbolic},
+\code{hybrid}), optional graph dict, neural config (encoding, Fourier, hash,
+MLP), residual configuration, sampling, loss, training, LoD settings, seed,
+macro refs and mutation log — a strong basis for representation evolution.
+\code{operators.py} implements graph add/remove/replace primitive, operator
+kind swap, subtraction argument swap, smooth-$k$ perturbation, bounded
+deformation wrap, macro introduction, compatible subtree crossover, graft,
+and architectural mutation of MLP width/depth/activation, Fourier frequency
+count, residual amplitude, sampling mixture and loss weights.
+\code{engine.py} trains candidates, evaluates validation samples + topology,
+measures serialized size and inference time, rejects failed candidates without
+corrupting archive, uses NSGA-II selection with novelty bonus, stores named
+champions, checkpoint/resume with RNG state and regional ledger constraints.
+
+\subsection{Gaps relative to Phase~4 requirements}
+\begin{itemize}
+\item \textbf{Objectives:} only six; missing volumetric SDF error, normal
+  angle error, geological feature preservation, GPU inference cost, LoD
+  transition error, generalisation to unseen spatial regions, uncertainty.
+  Constraints are folded as a separate objective and violation list.
+\item \textbf{Genome coverage:} no explicit mutation of hash-grid
+  configuration, spatial decomposition/tiling, hierarchical LoD allocation,
+  local residual placement, shared component references or feature-specific
+  components.  The genome can carry them partly via generic neural configs,
+  but evaluator/runtime does not consume spatial/hierarchical representations.
+\item \textbf{Progressive evaluation:} every candidate is trained and fully
+  evaluated on validation samples, topology grid and volume timing.
+\item \textbf{Diversity:} \code{population_diversity} is the number of
+  unique \code{structure_hash} values; NSGA-II crowding distance and archive
+  novelty distance exist, but no explicit composition or spatial-behaviour
+  diversity, no maintenance of structure-diverse population slots, and no
+  anti-collapse test beyond seeds.
+\item \textbf{Generalisation:} validation uses the held-out block inside the
+  same region plus quadrant ledger; no external-region held-out fitness.
+  Cross-region zero-shot evaluation exists in baseline metrics but is poor;
+  using it in evolution would require honest multi-region splits and budget.
+\item \textbf{Feature-specific objectives:} heightfield ridge/valley/peak
+  preservation code exists in \code{lod/hierarchy.py} but is not reused in
+  evolution; cave/tunnel objectives only via global component/tunnel counts.
+\item \textbf{Reproducibility:} deterministic seeds are used for genome RNG
+  and training, but some graph discovery calls use Python's salted
+  \code{hash(key)} seed (process-dependent) and inference timing depends on
+  machine load; any fitness involving timing/uncertainty needs documented
+  nondeterminism or budgets.
+\end{itemize}
+
+\paragraph{Proposed extensions (PROPOSED).}  Extend \code{OBJECTIVE_NAMES}
+and genome/evaluation with optional objectives (volumetric error, normal
+error, geological feature score, LoD transition error, generalisation error,
+uncertainty, GPU cost) configured per run; add explicit genome fields for
+spatial decomposition/LoD allocation/shared references with validation and
+mutation/crossover operators; add a three-stage progressive evaluator (cheap
+subsample/low-res topology screening $\to$ medium geometry/topology $\to$
+full validation for finalists/archive) guaranteeing that screening only defers
+and never permanently discards candidates with rare fine-scale structures
+unless a discard criterion is documented and evaluated; add structure/
+composition/spatial-behaviour diversity metrics with tests; add held-out
+region evaluation hooks.  Acceptance: Pareto archive remains valid under
+configurable objective subsets; deterministic rerun identical with same seed
+and fixed evaluation budget; new tests for mutation validity, reproducibility,
+progressive evaluation consistency, diversity reporting.
+
+\section{Compression, discovery and deduplication audit}
+
+\subsection{Existing}
+\begin{itemize}
+\item \code{grammar/discovery.py} mines recurring canonical subgraphs across
+  fitted graphs, builds a parameterised \code{MacroDef}, verifies value
+  preservation at random probes, replaces occurrences, and records library
+  use; accepted macro reduced 8 graphs from 82 to 58 nodes at
+  $\sim4.5\times10^{-13}$\,m preservation difference.
+\item \code{lod/octree.py::deduplicate} and C++
+  \code{NeuralOctree::deduplicateRepresentations} iterate leaves, evaluate a
+  $4^3$ interior stencil, and linearly scan \code{reps} for matching corner
+  values and stencil/topology signatures.  Tests verify identical leaves merge
+  and identical corners with differing interiors do not.
+\end{itemize}
+
+\subsection{Gaps}
+\begin{itemize}
+\item Quadratic representative scan ($O(N\cdot R)$) in both Python and C++;
+  no canonical descriptor, hash buckets, hierarchical grouping or spatially
+  normalised signatures.
+\item Only exact corner equality (within tolerance) with interior check; no
+  descriptors (normalised SDF/gradient/curvature, occupancy/topology
+  signatures, spatial frequency, bounding volume) and no translation,
+  rotation or scale equivalence or instance transforms.
+\item Sharing occurs only at leaf \code{rep_ref} level; no reusable shared
+  representation with per-instance pose/scale and no reconstruction API that
+  applies instances.
+\item Compression reporting lacks unique/shared component counts, geometric/
+  surface/normal/topology error per component, reconstruction time; current
+  \code{dedup_stats} only counts candidates/merged/rejected/unique/max diff.
+\item Macro discovery is value-preserving subgraph refactoring, not
+  geometric instance discovery; neither replaces the other.
+\end{itemize}
+
+\paragraph{Proposed design (PROPOSED).}  Define candidate descriptors
+(normalised sampled SDF, finite-difference gradient moments, curvature
+proxy, occupancy signature, topology signature, bounding volume, frequency
+statistics) and a locality-sensitive/bucketed index keyed by quantised
+descriptors (documented tolerances); hash buckets only propose candidates and
+full geometric verification (max abs, surface/normal/topology error bounds)
+decides merge.  Support explicit instance records with pose/scale transforms
+where the model/mode allows it; only merge when configured geometric and
+topological tolerances are satisfied.  Report original/compressed size,
+unique/shared counts, geometric/surface/normal/topology errors and
+reconstruction time.  Acceptance tests: identical geometry, translated,
+rotated, scaled, similar-but-non-equivalent, topologically different,
+deliberate hash collisions and compression error limits.
+
+\section{Spatial LoD and transitions audit}
+
+\subsection{Existing}
+\code{lod/hierarchy.py} trains a global ladder of MLP students (width/depth/
+Fourier frequencies reduced per level) using real-data losses plus teacher MSE
+on a fixed uniform+near-surface probe set, evaluates height/feature/topology
+metrics, exports shared \code{lod_levels} metadata, optionally builds octrees
+for selected levels.  \code{transition_consistency} measures field difference
+near the surface and column-height difference between adjacent levels and
+states explicitly that no runtime rendering transition is claimed.  Recorded
+ladder is weak and non-monotonic; critical feature preservation drops for
+students (honest negative result).
+
+\subsection{Gaps}
+\begin{itemize}
+\item Only global model complexity; no spatial allocation of detail across
+  the domain (peaks/river banks/cave entrances vs flat/distant regions), no
+  semantic/geometric/topological/view-dependent importance score.
+\item No runtime/spatial transition mechanism (overlap blending, shared
+  boundary constraints, conservative error bounds) or tests for position,
+  surface, normal continuity, cracks, holes or topology/cave-connectivity
+  changes.
+\item Distillation probes are fixed, not spatially adaptive; loss lacks
+  feature-aware weighting (ridge/valley/peak/cave-shell samples) and uses a
+  duplicated Eikonal formula rather than shared field-aware losses.
+\item No spatially varying LoD selection API in runtime beyond
+  \code{Model::selectLoD(distance, pixelAngle, targetPixelError)} which picks
+  a global level by distance/projected error and ignores material/feature/topology
+  importance.
+\end{itemize}
+\paragraph{Proposed extensions (PROPOSED).}  Add spatial LoD cells with
+per-cell complexity/level budgets driven by geometric error, feature
+importance and optional view-dependent metrics; extend distillation with
+feature-aware sampling and shared losses; implement and test actual
+transition continuity (shared boundary constraints or overlap blending)
+reporting position/surface/normal/crack/hole/topology checks; only claim
+seamless transitions after tests pass.  Preserve existing global ladder API.
+
+\section{Runtime, conservative raymarching and backend consistency audit}
+
+\subsection{Conservative march (EXISTS/PARTIAL)}
+\code{ConservativeMarch.cpp} intersects the ray with model bounds, uses
+\code{stepScale*|D|/L} with \code{L} the validated Lipschitz bound (multiplied
+by 1.001 in \code{Model}), clamps \code{stepScale} to $[0.05,1]$, or falls
+back to configurable fallback Lipschitz/scale with
+\code{kMarchUncertainLipschitz|kMarchEmpiricalOnlyMetadata} flags when not
+validated.  It detects sign changes and bisects, and optionally verifies a
+hit by checking a local sign bracket.  Tests cover an ill-conditioned fixture
+(conservative hits 16/16, naive misses 16/16), neural fixture, symbolic
+fallback.
+
+\paragraph{Confirmed/inferred defects.}
+\begin{itemize}
+\item \code{kMarchVerified} is set on line~65 when \code{verifySurface ==
+false} without any verification, and on line~123 for the
+\code{|nextD| <= eps} path even when \code{verifySurface == true} without
+running the bracket check.  This contradicts the header contract A hit is
+accepted only when |D(p)|<=epsilon, optionally verified by a local bracket
+check''; verified must mean the bracket was actually checked and passed.
+\item Non-finite \code{D} values propagate NaN step sizes; no explicit
+\code{kMarchInvalidField} flag exists.
+\item Fallback stepping is not mathematically conservative for an
+unvalidated Lipschitz bound, but bisection on observed sign changes recovers
+crossings; documentation must consistently call the resulting hit
+uncertain'' and not certified''.  A mis-specified fallback can still miss
+features (tests must cover thin structures).
+\item Hit flags conflate conservative intersection detection with surface
+accuracy and exact-SDF validity; exports/runtime API should keep these
+separate in naming/docs.
+\end{itemize}
+\paragraph{Regression cases to add (PROPOSED).}  Thin slab/tunnel/surface
+inside a same-sign corner cell (using an analytic SDF and a neural fixture),
+NaN/Inf fields, \code{verifySurface=false} flag semantics, fallback misses
+flagged uncertain, and CPU versus conservative march on exported models.
+
+\subsection{Backend compatibility matrix (audited from code)}
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}L{3.0cm}L{2.0cm}L{2.0cm}Y@{}}
+\toprule
+Model / feature & CPU C++ & Vulkan compute & Notes \\
+\midrule
+Fourier MLP (\code{fourier}) & yes & yes & Shader supports Fourier MLP,
+  bounded tanh residual output, bounds-normalised coordinates; CPU/GPU tested
+  parity $<5\times10^{-3}$. \\
+Plain MLP (\code{none}) & yes & yes & Supported by shader path. \\
+Hash grid (\code{hash}, \code{fourier_hash}) & yes & no & Explicitly
+  rejected by \code{VulkanInference::supports}; CPU fallback. \\
+Symbolic SDF graph & yes & no & Rejected explicitly; CPU only. \\
+Hybrid (graph + neural residual) & yes & partial & Vulkan evaluates only the
+  neural residual; host adds the symbolic base on CPU.  End-to-end GPU speedup
+  therefore excludes graph cost; benchmarks report both. \\
+Shared SDF components & no & no & Proposed feature; not in runtime/format
+  yet. \\
+Hierarchical spatial representation & partial & no & TSLO octree exists but
+  Vulkan does not consume it; CPU octree is corner data structure, not a
+  general eval backend. \\
+LoD-specific models & yes & per-model & Each exported level is a separate
+  TSLM; selection on CPU \code{Model::selectLoD}; not a batched GPU LoD. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Other gaps: validation of large coordinates/precision differences and invalid
+input handling in Vulkan wrapper is only partial (zero/one/large batch tests
+exist); gradient agreement GPU vs CPU is not tested because shader outputs
+values only; no independent backend reference harness beyond tests.
+
+\section{TSLM format integrity audit}
+
+Layout: 24-byte header (magic, version, flags, manifest length, created
+unix), UTF-8 JSON manifest, 16-byte-aligned float32/int32/uint8 blocks,
+trailing 32-byte SHA-256 over all preceding bytes.  Manifest carries block
+name/dtype/shape/offset/nbytes/per-block SHA-256.  C++ and Python both parse
+and verify.
+
+\paragraph{Reproduced issues.}
+\begin{itemize}
+\item \textbf{Checksum metadata ordering.}  In \code{write_tslm}, manifest
+  layout is iterated to a fixed point and the file including trailing digest
+  is written, then line~111 assigns \code{manifest["checksums"]}.  The
+  serialized manifest therefore never contains the final file digest; fresh
+  files read back with \code{checksums} absent (probe result \code{None}) or
+  empty dict (model exports set \code{{}} initially).  A digest cannot be
+  embedded inside the bytes it hashes without a fixed-point/placeholder
+  scheme, so the design must be clarified: either the file digest stays only
+  as the trailing 32 bytes and \code{checksums} in the manifest contains only
+  block digests/algorithm (computed before serialization), or a detached
+  sidecar/returned metadata record carries the final file digest.
+\item \textbf{Overlapping blocks accepted.}  A probe file with two blocks at
+  the same offset and valid checksums loaded successfully in both Python and
+  C++.
+\item \textbf{Offsets/padding bounds.}  C++ accepts \code{offset >= 24} rather
+  than offset $\\ge$ aligned end of manifest/padded data start; Python checks
+  \code{offset >= 24 + header_len} but not the 16-byte padded start.  A block
+  could point into manifest padding or manifest bytes if checksum matched.
+\item \textbf{Python validation gaps.}  \code{read_tslm_raw} does not check
+  \code{manifest.format}/\code{format_version}, shape validity/positive dims/
+  product vs \code{nbytes}, block name uniqueness, unknown dtype before
+  KeyError, sorted/non-overlap, or allocation limits; malformed inputs raise
+  generic Python exceptions rather than consistent validation errors.
+\item \textbf{C++ overflow/malformed gaps.}  Shape product
+  \code{count *= d} can overflow size\_t; \code{offset+nbytes} cast after
+  \code{nbytes<0} check is safe for nbytes sign but offset asInt64 could
+  overflow/negative handled; headerLen/content bounds okay; maximum allocation
+  not specified; no overlap check; manifest \code{blocks} array size could be
+  huge relative to file (CPU DoS) though bounded by file size.
+\item Both verify trailing SHA-256 and per-block digests; truncation, magic,
+  version and tamper tests exist (C++ and Python).
+\end{itemize}
+
+\paragraph{Proposed hardening (PROPOSED, backward compatible for version 1).}
+\begin{itemize}
+\item Compute block table and per-block digests first; serialize manifest with
+  \code{checksums = {"algorithm": "SHA-256", "block_digests_included": true, "file_digest": "trailing_32_bytes"}} (no claim of embedded digest);
+  return/write a digest summary in read APIs; if an embedded file digest is
+  required, introduce version~2 with an explicit placeholder/verification
+  scheme and migration/version rejection handling.  Keep version~1 parser
+  accepting \code{{}}/absent checksums and validate if present consistently.
+\item Require blocks strictly non-overlapping, offsets $\ge$
+  \code{align16(24+headerLen)}, aligned, within body; enforce sorted order or
+  sort/canonicalize; validate unique names, dtype, positive dims with
+  overflow-safe product and configured \code{max\_block\_bytes} /
+  \code{max\_blocks}; validate manifest schema keys used by model kinds.
+\item Mirror identical invariants in Python and C++; add malformed-file test
+  matrix (overlap, offset in manifest/padding, zero/negative shape, product
+  mismatch, huge shape product, unknown dtype, duplicate names, bad manifest
+  version, truncated header/manifest/block/trailer, trailing bytes, digest
+  mismatch) to both suites.
+\end{itemize}
+
+\section{Benchmark methodology audit}
+
+Current native bench measures model evaluation with a few warm-up and repeat
+passes, CPU microseconds per point and Vulkan time around command
+submission/readback; results include device name and differences.  Python
+side experiment metrics record training seconds, graph fit, inference loops of
+two passes on 256 probe points, file size, parameter count.  Gaps: no median
+or P95 latency, no throughput, no memory usage, no explicit model
+load/init/serialization/deserialization breakdowns, no gradient-evaluation or
+ray-marching timing in the standard benchmark, no hardware/software manifest
+beyond device string, GPU results affected by shared-GPU load and
+sub-microsecond dispatch dominating; model inference timings are means of two
+passes.  Proposed benchmark harness: warm-up + configurable measured
+iterations, large batches, report mean/median/P95/min/max and throughput,
+memory high-water mark/model size/device/backend/driver/compiler/build info,
+separate sections for load/init/eval/gradient/ray march/octree/LoD/
+serialize/deserialize, and CPU/GPU comparisons that state transfer/dispatch
+overheads and never claim GPU speedups from tiny dispatch-dominated timings.
+
+\section{Confirmed / inferred issue register}
+
+\begin{longtable}{@{}L{0.9cm}L{4.8cm}L{2.6cm}L{1.1cm}L{6.2cm}@{}}
+\toprule
+ID & Issue & Evidence & Severity & Status \\
+\midrule
+SDF-1 & Cave labels all targets \code{exact_sdf} though primitives approximate &
+cave.py + probe & High & REPRODUCED \\
+SDF-2 & No 4-class field classification; not in TSLM metadata &
+groundtruth/export & High & REPRODUCED \\
+SDF-3 & Eikonal loss applies unit-gradient to non-exact targets & losses.py &
+High & INFERRED \\
+SDF-4 & Lip.\ bound vs SDF validity metadata conflated; Fourier bound
+$\sqrt{2}$ loose & neural\_sdf/export & Medium & INFERRED \\
+SDF-5 & Plane primitive allows non-unit normal silently & operators.py &
+Medium & INFERRED \\
+SDF-6 & Smooth CSG/cave union approximation not documented as approximate &
+operators/cave & Medium & INFERRED \\
+OCT-1 & No Lipschitz empty-space certificate / uncertainty state & octree.py &
+High & INFERRED \\
+OCT-2 & Single-criterion interpolation-only split; interior same-sign
+structures can be missed & octree.py & High & INFERRED \\
+OCT-3 & No feature/uncertainty driven sampling & octree.py & Medium &
+INFERRED \\
+TOP-1 & Single-resolution topology only & metrics.py & High & INFERRED \\
+TOP-2 & No geological feature-specific topology validators & metrics.py &
+High & INFERRED \\
+TOP-3 & Heightfield reference inappropriate for caves/overhangs; water 2D
+mask over-claimed if used as volumetric truth & hierarchy.py/metrics &
+Medium & INFERRED \\
+EVO-1 & Only 6 objectives; missing 6 required objective classes & engine.py &
+High & INFERRED \\
+EVO-2 & No progressive evaluation & engine.py & Medium & INFERRED \\
+EVO-3 & Diversity limited to structure hash count / crowding & engine.py &
+Medium & INFERRED \\
+EVO-4 & Representation genome partially covers spatial/hierarchical/shared
+components & genome.py & Medium & INFERRED \\
+DED-1 & Quadratic linear-scan dedup incl.\ C++ & octree.py/NeuralOctree.cpp &
+High & INFERRED \\
+DED-2 & No descriptors/hash buckets/transforms/shared instances & octree.py &
+High & INFERRED \\
+LOD-1 & No spatial LoD allocation or feature/semantic importance & hierarchy.py
+& High & INFERRED \\
+LOD-2 & Transition metric numerical only; no continuity/crack/topology tests &
+hierarchy.py & High & INFERRED \\
+LOD-3 & Distillation probes fixed; loss duplicated from training & hierarchy.py
+& Medium & INFERRED \\
+RUN-1 & Marcher sets verified without bracket check in paths &
+ConservativeMarch.cpp & High & INFERRED \\
+RUN-2 & NaN/Inf field values unhandled & ConservativeMarch.cpp & Medium &
+INFERRED \\
+RUN-3 & Unvalidated fallback stepping semantics vs certified claims & header/
+cpp & Medium & INFERRED \\
+TSL-1 & Manifest checksum metadata not embedded (computed after serialize) &
+tslm.py + probe & High & REPRODUCED \\
+TSL-2 & Overlapping blocks accepted by Python and C++ & probe & High &
+REPRODUCED \\
+TSL-3 & Offset bound permits manifest padding; Python/C++ invariant mismatch &
+tslm.py/ModelFormat.cpp & Medium & INFERRED \\
+TSL-4 & Shape product overflow / allocation guards incomplete & ModelFormat.cpp
+& Medium & INFERRED \\
+BEN-1 & Timing methodology lacks median/P95/memory/device breakdown &
+benchmarks & Medium & INFERRED \\
+\bottomrule
+\end{longtable}
+
+\section{Implementation plan after the audit}
+
+Each stage is independently testable; existing tests and compatibility must be
+preserved after every stage.  The report will be updated after each stage with
+what was completed, partially completed or deferred.  No stage is claimed
+complete until its tests and the full suites pass.
+
+\paragraph{Stage A --- Mathematical correctness (priority first).}
+Define field classification enum/module and propagate through
+\code{SampleSet}, generators, metrics/evaluation, export metadata and C++
+loader accessors; relabel cave samples with accurate type/class and notes;
+add field-aware Eikonal semantics to \code{LossConfig}/\code{compute_losses}
+with batch field-class propagation and configurable surface/adaptive weights;
+separate Lipschitz and distance-validity metadata; normalize/validate plane
+normals or document scaling; add regression tests for exact sphere/plane/
+capsule, approximate ellipsoid/tapered classification, CSG inheritance,
+gradient magnitude/normal accuracy, Lipschitz validation, Eikonal semantics
+and backward compatibility with legacy sample files/manifests.
+\emph{Acceptance:} full tests pass; new tests reproduce and fix SDF-1..6;
+existing benchmark configs still train with documented default behavior.
+
+\paragraph{Stage B --- Adaptive geometry and topology.}
+Implement Lipschitz-certified empty cells (validated bounds only, safety
+margin, uncertain state), multi-criteria refinement and feature/uncertainty
+priority in Python octree (and matching C++ builder where practical); add
+multi-resolution topology evaluator and feature-specific validators with
+explicit semantics; add tests for internal sphere/tunnel/arch/cavity,
+same-sign corners, certified/uncertain cells, resolution dependence, river
+branching/fragmentation, cave connectivity.  Avoid using heightfields as
+volumetric cave references; label water derived context clearly.
+
+\paragraph{Stage C --- Evolutionary representation.}
+Extend genome/evaluator/operators for spatial decomposition, LoD allocation,
+shared/local residual structure and feature-specific components where
+supported by models; add configurable objectives (volumetric, normal,
+feature, GPU cost, LoD transition, generalisation, uncertainty); implement
+progressive evaluation with documented deferral rules; add diversity metrics
+and tests for mutation/crossover validity, Pareto correctness, diversity,
+checkpoint recovery, progressive evaluation and deterministic seeds.
+
+\paragraph{Stage D --- Compression and reuse.}
+Replace quadratic dedup with descriptor buckets + full verification in Python
+and C++ (preserving current merge results and rejection tests); add instance
+transform records and shared-representation reconstruction; add compression
+quality report metrics; tests for identical/translated/rotated/scaled/similar
+non-equivalent/topologically different geometry, hash collisions and error
+limits.
+
+\paragraph{Stage E --- Spatial LoD.}
+Add spatial LoD cells with per-region complexity and feature/geometric/
+semantic importance; feature-aware distillation probes/losses; implement and
+test transition continuity (position/surface/normal/cracks/holes/topology)
+using shared boundary constraints or blending; keep existing global ladder
+backward compatible.
+
+\paragraph{Stage F --- Runtime and format.}
+Fix conservative march flag semantics and NaN handling, add regression tests
+for thin structures/narrow tunnels/verifySurface=false; harden TSLM writer
+checksum metadata ordering and validator overlap/offset/overflow/limits in
+Python and C++ (backward compatible v1); add malformed-file tests to both
+suites; document CPU/Vulkan compatibility matrix and add CPU/GPU boundary/
+precision/invalid-input tests; keep existing tests passing.
+
+\paragraph{Stage G --- Benchmarks and final evaluation.}
+Implement reliable benchmark harness (warm-up, multiple iterations, median/
+P95/throughput/memory/device/backend, separate phases); rerun controlled
+comparisons of original baseline vs improved stages vs combined on existing
+configs without silently changing evaluation protocols; run full test suites
+and build; produce final \LaTeX{} implementation report with before/after
+tables, completed/partial/deferred list, limitations and future work.
+
+\section{Acceptance criteria summary}
+
+\begin{itemize}
+\item Every target source carries an explicit field class preserved through
+  sampling, training diagnostics, export and runtime metadata; approximate
+  fields are never labelled exact.
+\item Lipschitz upper bound, distance-field validity, Eikonal error, surface
+  error, normal accuracy, numerical uncertainty and validation method are
+  separately reported and tested.
+\item Loss semantics depend on field class; configurable surface/adaptive
+  Eikonal weighting; surface accuracy is monitored alongside Eikonal terms.
+\item Octree cannot certify empty without a valid Lipschitz bound and margin;
+  uncertain cells are explicitly marked and sampled; small structures are
+  detected or flagged; C++/Python octrees follow the same documented rules.
+\item Topology evaluation supports multi-resolution and feature-specific
+  semantics with correct reference types and explicit caveats for 2D water.
+\item Evolution optimises representation and multi-objective trade-offs with
+  progressive evaluation, diversity and generalisation hooks; Pareto archive
+  and checkpoint guarantees hold under tests.
+\item Deduplication scales through descriptor buckets with verification;
+  shared instances preserve geometry/topology within documented limits;
+  compression reports quality holistically.
+\item Spatial LoD and transition continuity are implemented and tested (or
+  reported as partial); no seamless-transition claims without tests.
+\item Conservative marcher flags are truthful; invalid bounds never certify;
+  malformed TSLM inputs are rejected identically by Python and C++.
+\item Benchmarks report distributions and phase breakdowns with hardware
+  context; no unmeasured performance claims.
+\item Existing tests, formats and workflows remain compatible; full suite and
+  build pass after each stage.
+\end{itemize}
+
+\section{What this phase did and did not do}
+
+This Phase~1 deliverable is documentation only.  It inspected the complete
+repository source and tests, ran read-only probes for the reproduced issues
+(cave labels, TSLM embedded checksum, overlapping-block acceptance, octree
+same-sign corner probe), and specified proposed solutions with acceptance
+criteria.  It did \emph{not} modify source code, tests, datasets, build files,
+configuration, or implement any proposed improvement.  The following stages
+will implement and validate the proposals incrementally, updating the final
+implementation report with measured before/after results.
+
+\end{document}
