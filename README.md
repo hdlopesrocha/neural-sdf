@@ -174,7 +174,9 @@ benchmarks/                  benchmark notes; generated results live under resul
   rendering (reference, learned models, error heatmaps, octree lattice), LoD
   inspection, primitive discovery viewer and benchmark dashboard; optional
   PyQt6 shell.
-- **Audit hardening (Stages A--F, see `docs/neural_sdf_deep_audit.tex`).**
+- **Audit hardening (Stages A--F plus deferred-work pass, see
+  `docs/neural_sdf_deep_audit.tex` and
+  `docs/neural_sdf_audit_implementation_report.tex`).**
   Explicit `EXACT_SDF` / `APPROXIMATE_SDF` / `IMPLICIT_FIELD` /
   `UNKNOWN_DISTANCE_FIELD` classification propagated through `SampleSet`
   (legacy NPZ files still load), generators, loss semantics and manifests
@@ -192,8 +194,18 @@ benchmarks/                  benchmark notes; generated results live under resul
   with geometric descriptors, optional cubic-rotation/translation/scale
   equivalence verification, shared instance records and compression reports;
   feature-driven spatial LoD policy, feature-aware distillation probes/losses
-  and a spatial overlap-blended transition prototype with numerical continuity
-  checks (not yet wired into the C++ GPU runtime).
+  and spatial transition blending with numerical continuity checks; calibrated
+  Eikonal mode (`eikonal_mode="calibrated"`, target gamma for approximate
+  fields); built-in evolution objectives for GPU cost, cross-region
+  generalisation, LoD transition error proxy and calibrated weight-perturbation
+  ensemble uncertainty, plus optional multi-region training augmentation; C++
+  `SpatialLod` runtime blending and batched per-point LoD selection/evaluation
+  (Vulkan compute for supported models, CPU fallback otherwise), enhanced
+  `Model::selectLoD` with feature/topology/view-dependent importance, compact
+  TSLO v2 shared-representation serialization and trilinear runtime evaluation
+  (`evalTrilinear`, `tsl-run eval-octree`), C++ octree feature/gradient/
+  curvature priority parity, tightened Fourier Lipschitz bound and opt-in
+  empirical ray-marching fallback (explicitly flagged uncertain).
 
 ## Model format (TSLM v1)
 
@@ -230,8 +242,8 @@ omit `checksums`/field-classification metadata is preserved.
 | Hash grid (`hash`, `fourier_hash`) | yes | no | Rejected explicitly by `VulkanInference::supports`; CPU fallback |
 | Symbolic SDF graph | yes | no | Rejected explicitly; CPU only |
 | Hybrid (graph + residual) | yes | neural residual only | Host adds symbolic base on CPU; parity tested against CPU residual |
-| Shared SDF components | Python prototype only | no | Stage D dedup/instances not yet a runtime shared-component format |
-| Hierarchical/spatial LoD | TSLO octree / Python policy | no | Blending prototype in Python; C++ runtime uses global `selectLoD` |
+| Shared SDF components | yes (TSLO v2) | n/a (octree runtime CPU) | Compact TSLO v2 stores one normalized corner table + shared-leaf references; C++ loader reconstructs and evaluates via `evalTrilinear` / `tsl-run eval-octree` |
+| Hierarchical/spatial LoD | C++ `SpatialLod` API | batched per-point Vulkan grouping | `BlendedLodModel` smoothstep transition (CPU/GPU-batched mix), `BatchedLodRuntime` per-point selection with feature/topology importance and Vulkan evaluation grouped by level (CPU fallback for unsupported models); not yet wired into an external engine renderer |
 | LoD ladder models | yes | per-model | Each level is a separate TSLM; no batched GPU LoD transition |
 
 ## Data licensing
@@ -261,12 +273,14 @@ present locally).  See `docs/terrain_sdf_learning_dataset_strategy.tex` and
   training/adaptation, and the benchmark reports this explicitly.
 - Vulkan inference supports Fourier/plain MLPs only (hash grids and symbolic
   graphs are rejected explicitly; hybrid models evaluate only the neural
-  residual on Vulkan and the symbolic base on CPU).  Shared SDF components,
-  hierarchical spatial representation and runtime spatial LoD blending are
-  not implemented in the C++ runtime; the Python spatial-blending prototype
-  is numerically validated only.  The neural analytic Lipschitz bound remains
-  very loose, so conservative marching on the neural baseline exhausts modest
-  step budgets even though it is mathematically valid.
+  residual on Vulkan and the symbolic base on CPU).  Spatial LoD blending and
+  batched per-point LoD selection are C++ runtime APIs with Vulkan grouping/
+  CPU fallback, not yet wired into an external engine renderer; GPU blending
+  is host-blended after per-model Vulkan/CPU evaluation rather than a single
+  fused shader.  The neural analytic Lipschitz bound remains valid but loose
+  even after tightening the Fourier term, so validated conservative marching
+  on the neural baseline exhausts modest step budgets; the opt-in empirical
+  fallback reaches surfaces but is explicitly flagged uncertain.
 - Persistent homology is an optional bounded-resolution utility, not a
   differentiable loss.
 - No engine-side loader for the bridge table is included; the original
@@ -279,7 +293,7 @@ The benchmark artefacts for the recorded run live under
 `docs/terrain_sdf_learning_final_report.tex` / `.pdf` (regenerate with
 `PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 && make docs`).  The automated suites pass with
-**433 C++ checks (0 failures, 0 skipped)** and **90 Python tests (0 failures,
+**387 C++ checks (0 failures, 0 skipped)** and **97 Python tests (0 failures,
 0 skipped)**; logs and parsed counts are written by
 `python3 scripts/run_tests.py` to `results/test_summary.json`.
 

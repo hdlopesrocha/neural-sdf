@@ -76,6 +76,9 @@ def controlled_baseline_trials(out_dir: Path, steps: int = 150) -> dict[str, Any
                                           "lambda_eikonal_approx": 0.0,
                                           "eikonal_surface_band_m": 50.0,
                                           "eikonal_adaptive_weight": 1.0},
+        "calibrated_approx_gamma1": {"eikonal_mode": "calibrated", "lambda_eikonal": 0.1,
+                                      "lambda_eikonal_approx": 1.0,
+                                      "eikonal_approx_target_gamma": 1.0},
     }
     results: dict[str, Any] = {}
     for name, overrides in variants.items():

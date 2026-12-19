@@ -75,6 +75,8 @@ const char* flagName(uint32_t f) {
     add(kMarchUncertainLipschitz, "uncertain_lipschitz");
     add(kMarchEmpiricalOnlyMetadata, "empirical_only_metadata");
     add(kMarchRayExitedBounds, "ray_exited_bounds");
+    add(kMarchInvalidField, "invalid_field");
+    add(kMarchEmpiricalFallback, "empirical_fallback");
     if (buf.empty()) buf = "none";
     return buf.c_str();
 }
@@ -361,6 +363,9 @@ int cmdBench(int argc, char** argv) {
         ms.epsilon = 0.05f;
         ms.maxSteps = std::atoi(argValue(argc, argv, "--march-steps", "1200").c_str());
         ms.maxDistance = (b.max.y - b.min.y) * 1.1f;
+        if (hasFlag(argc, argv, "--march-fallback")) {
+            ms.fallbackAfterSteps = std::atoi(argValue(argc, argv, "--march-fallback-after", "16").c_str());
+        }
         std::vector<double> timesMs;
         int hits = 0;
         const auto tw0 = std::chrono::steady_clock::now();
@@ -479,6 +484,62 @@ int cmdExportTable(int argc, char** argv) {
     return 0;
 }
 
+int cmdEvalOctree(int argc, char** argv) {
+    if (argc < 3) return 1;
+    NeuralOctree oct;
+    std::string err;
+    if (!oct.load(argv[2], &err)) {
+        std::fprintf(stderr, "error: %s\n", err.c_str());
+        return 1;
+    }
+    const std::string pointsFile = argValue(argc, argv, "--points");
+    const std::string outFile = argValue(argc, argv, "--out");
+    std::vector<Vec3f> pts;
+    if (!pointsFile.empty()) {
+        std::ifstream in(pointsFile);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            for (char& c : line) if (c == ',') c = ' ';
+            std::istringstream ss(line);
+            Vec3f p;
+            if (ss >> p.x >> p.y >> p.z) pts.push_back(p);
+        }
+    } else {
+        const int n = std::atoi(argValue(argc, argv, "--random", "256").c_str());
+        const unsigned seed = static_cast<unsigned>(std::atoi(argValue(argc, argv, "--seed", "0").c_str()));
+        std::mt19937 rng(seed);
+        const Box3f b = oct.domain();
+        std::uniform_real_distribution<float> ux(b.min.x, b.max.x), uy(b.min.y, b.max.y), uz(b.min.z, b.max.z);
+        for (int i = 0; i < n; ++i) pts.push_back(Vec3f{ux(rng), uy(rng), uz(rng)});
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<float> vals(pts.size());
+    oct.evalTrilinearBatch(pts.data(), pts.size(), vals.data());
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (!outFile.empty()) {
+        std::ofstream out(outFile);
+        out.precision(9);
+        for (size_t i = 0; i < pts.size(); ++i)
+            out << pts[i].x << " " << pts[i].y << " " << pts[i].z << " " << vals[i] << "\n";
+    }
+    Json j = Json::object();
+    j["octree"] = argv[2];
+    j["nodes"] = oct.nodeCount();
+    j["leaves"] = oct.leafCount();
+    j["points"] = static_cast<int>(pts.size());
+    j["eval_ms"] = ms;
+    j["us_per_point"] = pts.empty() ? 0.0 : ms * 1000.0 / static_cast<double>(pts.size());
+    if (!vals.empty()) {
+        int finite = 0;
+        for (float v : vals) if (std::isfinite(v)) ++finite;
+        j["finite_values"] = finite;
+        j["first"] = vals[0];
+    }
+    std::printf("%s", j.dump(2).c_str());
+    return 0;
+}
+
 void usage() {
     std::printf(
         "tsl-run %s - terrain-sdf-learning native runtime\n"
@@ -488,6 +549,7 @@ void usage() {
         "  tsl-run bench <model.tslm> [--points N] [--repeats R] [--vulkan] [--device-name NAME]\n"
         "  tsl-run octree-build <model.tslm> --out file.tslo [--max-depth D] [--threshold T] [--budget B]\n"
         "  tsl-run export-table file.tslo --out file.tslt [--lipschitz L]\n"
+        "  tsl-run eval-octree file.tslo (--points file | --random N [--seed S]) [--out file]\n"
         "  tsl-run vulkan-info\n",
         kProjectVersion);
 }
@@ -505,6 +567,7 @@ int main(int argc, char** argv) {
     if (cmd == "bench") return cmdBench(argc, argv);
     if (cmd == "octree-build") return cmdOctreeBuild(argc, argv);
     if (cmd == "export-table") return cmdExportTable(argc, argv);
+    if (cmd == "eval-octree") return cmdEvalOctree(argc, argv);
     if (cmd == "vulkan-info") return cmdVulkanInfo();
     if (cmd == "--version" || cmd == "version") {
         std::printf("tsl-run %s\n", kProjectVersion);

@@ -48,6 +48,7 @@ constexpr uint8_t kOctFlagShared = 1u << 1;
 constexpr uint8_t kOctFlagCertifiedEmpty = 1u << 2;
 constexpr uint8_t kOctFlagUncertain = 1u << 3;
 constexpr uint8_t kOctFlagSurfaceContaining = 1u << 4;
+constexpr uint8_t kOctFlagFeature = 1u << 5;
 
 struct OctreeBuildSettings {
     int maxDepth = 5;
@@ -62,6 +63,12 @@ struct OctreeBuildSettings {
     bool lipschitzValidated = false;
     float safetyMargin = 0.05f;
     bool refineUncertain = true;      // same-sign uncertified cells receive extra sampling
+    // Multi-criteria/feature priority (parity with the Python builder).
+    float gradientThreshold = -1.0f;  // < 0 disables gradient-variation criterion
+    float curvatureThreshold = -1.0f; // < 0 disables curvature proxy criterion
+    std::vector<Vec3f> featurePoints;
+    float featureRadius = 0.0f;
+    float featureWeight = 0.0f;
 };
 
 struct DedupStats {
@@ -96,6 +103,12 @@ public:
 
     // Space type of a node from its eight corner samples (0 Empty, 1 Surface, 2 Solid).
     static int spaceType(const float corners[8]);
+
+    // Runtime evaluation of the octree's piecewise-trilinear corner field.
+    // Compact TSLO v2 files are reconstructed into the same node corner form
+    // on load.  Returns NaN when the point is outside the root domain.
+    float evalTrilinear(const Vec3f& p) const;
+    void evalTrilinearBatch(const Vec3f* points, size_t count, float* out) const;
 
     int nodeCount() const { return static_cast<int>(nodes_.size()); }
     const std::vector<NeuralOctreeNode>& nodes() const { return nodes_; }

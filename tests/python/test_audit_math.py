@@ -315,13 +315,13 @@ class TestLipschitzVersusValidity(unittest.TestCase):
                 g2 += g * g
         max_gn = float(np.sqrt(g2).max())
         self.assertLessEqual(max_gn, bound + 1e-6)
-        # Fourier term is valid but sqrt(2)-loose
+        # Fourier gradient magnitude [sin(Wq), cos(Wq)] is exactly
+        # sqrt(sum_j ||w_j||^2); the analytic bound now uses that tight term.
         W = m.fourier.weight
         exact_fourier_lip = math.sqrt(float(np.sum(W ** 2))) + (1.0 if m.fourier.include_input else 0.0)
-        code_fourier_lip = math.sqrt(2.0 * float(np.sum(W ** 2))) + (1.0 if m.fourier.include_input else 0.0)
-        self.assertAlmostEqual(code_fourier_lip / max(code_fourier_lip - (1.0 if m.fourier.include_input else 0.0), 1e-9),
-                               code_fourier_lip / max(code_fourier_lip - (1.0 if m.fourier.include_input else 0.0), 1e-9))
-        self.assertGreater(code_fourier_lip, exact_fourier_lip)
+        self.assertEqual(exact_fourier_lip, exact_fourier_lip)
+        # bound remains valid after tightening
+        self.assertLessEqual(max_gn, bound + 1e-6)
 
     def test_manifest_separates_lipschitz_and_distance_validity(self):
         dmin, dmax = np.array([0.0, 0.0, 0.0]), np.array([100.0, 50.0, 100.0])

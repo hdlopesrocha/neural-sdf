@@ -28,6 +28,7 @@
 #include "src/runtime/Model.hpp"
 #include "src/runtime/ModelFormat.hpp"
 #include "src/runtime/OctreeBridge.hpp"
+#include "src/runtime/SpatialLod.hpp"
 #include "src/vulkan/VulkanInference.hpp"
 #include "src/geospatial/GdalWarp.hpp"
 
@@ -390,6 +391,19 @@ void testConservativeMarching(const Json& fixtures) {
         MarchResult nanr = marchRay(nanm, Vec3f{5.0f, 10.0f, 5.0f}, Vec3f{0, -1, 0}, ms);
         check(!nanr.hit, "NaN field never produces a hit");
         check((nanr.flags & kMarchInvalidField) != 0, "NaN field sets invalid-field flag");
+        // practical empirical fallback is opt-in and explicitly flagged uncertain
+        MarchSettings fb;
+        fb.epsilon = 0.05f; fb.maxSteps = 3000; fb.maxDistance = 500.0f;
+        fb.fallbackAfterSteps = 4; fb.fallbackLipschitz = 8.0f; fb.fallbackStepScale = 0.25f;
+        Model neuralFb;
+        check(neuralFb.load(fixturePath("tiny_neural.tslm"), &err), "load tiny neural fallback: " + err);
+        MarchResult fbr = marchRay(neuralFb, Vec3f{50.0f, 250.0f, 50.0f}, Vec3f{0, -1, 0}, fb);
+        check(fbr.hit, "empirical fallback reaches surface after validated-budget switch");
+        check((fbr.flags & kMarchEmpiricalFallback) != 0, "empirical fallback flag set");
+        check((fbr.flags & kMarchUncertainLipschitz) != 0, "empirical fallback result marked uncertain");
+        MarchSettings fbDisabled = fb; fbDisabled.fallbackAfterSteps = -1; fbDisabled.maxSteps = 3;
+        MarchResult nf = marchRay(neuralFb, Vec3f{50.0f, 250.0f, 50.0f}, Vec3f{0, -1, 0}, fbDisabled);
+        check(!(nf.flags & kMarchEmpiricalFallback), "empirical fallback not used when disabled");
     }
 }
 
@@ -464,6 +478,36 @@ void testVoxelTopology() {
 
 double sphereField(const Vec3f& p, const Vec3f& c, float r) { return length(p - c) - r; }
 
+void testCompactOctree(const Json& fixtures) {
+    const Json& cf = fixtures["compact_octree"];
+    std::string err;
+    NeuralOctree compact;
+    check(compact.load(fixturePath(cf["file"].asString()), &err), "load compact TSLO v2: " + err);
+    NeuralOctree v1;
+    check(v1.load(fixturePath(cf["v1_file"].asString()), &err), "load v1 shared octree: " + err);
+    check(compact.nodeCount() == cf["nodes"].asInt() && v1.nodeCount() == cf["nodes"].asInt(), "compact TSLO node count preserved");
+    check(compact.leafCount() == cf["leaves"].asInt(), "compact TSLO leaf count preserved");
+    int sharedLeaves = 0;
+    for (const auto& n : compact.nodes()) {
+        if (n.leaf() && (n.flags & kOctFlagShared)) ++sharedLeaves;
+    }
+    check(sharedLeaves == cf["merged"].asInt(), "compact TSLO reconstructs shared leaves flags");
+    const auto pts = pointsFromJson(cf["points"]);
+    const auto vals = cf["values"];
+    std::vector<float> outCompact(pts.size()), outV1(pts.size());
+    compact.evalTrilinearBatch(pts.data(), pts.size(), outCompact.data());
+    v1.evalTrilinearBatch(pts.data(), pts.size(), outV1.data());
+    double maxDiff = 0.0, maxRef = 0.0;
+    for (size_t i = 0; i < pts.size(); ++i) {
+        maxDiff = std::max(maxDiff, static_cast<double>(std::fabs(outCompact[i] - outV1[i])));
+        maxRef = std::max(maxRef, static_cast<double>(std::fabs(outCompact[i] - static_cast<float>(vals.at(i).asNumber()))));
+    }
+    check(maxDiff < 1e-4, "compact TSLO v2 runtime evaluation matches v1 (max diff " + std::to_string(maxDiff) + ")");
+    check(maxRef < 5e-3, "compact TSLO v2 runtime evaluation matches Python reference (max diff " + std::to_string(maxRef) + ")");
+    // NaN outside the root domain
+    check(std::isnan(compact.evalTrilinear(Vec3f{10.0f, 10.0f, 10.0f})), "octree runtime eval returns NaN outside domain");
+}
+
 void testNeuralOctreeAndBridge() {
     NeuralOctree oct;
     OctreeBuildSettings s;
@@ -479,6 +523,36 @@ void testNeuralOctreeAndBridge() {
         return p.y - (0.5f + 0.1f * std::sin(6.2831853f * p.x) * std::cos(6.2831853f * p.z));
     };
     oct.buildAdaptive(field, domain, s);
+    // multi-criteria: gradient variation triggers split on a trilinear-exact field
+    {
+        OctreeBuildSettings gs;
+        gs.maxDepth = 2; gs.nodeBudget = 50; gs.errorThreshold = 1e9f; gs.minLeafSize = 0.125f;
+        gs.refineUncertain = false; gs.gradientThreshold = 0.1f;
+        Box3f unit; unit.min = Vec3f{0, 0, 0}; unit.max = Vec3f{1, 1, 1};
+        NeuralOctree gt;
+        gt.buildAdaptive([](const Vec3f& p) { return p.y + 0.5f * p.x * p.y; }, unit, gs);
+        check(gt.nodeCount() > 1, "C++ octree gradient criterion triggers subdivision");
+        check(gt.maxDepthReached() == 2, "C++ octree gradient refinement reaches max depth");
+        OctreeBuildSettings gs0 = gs; gs0.gradientThreshold = -1.0f;
+        NeuralOctree gt0;
+        gt0.buildAdaptive([](const Vec3f& p) { return p.y + 0.5f * p.x * p.y; }, unit, gs0);
+        check(gt0.nodeCount() == 1, "C++ octree without criteria leaves trilinear-exact field unsplit");
+        // feature priority marks feature cells and refines near proposal
+        OctreeBuildSettings fs;
+        fs.maxDepth = 3; fs.nodeBudget = 80; fs.errorThreshold = 0.005f; fs.minLeafSize = 0.0625f;
+        fs.refineUncertain = false;
+        fs.featurePoints = {Vec3f{0.8f, 0.5f, 0.8f}};
+        fs.featureRadius = 0.2f; fs.featureWeight = 6.0f;
+        NeuralOctree ft;
+        ft.buildAdaptive([](const Vec3f& p) {
+            const float dx = p.x - 0.8f, dz = p.z - 0.8f;
+            return p.y + 0.12f * std::exp(-(dx * dx + dz * dz) / 0.03f);
+        }, unit, fs);
+        bool anyFeat = false;
+        for (const auto& n : ft.nodes()) anyFeat = anyFeat || ((n.flags & kOctFlagFeature) != 0);
+        check(anyFeat, "C++ octree feature-aware priority marks feature cells");
+        check(ft.maxDepthReached() >= 1, "C++ octree feature refinement subdivides");
+    }
     // Empty-space certification: a validated Lipschitz bound certifies a cell
     // with |D(center)| > (1+margin) * L * r as empty (no split); an
     // unvalidated bound never certifies and flags uncertain cells instead.
@@ -612,6 +686,105 @@ void testNeuralOctreeAndBridge() {
     std::remove(opath.c_str());
     std::remove("/tmp/tsl_test_octree_bad.tslo");
     std::remove(tpath.c_str());
+}
+
+void testSpatialLodRuntime() {
+    std::string err;
+    Model neural, hash, ladder;
+    check(neural.load(fixturePath("tiny_neural.tslm"), &err), "load neural for spatial LoD: " + err);
+    check(hash.load(fixturePath("tiny_hash.tslm"), &err), "load hash for spatial LoD: " + err);
+    check(ladder.load(fixturePath("ladder_neural.tslm"), &err), "load ladder fixture: " + err);
+    // blend weights and continuity
+    LodBlendSettings bs;
+    bs.axis = 0; bs.boundary = 50.0f; bs.band = 10.0f;
+    near(spatialBlendWeight(Vec3f{0, 20, 50}, bs), 0.0f, 1e-6, "blend weight fine side");
+    near(spatialBlendWeight(Vec3f{100, 20, 50}, bs), 1.0f, 1e-6, "blend weight coarse side");
+    near(spatialBlendWeight(Vec3f{50, 20, 50}, bs), 0.5f, 1e-6, "blend weight midpoint");
+    BlendedLodModel blend(neural, hash, bs);
+    check(blend.domainsMatch(), "blended LoD models share domain bounds");
+    const Vec3f left{0.0f, 20.0f, 50.0f}, mid{50.0f, 20.0f, 50.0f}, right{100.0f, 20.0f, 50.0f};
+    near(blend.eval(left), neural.eval(left), 1e-5, "blended field equals fine outside blend band");
+    near(blend.eval(right), hash.eval(right), 1e-5, "blended field equals coarse outside blend band");
+    near(blend.eval(mid), 0.5f * (neural.eval(mid) + hash.eval(mid)), 1e-4, "blended midpoint is average");
+    std::vector<Vec3f> line(41);
+    std::vector<float> bvals(41);
+    for (int i = 0; i < 41; ++i) line[static_cast<size_t>(i)] = Vec3f{30.0f + i, 20.0f, 50.0f};
+    blend.evalBatch(line.data(), line.size(), bvals.data());
+    double maxStep = 0.0;
+    for (size_t i = 1; i < bvals.size(); ++i) maxStep = std::max(maxStep, static_cast<double>(std::fabs(bvals[i] - bvals[i - 1])));
+    check(maxStep < 5.0, "blended transition has finite bounded variation across blend band");
+    if (VulkanInference::available()) {
+        VulkanInference vk;
+        std::string verr;
+        VulkanSelectOptions sel;
+        if (vk.initialize("", &verr, sel)) {
+            std::vector<float> gpuBlend;
+            check(blend.evalBatchGpu(line.data(), line.size(), gpuBlend, &vk, &verr),
+                  "blended LoD GPU/CPU batch evaluate: " + verr);
+            double bd = 0.0;
+            for (size_t i = 0; i < line.size(); ++i)
+                bd = std::max(bd, static_cast<double>(std::fabs(gpuBlend[i] - bvals[i])));
+            check(bd < 5e-3, "blended LoD GPU/CPU parity (max diff " + std::to_string(bd) + ")");
+            vk.shutdown();
+        }
+    }
+    const Vec3f nrm = blend.normal(mid, 0.25f);
+    check(std::isfinite(nrm.x) && std::isfinite(nrm.y) && std::isfinite(nrm.z) && std::fabs(length(nrm) - 1.0f) < 1e-3f,
+          "blended field normal is finite and unit length");
+    // pure level selection with feature/topology importance
+    const std::vector<float> errors = {0.1f, 1.2f};
+    check(selectLodLevel(errors, 1000.0f, 0.001f, 1.5f) == 1, "selectLodLevel picks coarse when target allows");
+    check(selectLodLevel(errors, 1000.0f, 0.001f, 0.5f) == 0, "selectLodLevel picks fine for strict target");
+    check(selectLodLevel(errors, 1000.0f, 0.001f, 1.5f, 2.0f) == 0, "feature importance tightens target");
+    check(selectLodLevel(errors, 1000.0f, 0.001f, 1.5f, 1.0f, 2.0f) == 0, "topology importance tightens target");
+    // Model::selectLoD with metadata and importance/view-dependent context
+    check(ladder.selectLoD(1000.0f, 0.001f, 1.5f) == 1, "Model::selectLoD picks coarse level 1");
+    Model::LodSelectionContext ctx;
+    ctx.distance = 1000.0f; ctx.pixelAngleRadians = 0.001f; ctx.targetPixelError = 1.5f;
+    check(ladder.selectLoD(ctx) == 1, "context selectLoD nominal");
+    ctx.featureImportance = 2.0f;
+    check(ladder.selectLoD(ctx) == 0, "context feature importance selects finer level");
+    ctx.featureImportance = 1.0f; ctx.topologyImportance = 2.0f;
+    check(ladder.selectLoD(ctx) == 0, "context topology importance selects finer level");
+    ctx.topologyImportance = 1.0f; ctx.viewDependent = false;
+    check(ladder.selectLoD(ctx) == 1, "non-view-dependent spatial error selection");
+    // batched runtime selection and evaluation
+    BatchedLodRuntime rt;
+    rt.addLevel(&ladder);
+    rt.addLevel(&hash);
+    rt.setLevelSurfaceErrors(errors);
+    std::vector<Vec3f> pts = {Vec3f{10, 20, 10}, Vec3f{50, 20, 50}, Vec3f{80, 30, 70}, Vec3f{20, 10, 90}};
+    float dists[4] = {1000, 1000, 1000, 1000};
+    float angles[4] = {0.001f, 0.001f, 0.001f, 0.001f};
+    float fi[4] = {1.0f, 2.0f, 1.0f, 2.0f};
+    std::vector<float> cpuOut;
+    std::vector<int> levels;
+    check(rt.evaluate(pts.data(), dists, angles, pts.size(), cpuOut, &levels, nullptr, &err, 1.5f, fi, nullptr),
+          "BatchedLodRuntime CPU evaluate: " + err);
+    check(levels.size() == 4 && levels[0] == 1 && levels[1] == 0 && levels[2] == 1 && levels[3] == 0,
+          "BatchedLodRuntime per-point level selection with importance");
+    for (size_t i = 0; i < pts.size(); ++i) {
+        const float ref = (levels[i] == 0) ? ladder.eval(pts[i]) : hash.eval(pts[i]);
+        near(cpuOut[i], ref, 1e-5, "batched CPU LoD output matches selected model");
+    }
+    // explicit levels + Vulkan grouped path (supported neural on Vulkan, hash CPU fallback)
+    std::vector<float> mixedO;
+    std::vector<int> forced = {0, 1, 0, 1};
+    check(rt.evaluateWithLevels(pts.data(), forced.data(), pts.size(), mixedO, nullptr, &err),
+          "BatchedLodRuntime explicit levels CPU: " + err);
+    if (VulkanInference::available()) {
+        VulkanInference vk;
+        VulkanSelectOptions sel;
+        if (vk.initialize("", &err, sel)) {
+            std::vector<float> vkOut;
+            check(rt.evaluateWithLevels(pts.data(), forced.data(), pts.size(), vkOut, &vk, &err),
+                  "BatchedLodRuntime mixed Vulkan/CPU levels: " + err);
+            double dmax = 0.0;
+            for (size_t i = 0; i < pts.size(); ++i) dmax = std::max(dmax, static_cast<double>(std::fabs(vkOut[i] - mixedO[i])));
+            check(dmax < 5e-3, "batched Vulkan/CPU LoD outputs agree (max diff " + std::to_string(dmax) + ")");
+            vk.shutdown();
+        }
+    }
 }
 
 void testVulkan(const Json& fixtures) {
@@ -751,9 +924,11 @@ int main() {
     }
     testTslmMalformed(fixtures);
     testTslmAndParity(fixtures);
+    testCompactOctree(fixtures);
     testConservativeMarching(fixtures);
     testVoxelTopology();
     testNeuralOctreeAndBridge();
+    testSpatialLodRuntime();
     testVulkan(fixtures);
     testGdalWarpOptional();
 

@@ -408,7 +408,7 @@ def build_neural_manifest(model, model_id: str, extra: dict[str, Any] | None = N
         "lipschitz": {
             "type": "validated_analytic_bound",
             "value": float(model.analytic_lipschitz_bound()),
-            "method": "product of weight spectral norms, activation derivative bound and encoding gradient bound, converted to physical metres; conservative upper bound on ||grad D||",
+            "method": "product of weight spectral norms, activation derivative bound and exact Fourier feature gradient bound sqrt(sum |w|^2), converted to physical metres; conservative upper bound on ||grad D||",
             "guaranteed": True,
             "note": "valid upper bound for exact arithmetic; float32 rounding is covered by the runtime's 1.001 safety factor",
         },

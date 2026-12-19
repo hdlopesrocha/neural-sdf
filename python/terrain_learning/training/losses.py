@@ -29,14 +29,18 @@ class LossConfig:
     #       (all samples) for backward compatibility.
     #   "unit": old field-agnostic behaviour (apply to every weighted sample).
     #   "off": no Eikonal term.
+    #   "calibrated": approximate samples receive a calibrated target gradient
+    #       magnitude ``eikonal_approx_target_gamma`` (instead of assuming the
+    #       exact-distance unit gradient) with multiplier lambda_eikonal_approx.
     eikonal_mode: str = "auto"
     lambda_eikonal_approx: float = 0.0
+    eikonal_approx_target_gamma: float = 1.0
     eikonal_surface_band_m: float | None = None
     eikonal_adaptive_weight: float = 0.0
 
     def __post_init__(self) -> None:
         mode = str(self.eikonal_mode).lower()
-        if mode not in ("auto", "unit", "off"):
+        if mode not in ("auto", "unit", "off", "calibrated"):
             raise ValueError(f"unknown eikonal_mode: {self.eikonal_mode}")
         self.eikonal_mode = mode
         if self.lambda_eikonal_approx < 0 or self.eikonal_adaptive_weight < 0:
@@ -56,6 +60,7 @@ class LossConfig:
             huber_delta=d.get("huber_delta"),
             eikonal_mode=str(d.get("eikonal_mode", "auto")),
             lambda_eikonal_approx=float(d.get("lambda_eikonal_approx", 0.0)),
+            eikonal_approx_target_gamma=float(d.get("eikonal_approx_target_gamma", 1.0)),
             eikonal_surface_band_m=(None if d.get("eikonal_surface_band_m") is None
                                     else float(d.get("eikonal_surface_band_m"))),
             eikonal_adaptive_weight=float(d.get("eikonal_adaptive_weight", 0.0)),
@@ -77,11 +82,23 @@ def eikonal_field_multipliers(field_class, cfg: LossConfig) -> np.ndarray | None
         return mult
     if cfg.eikonal_mode == "off":
         return mult
-    # auto: unit gradient is appropriate only for EXACT_SDF targets
+    # auto/calibrated: unit gradient is appropriate only for EXACT_SDF targets
     mult[fc == EXACT_SDF] = 1.0
     if cfg.lambda_eikonal_approx > 0.0:
         mult[fc == APPROXIMATE_SDF] = float(cfg.lambda_eikonal_approx)
     return mult
+
+
+def eikonal_target_norms(field_class, cfg: LossConfig) -> np.ndarray | None:
+    """Per-sample target gradient magnitude for the Eikonal term."""
+    fc = None if field_class is None else np.asarray(field_class, dtype=str)
+    if cfg.eikonal_mode == "calibrated" and fc is not None:
+        gamma = np.ones(fc.shape[0], dtype=np.float64)
+        gamma[fc == APPROXIMATE_SDF] = float(cfg.eikonal_approx_target_gamma)
+        return gamma
+    if fc is None:
+        return None
+    return np.ones(fc.shape[0], dtype=np.float64)
 
 
 @dataclass
@@ -136,7 +153,10 @@ def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True)
             if ew_sum_val > 1e-12:
                 ew = T.tensor(ew_np, requires_grad=False)
                 ew_sum = T.tensor(ew_sum_val, requires_grad=False)
-                eik = (ew * (gnorm - 1.0) ** 2).sum() / ew_sum
+                tgamma_np = eikonal_target_norms(getattr(batch, "field_class", None), cfg)
+                tgamma = T.tensor(tgamma_np, requires_grad=False) if tgamma_np is not None else None
+                residual = ((gnorm - tgamma) ** 2) if tgamma is not None else ((gnorm - 1.0) ** 2)
+                eik = (ew * residual).sum() / ew_sum
                 total = total + eik * float(cfg.lambda_eikonal)
                 values["eikonal"] = float(eik.data)
                 values["grad_norm_mean"] = float((ew * gnorm).sum().data / ew_sum.data)

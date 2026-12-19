@@ -114,19 +114,31 @@ Vec3f Model::normal(const Vec3f& p, float eps) const {
 }
 
 int Model::selectLoD(float distance, float pixelAngleRadians, float targetPixelError) const {
+    LodSelectionContext ctx;
+    ctx.distance = distance;
+    ctx.pixelAngleRadians = pixelAngleRadians;
+    ctx.targetPixelError = targetPixelError;
+    return selectLoD(ctx);
+}
+
+int Model::selectLoD(const LodSelectionContext& context) const {
     const Json& levels = file_.manifest["lod_levels"];
     if (!levels.isArray() || levels.size() == 0) return 0;
-    const float denom = std::max(distance * std::max(pixelAngleRadians, 1e-9f), 1e-9f);
-    int chosen = levels.at(0)["level"].asInt(0);
-    // levels are ordered finest (0) to coarsest; pick the coarsest whose
-    // projected surface error stays within the target.
+    const float fi = std::max(context.featureImportance, 1e-6f);
+    const float ti = std::max(context.topologyImportance, 1e-6f);
+    const float gi = std::max(context.geometricImportance, 1e-6f);
+    const float target = std::max(context.targetPixelError, 1e-9f) / (fi * ti * gi);
+    const float denom = context.viewDependent
+                            ? std::max(context.distance * std::max(context.pixelAngleRadians, 1e-9f), 1e-9f)
+                            : 1.0f;
+    int chosen = 0;
     for (size_t i = 0; i < levels.size(); ++i) {
         const Json& lj = levels.at(i);
         const float err = lj["surface_error_m"].asFloat(-1.0f);
         if (err < 0.0f) continue;
         const float projected = err / denom;
         const int level = lj["level"].asInt(static_cast<int>(i));
-        if (projected <= targetPixelError) chosen = std::max(chosen, level);
+        if (projected <= target) chosen = std::max(chosen, level);
     }
     return chosen;
 }

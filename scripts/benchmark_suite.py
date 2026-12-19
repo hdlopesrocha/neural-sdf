@@ -208,6 +208,12 @@ def benchmark_native(model_path: Path, iterations: int, points: int, vulkan: boo
             out["vulkan"] = {"supported": bool(vk_rows and vk_rows[0].get("supported")),
                              "initialized": False, "reason": vk_rows[0].get("reason") if vk_rows else "failed"}
     out["ray_march"] = best.get("ray_march")
+    if not vulkan:
+        # opt-in empirical fallback mode (explicitly uncertain) for comparison
+        r = run_cmd([str(tool), "bench", str(model_path), "--points", "64", "--repeats", "1",
+                     "--march-rays", "32", "--march-steps", "1200", "--march-fallback"])
+        if r.get("returncode") == 0 and "json" in r:
+            out["ray_march_empirical_fallback"] = r["json"].get("ray_march")
     return out
 
 
@@ -329,6 +335,10 @@ def main() -> int:
                 rm = x["ray_march"]
                 lines.append(f"- Ray marching ({rm['rays']} rays): hits {rm['hits']}, median {rm['median_ms_per_ray']:.3f} ms/ray, "
                              f"p95 {rm['p95_ms_per_ray']:.3f} ms/ray")
+            if x.get("ray_march_empirical_fallback"):
+                rm = x["ray_march_empirical_fallback"]
+                lines.append(f"- Ray marching opt-in empirical fallback (explicitly uncertain, {rm['rays']} rays): hits {rm['hits']}, "
+                             f"median {rm['median_ms_per_ray']:.3f} ms/ray, p95 {rm['p95_ms_per_ray']:.3f} ms/ray")
             lines.append("")
     if "symbolic_ray_march" in b and "best_json" in b["symbolic_ray_march"]:
         rm = b["symbolic_ray_march"]["best_json"].get("ray_march")

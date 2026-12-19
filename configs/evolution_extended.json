@@ -1,0 +1,73 @@
+{
+  "name": "evolution_extended",
+  "region": "madeira_central",
+  "seed": 7,
+  "population_size": 6,
+  "generations": 4,
+  "elitism": 1,
+  "mutation_rate": 0.7,
+  "crossover_rate": 0.3,
+  "val_box_local": [
+    2550.0,
+    2550.0,
+    3450.0,
+    3450.0
+  ],
+  "sample_cache_tag": "evolution_small",
+  "graph_fit_steps": 45,
+  "graph_fit_points": 450,
+  "graph_fit_lr": 0.06,
+  "topology_dims": [
+    12,
+    6,
+    12
+  ],
+  "limits": {
+    "max_graph_nodes": 48,
+    "max_graph_parameters": 350
+  },
+  "objectives": [
+    "val_mae_m",
+    "topology_violations",
+    "graph_nodes",
+    "serialized_kb",
+    "inference_us_per_point",
+    "constraint_violations",
+    "normal_angle_deg",
+    "geological_feature_error",
+    "generalisation_error",
+    "cross_region_generalisation",
+    "uncertainty",
+    "lod_transition_error",
+    "gpu_inference_cost"
+  ],
+  "progressive": {
+    "enabled": true,
+    "screen_samples": 300,
+    "screen_topology_dims": [
+      8,
+      4,
+      8
+    ],
+    "medium_samples": 700,
+    "medium_topology_dims": [
+      16,
+      8,
+      16
+    ],
+    "screen_reject_factor": 3.0,
+    "medium_reject_factor": 2.0
+  },
+  "uncertainty_ensemble_members": 2,
+  "uncertainty_target_coverage": 0.9,
+  "feature_objective_columns": 120,
+  "generalisation_region": "madeira_west",
+  "cross_region_samples": 200,
+  "gpu_objective_points": 512,
+  "gpu_objective_repeats": 3,
+  "lod_objective_config": {
+    "steps": 12,
+    "batch_size": 32,
+    "probe_points": 64
+  }
+}

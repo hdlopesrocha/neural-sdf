@@ -39,6 +39,13 @@ def main() -> int:
                           "lipschitz": float(nm.analytic_lipschitz_bound()),
                           "bounds_min": dmin.tolist(), "bounds_max": dmax.tolist()}
 
+    # ladder metadata fixture for runtime LoD selection tests
+    export_model(nm, OUT / "ladder_neural.tslm", "fixture_ladder_neural",
+                 {"lod_levels": [
+                     {"level": 0, "name": "full", "surface_error_m": 0.1},
+                     {"level": 1, "name": "coarse", "surface_error_m": 1.2},
+                 ]})
+
     # ---- 2. Fourier + hash-grid neural model ------------------------------
     hcfg = {"encoding": "fourier_hash", "fourier": {"num_frequencies": 2, "include_input": True, "sigma": 1.0, "seed": 1},
             "hash": {"num_levels": 2, "base_resolution": 4, "max_resolution": 8, "features_per_level": 2, "table_size": 64},
@@ -447,6 +454,40 @@ def main() -> int:
                  "sha256": "0" * 64}]
     malformed.append(write_mal("bad_block_digest.tslm", craft(wrong_block_digest, [payload16])))
     fixtures["malformed_tslm"] = malformed
+
+    # ---- 9. compact TSLO v2 shared-representation octree fixture ----------
+    from terrain_learning.lod.octree import FLAG_SHARED, NeuralOctree, OctreeNode
+    def periodic_spheres(p):
+        p = np.asarray(p, dtype=np.float64).reshape(-1, 3)
+        cell = np.floor(p / 2.0)
+        centers = cell * 2.0 + 1.0
+        return np.linalg.norm(p - centers, axis=1) - 0.35
+    ot = NeuralOctree()
+    root = OctreeNode(mn=np.zeros(3), size=4.0, corners=periodic_spheres(np.array([[((c >> 2) & 1) * 4.0, ((c >> 1) & 1) * 4.0, (c & 1) * 4.0] for c in range(8)])), children=[-1] * 8)
+    ot.nodes = [root]
+    for c in range(8):
+        mn = np.array([((c >> 2) & 1) * 2.0, ((c >> 1) & 1) * 2.0, (c & 1) * 2.0])
+        pts8 = np.array([[mn[0] + ((k >> 2) & 1) * 2.0, mn[1] + ((k >> 1) & 1) * 2.0, mn[2] + (k & 1) * 2.0] for k in range(8)])
+        ot.nodes.append(OctreeNode(mn=mn, size=2.0, corners=periodic_spheres(pts8), parent=0))
+        root.children[c] = len(ot.nodes) - 1
+    ot.domain_min = np.zeros(3); ot.domain_max = np.full(3, 4.0)
+    ded = ot.deduplicate(periodic_spheres, descriptor_mode="corner")
+    assert ded["merged"] == 7, ded
+    eval_pts = np.array([[0.5, 0.5, 0.5], [1.0, 1.0, 1.0], [3.2, 1.4, 2.7], [2.4, 3.1, 1.8], [3.9, 3.9, 3.9]])
+    vals_v1 = ot.eval_trilinear(eval_pts)
+    v1_path = OUT / "shared_octree.tslo"
+    v2_path = OUT / "compact_octree.tslo"
+    ot.save(v1_path, compact=False)
+    ot.save(v2_path, compact=True)
+    back = NeuralOctree.load(v2_path)
+    vals_v2 = back.eval_trilinear(eval_pts)
+    assert np.allclose(vals_v1, vals_v2, atol=1e-6, equal_nan=True), (vals_v1, vals_v2)
+    assert v2_path.stat().st_size < v1_path.stat().st_size
+    fixtures["compact_octree"] = {
+        "file": "compact_octree.tslo", "v1_file": "shared_octree.tslo", "v2_size": v2_path.stat().st_size,
+        "v1_size": v1_path.stat().st_size, "nodes": len(ot.nodes), "leaves": ot.leaf_count(),
+        "merged": ded["merged"], "points": eval_pts.tolist(), "values": vals_v1.tolist(),
+    }
 
     (OUT / "fixtures.json").write_text(json.dumps(fixtures, indent=1))
     print(f"fixtures written to {OUT}: neural, hash, symbolic ({len(g.nodes)} nodes), hybrid, ill-conditioned (L={L:.2f}, naive misses={misses}/{len(rays)})")

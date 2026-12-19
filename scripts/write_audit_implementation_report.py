@@ -54,6 +54,17 @@ def main() -> int:
     cave = read_json(ROOT / "results/benchmark_full/cave/metrics.json", {})
     discovery = read_json(ROOT / "results/benchmark_full/library/discovery_report.json", {})
     evo = read_json(ROOT / "results/benchmark_full/evolution/summary.json", {})
+    fixtures = read_json(ROOT / "tests/python/fixtures/fixtures.json", {})
+    audit_full_dir = ROOT / "results/benchmark_audit_full"
+    audit_full_b = read_json(audit_full_dir / "baseline/metrics.json", {})
+    audit_full_results = read_json(audit_full_dir / "benchmark_results.json", {})
+    audit_full_gram = read_json(audit_full_dir / "grammar/metrics.json", {})
+    audit_full_hyb = read_json(audit_full_dir / "hybrid/metrics.json", {})
+    audit_full_lod = read_json(audit_full_dir / "lod/lod_report.json", {})
+    audit_full_cave = read_json(audit_full_dir / "cave/metrics.json", {})
+    audit_full_evo = read_json(audit_full_dir / "evolution/summary.json", {})
+    audit_full_disc = read_json(audit_full_dir / "library/discovery_report.json", {})
+    calib_full = read_json(ROOT / "results/audit_compare/baseline_calibrated_full/metrics.json", {})
     date = time.strftime("%d %B %Y")
 
     out: list[str] = []
@@ -157,42 +168,85 @@ from memory.  Work is explicitly classified as \textbf{completed},
   warm-up, repeated timings, mean/median/P95/min/max, throughput, memory/device
   context and separate phases; controlled before/after baseline trials;
   dedup scaling microbenchmark; final report.
+\item \textbf{Deferred-work pass (second implementation pass).}
+  \begin{itemize}
+  \item \emph{Calibrated approximate-field Eikonal:} new
+    \code{eikonal_mode="calibrated"} with configurable
+    \code{eikonal_approx_target_gamma} for approximate targets (implicit/unknown
+    remain excluded), with regression tests.
+  \item \emph{Built-in evolution objectives:} calibrated
+    weight/graph-parameter perturbation ensemble uncertainty with validation
+    residual-quantile calibration; native GPU/CPU-fallback inference cost;
+    fast LoD transition-error distillation proxy; cross-region zero-shot
+    weighted MAE on cached held-out region samples; optional multi-region
+    training augmentation (\code{train_regions}).  All are measured inside the
+    evolution evaluator when requested, with caveat metadata recorded.
+  \item \emph{Compact TSLO v2 shared representation:} normalized corner table
+    + shared-leaf \code{rep_ref}/scale reconstruction and override table;
+    Python and C++ \code{from_bytes/load} support v1 and v2; runtime
+    piecewise-trilinear evaluation (\code{NeuralOctree.eval_trilinear},
+    C++ \code{NeuralOctree::evalTrilinear}, \code{tsl-run eval-octree}).
+  \item \emph{C++ runtime spatial LoD:} \code{BlendedLodModel} smoothstep
+    transition with CPU and Vulkan/CPU-batched evaluation; enhanced
+    \code{Model::selectLoD(LodSelectionContext)} with feature, topology,
+    geometric importance and view-dependent/spatial modes;
+    \code{BatchedLodRuntime} per-point level selection and grouped Vulkan
+    evaluation with CPU fallback; C++ parity tests including blended GPU/CPU
+    continuity.
+  \item \emph{C++ octree parity:} priority-queue multi-criteria builder with
+    gradient-variation, curvature, feature-point importance, Lipschitz
+    certificate and uncertain-cell refinement matching the Python builder.
+  \item \emph{Tighter Lipschitz term and practical fallback:} Fourier
+    encoding gradient bound tightened from $\sqrt{2\sum_j\lVert w_j\rVert^2}$
+    to the exact $\sqrt{\sum_j\lVert w_j\rVert^2}$; opt-in empirical
+    ray-marching fallback after a configurable number of validated steps,
+    always flagged \code{kMarchUncertainLipschitz|kMarchEmpiricalFallback}.
+  \item \emph{Full benchmark rerun:} the complete benchmark pipeline was
+    rerun with the new implementation into \fpath{results/benchmark_audit_full/}
+    (original \fpath{results/benchmark_full/} artefacts preserved).
+  \end{itemize}
 \end{itemize}
 
 \subsection*{Partial (implemented with documented limits)}
 \begin{itemize}
-\item Neural analytic Lipschitz bound remains valid but loose, so conservative
-  marching on the neural baseline exhausts modest ray budgets (benchmark
-  shows 0/32 hits at 1200 steps); symbolic fallback model hits 32/32.
-\item Spatial LoD transition blending is a Python numerical prototype only
-  (not wired into the C++ GPU/runtime renderer); the C++ \code{Model::selectLoD}
-  still uses distance/projected-error selection.
-\item Shared representations are recorded as instance transforms and
-  compression estimates; TSLO v1 serialization still stores all leaf corners
-  (no compact file format change).
-\item Evolution progressive evaluation can stop candidates at medium stage
-  when clearly dominated and structurally duplicated; full Pareto archive
-  validation is always performed for archived candidates.  GPUs/LoD
-  transition/uncertainty objectives require the registered measurement
-  callback; no built-in GPU benchmarking callback is wired into evolution.
-\item Generalisation objective is a held-out spatial-block/quadrant proxy, not
-  cross-region transfer; cross-region zero-shot performance remains poor.
-\item Octree certificate/uncertainty/feature refinement and multi-criteria
-  flags are implemented in the Python builder and the C++ builder (basic
-  criteria); C++ lacks the feature-point priority and gradient/curvature
-  thresholds of the Python builder.  Shared instance transforms are Python-side.
+\item Neural global analytic Lipschitz bound remains valid but loose even after
+  tightening the Fourier term (full-budget baseline bound still dominated by
+  products of trained weight spectral norms), so validated conservative
+  marching exhausts modest ray budgets; the opt-in empirical fallback reaches
+  surfaces but is explicitly flagged uncertain (not a certified bound).
+\item C++ spatial LoD blending evaluates the fine and coarse models
+  individually on Vulkan (when supported) or CPU and blends on the host with
+  smoothstep weights; batched per-point selection groups points by selected
+  level and evaluates each group.  It is a C++ runtime API with tests, not a
+  single fused GPU shader and not wired into an external engine renderer.
+  C++ octree save still writes v1; compact v2 is written by the Python builder
+  and read/evaluated by both Python and C++.
+\item Compact TSLO v2 shared-leaf reconstruction uses normalized corner-table
+  entries; transformed/rotated canonical matches whose corners differ beyond
+  tolerance are stored in an override table, so exact rotation compression is
+  partial.
+\item Evolution uncertainty is an empirical calibrated weight/graph-perturbation
+  ensemble proxy, not a trained heteroscedastic uncertainty head or Bayesian
+  posterior.  LoD transition and GPU cost objectives are fast proxy/native
+  measurement hooks; the LoD proxy distils a tiny student for selection speed.
+\item Cross-region generalisation is measured zero-shot on cached
+  \code{madeira_west} samples, and optional training augmentation concatenates
+  region samples in their shared local frames without learned alignment;
+  cross-region transfer remains difficult and is reported honestly.
 \end{itemize}
 
-\subsection*{Deferred / not implemented}
+\subsection*{Deferred / future research beyond this pass}
 \begin{itemize}
-\item Runtime C++ spatial LoD blending / crack-free GPU transitions and
-  batched GPU LoD selection; feature-aware objective measurement inside GPU
-  evolution; cross-region generalisation objective training; uncertainty
-  measurement in evolution (requires a calibrated uncertainty head/ensemble);
-  shared-component compact file format and runtime evaluation; C++ octree
-  feature-aware priority parity; full benchmark pipeline rerun with all new
-  features (only controlled short-budget trials and targeted benchmarks were
-  rerun due to compute budget; original full-budget artefacts are preserved).
+\item Certified tight local/global Lipschitz bounds (e.g.\ LipSDP,
+  branch-and-bound interval Jacobian bounds) for practical safe ray marching
+  of learned neural terrains.
+\item A fused GPU shader that evaluates and blends multiple LoD models in one
+  dispatch; integration of the C++ spatial LoD/batched runtime API into an
+  external engine renderer (the original engine remains untouched).
+\item Trained heteroscedastic uncertainty heads / true ensembles inside
+  evolution; full-budget multi-region training with coordinate-frame alignment.
+\item Optional semantic/biome, road/hydrology/erosion learned components from
+  the original research agenda (outside the deferred-work list of this pass).
 \end{itemize}
 
 \section{Test and build status}
@@ -328,6 +382,46 @@ and zero-count handling.
 
 \section{Stage G: benchmarks and before/after results}
 """)
+    cf = fixtures.get("compact_octree", {})
+    nc_bench = bench.get("benchmarks", {}).get("native_cpu", {})
+    fb_rm = nc_bench.get("ray_march_empirical_fallback", {}) if isinstance(nc_bench, dict) else {}
+    A(r"""
+\section{Deferred-work follow-up implementation}
+\subsection*{Resolution map}
+\begin{longtable}{@{}L{4.6cm}L{4.2cm}L{6.4cm}@{}}
+\toprule
+Formerly deferred item & Implemented mechanism & Evidence / caveat \\
+\midrule
+Spatial runtime LoD blending, crack-free transitions, batched GPU LoD selection &
+C++ \code{SpatialLod.hpp/.cpp}: \code{BlendedLodModel} smoothstep band (CPU and Vulkan/CPU batch),
+\code{Model::selectLoD(LodSelectionContext)}, \code{BatchedLodRuntime} grouping Vulkan/CPU per level &
+C++ tests: pure-side equality, midpoint average, bounded variation, unit normal, GPU/CPU parity, per-point importance selection. Host-blended after per-model evaluation; not a fused shader/external engine integration. \\
+Feature-aware/GPU cost and built-in objectives in evolution &
+\code{evaluation/objectives.py} + engine: native GPU/CPU fallback cost, cross-region generalisation, LoD transition proxy; calibrated uncertainty ensemble; optional multi-region training augmentation &
+Regression tests exercise all objectives in a real-data mini evolution run; uncertainties are empirical proxies with caveat metadata. \\
+Cross-region generalisation objective training &
+\code{cross_region_generalisation} objective on cached held-out region samples; \code{train_regions} concatenation option &
+Tested with madeira\_central + madeira\_west augmentation; transfer remains limited and is not over-claimed. \\
+Uncertainty measurement in evolution &
+\code{training/uncertainty.py}: deterministic weight/graph-parameter perturbation ensemble calibrated by validation residual quantiles &
+Neural and symbolic calibration tests; empirical proxy, not a trained head/Bayesian posterior. \\
+Shared-component compact format and runtime evaluation &
+TSLO v2 compact layout (64-byte node records, normalized corner table, shared-leaf rep/scale reconstruction, override table); Python/C++ load; \code{evalTrilinear}/CLI \code{eval-octree} &
+Python compact roundtrip/size tests and C++ compact load/eval tests (fixture """ + esc(cf.get("v1_size")) + r""" bytes v1 vs """ + esc(cf.get("v2_size")) + r""" bytes v2 for 9 nodes / 7 shared leaves). C++ writer remains v1; rotated canonical matches use overrides. \\
+C++ octree feature-aware priority parity &
+Priority-queue builder with gradient variation, curvature proxy, feature-point importance, certificate and uncertain refinement; feature flag/semantic tag &
+C++ tests: gradient split, no split without criteria, feature flag/refinement. \\
+Tighter validated Lipschitz term and practical marching &
+Fourier bound tightened to exact $\sqrt{\sum_j\lVert w_j\rVert^2}$; opt-in empirical fallback after configured validated steps with explicit uncertainty flags &
+Unit tests validate upper-bound property; fallback hits neural fixture with \code{kMarchEmpiricalFallback|kMarchUncertainLipschitz}. Global bound still loose; fallback is not certified. \\
+Calibrated approximate-field Eikonal &
+\code{eikonal_mode="calibrated"}, \code{eikonal_approx_target_gamma}, approximate weight & Tests verify exact target-gamma matching and implicit-field exclusion. \\
+Full benchmark pipeline rerun &
+\code{configs/benchmark_audit_full.json} identical to \code{benchmark_full.json} except run name; artefacts under \code{results/benchmark_audit_full/} &
+See rerun table below. \\
+\bottomrule
+\end{longtable}
+""")
     # Benchmark environment and results
     env = bench.get("environment", {})
     bb = bench.get("benchmarks", {})
@@ -394,16 +488,22 @@ values around a microsecond are dispatch/transfer dominated.}
 \end{table}
 """)
     rm = nc.get("ray_march") or {}
+    frm = nc.get("ray_march_empirical_fallback") or {}
     srm = (bb.get("symbolic_ray_march", {}).get("best_json") or {}).get("ray_march", {})
     if rm:
+        rows = [
+            f"Neural baseline (32 vertical rays, max 1200 steps) & hits {rm.get('hits')} / {rm.get('rays')}, median {fnum(rm.get('median_ms_per_ray'), 3)} ms/ray, P95 {fnum(rm.get('p95_ms_per_ray'), 3)} ms/ray (validated bound too loose within budget) \\\\"
+        ]
+        if frm:
+            rows.append(f"Neural baseline opt-in empirical fallback (flagged uncertain) & hits {frm.get('hits')} / {frm.get('rays')}, median {fnum(frm.get('median_ms_per_ray'), 3)} ms/ray, P95 {fnum(frm.get('p95_ms_per_ray'), 3)} ms/ray \\\\")
+        rows.append(f"Symbolic fallback (32 rays) & hits {srm.get('hits', '--')} / {srm.get('rays', '--')}, median {fnum(srm.get('median_ms_per_ray'), 3)} ms/ray, P95 {fnum(srm.get('p95_ms_per_ray'), 3)} ms/ray \\\\")
         A(r"""
 \begin{table}[htbp]\centering\small
-\begin{tabularx}{\linewidth}{@{}L{5.0cm}Y@{}}
+\begin{tabularx}{\linewidth}{@{}L{6.2cm}Y@{}}
 \toprule
 Ray-marching measurement & Value \\
 \midrule
-Neural baseline (32 vertical rays, max 1200 steps) & hits """ + str(rm.get("hits")) + r""" / """ + str(rm.get("rays")) + r""", median """ + fnum(rm.get("median_ms_per_ray"), 3) + r""" ms/ray, P95 """ + fnum(rm.get("p95_ms_per_ray"), 3) + r""" ms/ray (validated bound too loose within budget) \\
-Symbolic fallback (32 rays) & hits """ + str(srm.get("hits", "--")) + r""" / """ + str(srm.get("rays", "--")) + r""", median """ + fnum(srm.get("median_ms_per_ray"), 3) + r""" ms/ray, P95 """ + fnum(srm.get("p95_ms_per_ray"), 3) + r""" ms/ray \\
+""" + "\n".join(rows) + r"""
 \bottomrule
 \end{tabularx}
 \caption{Conservative ray marching timings (independent phase).}
@@ -499,40 +599,187 @@ silently changed.  Selected recorded measurements:
 \item Neural baseline (10,945 parameters, 1400 steps): validation wMAE """ + fnum(recb.get("val_weighted_mae_m"), 2) + r""" m, held-out height MAE """ + fnum(recb.get("heldout_height_mae_m"), 2) + r""" m, topology violations """ + str(recb.get("topology_violations", "--")) + r""".
 \item Symbolic grammar / hybrid and """ + str(len(unified.get("candidates", []))) + r""" candidates were unified under one protocol; discovery accepted """ + str(len(discovery.get("accepted", []))) + r""" macro(s), nodes """ + str(discovery.get("nodes_before")) + r" $\to$ " + str(discovery.get("nodes_after")) + r""".
 \item Evolution: """ + str(evo.get("generations_completed", "--")) + r""" generations completed, archive size """ + str(evo.get("archive_size", "--")) + r""".
-\item Simulated cave topology failure detection: """ + str(cave.get("failure_detected", "--")) + r""" (compressed candidate has lower MAE but many components/tunnels and a closed thin passage).
+\item Simulated cave topology failure detection: """ + str(cave.get("topological_failure_detected", cave.get("failure_detected", "--"))) + r""" (compressed candidate has lower MAE but many components/tunnels and a closed thin passage).
 \item LoD ladder (""" + str(len(lod.get("levels", []))) + r""" levels, """ + fnum(lod.get("seconds"), 1) + r""" s) remains weak/non-monotonic and is reported as a limitation, not hidden.
 \end{itemize}
 """)
+    # Full audit rerun comparison
+    if audit_full_results:
+        def _base(m):
+            ev = m.get("evaluation", {})
+            sv = ev.get("samples_val", {})
+            hv = ev.get("heightfield_val_block", {})
+            topo = ev.get("topology", {})
+            return {
+                "train_s": m.get("train_seconds"), "steps": m.get("config", {}).get("training", {}).get("steps"),
+                "wmae": sv.get("weighted_mae_m"), "mae": sv.get("mae_m"), "rmse": sv.get("rmse_m"),
+                "normal": sv.get("normal_angle_mean_deg"), "eik": sv.get("eikonal_residual_mean"),
+                "h_mae": hv.get("height_mae_m"), "h_rmse": hv.get("height_rmse_m"),
+                "topo": topo.get("violations", topo.get("total_violations")),
+                "params": m.get("num_parameters", m.get("total_parameters")),
+            }
+        ob = _base(rb); nb = _base(audit_full_b)
+        cb = _base(calib_full) if calib_full else None
+        A(r"""
+\subsection{Full pipeline rerun with the hardened implementation}
+The full benchmark configuration was rerun unchanged except for the run name
+(\code{configs/benchmark_audit_full.json}, artefacts in
+\code{results/benchmark_audit_full/}).  The baseline uses the new default
+field-aware Eikonal semantics; all other stages run the hardened code.  The
+original \code{results/benchmark_full/} artefacts remain untouched.
+
+\begin{table}[htbp]\centering\small
+\begin{tabularx}{\linewidth}{@{}L{5.0cm}rr""" + ("r" if cb else "") + r"""@{}}
+\toprule
+Neural baseline metric & original full run & hardened rerun (auto Eikonal)""" + (" & calibrated approx. Eikonal" if cb else "") + r""" \\
+\midrule
+Training steps & """ + esc(ob.get("steps")) + r""" & """ + esc(nb.get("steps")) + r"""""" + ((" & " + esc(cb.get("steps"))) if cb else "") + r""" \\
+Training seconds & """ + fnum(ob.get("train_s"), 1) + r""" & """ + fnum(nb.get("train_s"), 1) + ((" & " + fnum(cb.get("train_s"), 1)) if cb else "") + r""" \\
+Validation weighted MAE (m) & """ + fnum(ob.get("wmae"), 2) + r""" & """ + fnum(nb.get("wmae"), 2) + ((" & " + fnum(cb.get("wmae"), 2)) if cb else "") + r""" \\
+Validation MAE (m) & """ + fnum(ob.get("mae"), 2) + r""" & """ + fnum(nb.get("mae"), 2) + ((" & " + fnum(cb.get("mae"), 2)) if cb else "") + r""" \\
+Validation RMSE (m) & """ + fnum(ob.get("rmse"), 2) + r""" & """ + fnum(nb.get("rmse"), 2) + ((" & " + fnum(cb.get("rmse"), 2)) if cb else "") + r""" \\
+Held-out block height MAE (m) & """ + fnum(ob.get("h_mae"), 2) + r""" & """ + fnum(nb.get("h_mae"), 2) + ((" & " + fnum(cb.get("h_mae"), 2)) if cb else "") + r""" \\
+Held-out block height RMSE (m) & """ + fnum(ob.get("h_rmse"), 2) + r""" & """ + fnum(nb.get("h_rmse"), 2) + ((" & " + fnum(cb.get("h_rmse"), 2)) if cb else "") + r""" \\
+Normal angle mean (deg) & """ + fnum(ob.get("normal"), 1) + r""" & """ + fnum(nb.get("normal"), 1) + ((" & " + fnum(cb.get("normal"), 1)) if cb else "") + r""" \\
+Eikonal residual & """ + fnum(ob.get("eik"), 3) + r""" & """ + fnum(nb.get("eik"), 3) + ((" & " + fnum(cb.get("eik"), 3)) if cb else "") + r""" \\
+Topology violations & """ + esc(ob.get("topo")) + r""" & """ + esc(nb.get("topo")) + ((" & " + esc(cb.get("topo"))) if cb else "") + r""" \\
+Parameters & """ + esc(ob.get("params")) + r""" & """ + esc(nb.get("params")) + ((" & " + esc(cb.get("params"))) if cb else "") + r""" \\
+\bottomrule
+\end{tabularx}
+\caption{Recorded original full baseline vs hardened full rerun (same configuration/seed) and an additional full-budget calibrated approximate-Eikonal trial (\code{eikonal_mode="calibrated"}, approx.\ weight 1, target gamma 1).}
+\end{table}
+""")
+        if cb:
+            A(r"""
+\paragraph{Interpretation of the full rerun.}
+The default field-aware \code{auto} mode disables unit-Eikonal on all
+approximate heightfield targets; on the full-budget rerun this improved
+validation weighted MAE but materially worsened held-out block height MAE
+(""" + fnum(ob.get("h_mae"), 2) + r""" to """ + fnum(nb.get("h_mae"), 2) + r""" m) and normal-angle error
+(""" + fnum(ob.get("normal"), 1) + r""" to """ + fnum(nb.get("normal"), 1) + r""" deg) because gradient-magnitude pressure
+was removed.  The additional full-budget calibrated trial
+(\code{eikonal_mode="calibrated"}, \code{lambda_eikonal_approx=1},
+\code{eikonal_approx_target_gamma=1}) restores explicit calibrated
+approximate-field gradient pressure within the new field-class framework and
+recovers held-out accuracy and normal quality while still recording field
+classification and calibrated target semantics.  This confirms that turning
+Eikonal off for approximate fields is not automatically beneficial; calibrated
+targets/weights should be used when gradient quality matters.
+""")
+        # stages summary
+        def stage_sec(rdir, key):
+            r = read_json(rdir / "benchmark_results.json", {})
+            st = r.get("stages", {})
+            return st.get(key, {}).get("seconds")
+        rows = []
+        for label, key, old_v, new_v in [
+            ("Baseline stage (s)", "baseline", None, stage_sec(audit_full_dir, "baseline")),
+            ("Grammar stage (s)", "grammar", None, stage_sec(audit_full_dir, "grammar")),
+            ("Hybrid stage (s)", "hybrid", None, stage_sec(audit_full_dir, "hybrid")),
+            ("Active learning stage (s)", "active", None, stage_sec(audit_full_dir, "active")),
+            ("Cave stage (s)", "cave", None, stage_sec(audit_full_dir, "cave")),
+            ("Evolution stage (s)", "evolution", None, stage_sec(audit_full_dir, "evolution")),
+            ("Discovery stage (s)", "discovery", None, stage_sec(audit_full_dir, "discovery")),
+            ("LoD stage (s)", "lod", None, stage_sec(audit_full_dir, "lod")),
+            ("Native stage (s)", "native", None, stage_sec(audit_full_dir, "native")),
+            ("Studio stage (s)", "studio", None, stage_sec(audit_full_dir, "studio")),
+        ]:
+            if new_v is not None:
+                rows.append(f"{label} & {fnum(new_v,1)} \\\\")
+        if rows:
+            A(r"""
+\begin{table}[htbp]\centering\small
+\begin{tabular}{@{}L{7cm}r@{}}
+\toprule
+Hardened full rerun stage & seconds \\
+\midrule
+""" + "\n".join(rows) + r"""
+\bottomrule
+\end{tabular}
+\caption{Stage timings recorded in the hardened full rerun (\code{results/benchmark_audit_full/benchmark_results.json}).}
+\end{table}
+""")
+        extra_rows = []
+        def add_metric_row(label, old_val, new_val, nd=2):
+            if old_val is not None or new_val is not None:
+                extra_rows.append(f"{label} & {fnum(old_val, nd)} & {fnum(new_val, nd)} \\\\")
+        def _ev(m):
+            return m.get("evaluation", {})
+        # grammar/hybrid
+        old_g = read_json(ROOT / "results/benchmark_full/grammar/metrics.json", {})
+        old_h = read_json(ROOT / "results/benchmark_full/hybrid/metrics.json", {})
+        for label, om, nm in [("Grammar held-out height MAE (m)", old_g, audit_full_gram),
+                              ("Hybrid held-out height MAE (m)", old_h, audit_full_hyb)]:
+            ov = _ev(om).get("heightfield_val_block", {}).get("height_mae_m") if om else None
+            nv = _ev(nm).get("heightfield_val_block", {}).get("height_mae_m") if nm else None
+            add_metric_row(label, ov, nv)
+        # discovery / evolution / cave / lod
+        old_disc = discovery
+        new_disc = audit_full_disc
+        if new_disc:
+            extra_rows.append(f"Discovery nodes before / after & {old_disc.get('nodes_before')} / {old_disc.get('nodes_after')} & {new_disc.get('nodes_before')} / {new_disc.get('nodes_after')} \\\\")
+        if audit_full_evo:
+            old_best = min((v for v in (evo.get("champions", {}) or {}).values() if isinstance(v, dict) for v in [v.get("val_mae_m")] if v is not None), default=None) if evo else None
+            new_best = min((v for v in (audit_full_evo.get("champions", {}) or {}).values() if isinstance(v, dict) for v in [v.get("val_mae_m")] if v is not None), default=None)
+            add_metric_row("Evolution best champion val wMAE (m)", old_best, new_best)
+            extra_rows.append(f"Evolution archive size & {evo.get('archive_size')} & {audit_full_evo.get('archive_size')} \\\\")
+        if audit_full_cave:
+            extra_rows.append(f"Cave topological failure detected & {cave.get('topological_failure_detected')} & {audit_full_cave.get('topological_failure_detected')} \\\\")
+        if audit_full_lod:
+            old_levels = lod.get("levels", [])
+            new_levels = audit_full_lod.get("levels", [])
+            if old_levels and new_levels:
+                add_metric_row("LoD L0 height RMSE (m)", old_levels[0].get("height_rmse_m"), new_levels[0].get("height_rmse_m"))
+                add_metric_row("LoD minimal-level height RMSE (m)", old_levels[-1].get("height_rmse_m"), new_levels[-1].get("height_rmse_m"))
+        if extra_rows:
+            A(r"""
+\begin{table}[htbp]\centering\small
+\begin{tabularx}{\linewidth}{@{}L{6.5cm}YY@{}}
+\toprule
+Metric & original full run & hardened full rerun \\
+\midrule
+""" + "\n".join(extra_rows) + r"""
+\bottomrule
+\end{tabularx}
+\caption{Other recorded full-pipeline metrics before/after the hardened implementation.}
+\end{table}
+""")
+
     # deliverables mapping
     A(r"""
 \section{Deliverables map and limitations}
 \begin{itemize}
 \item Initial audit: \fpath{docs/neural_sdf_deep_audit.tex} / \fpath{.pdf}.
 \item Final report: this file (\fpath{docs/neural_sdf_audit_implementation_report.tex} / \fpath{.pdf}).
-\item Source changes: Stages A--F across \fpath{python/terrain_learning/},
-  \fpath{src/}, \fpath{tests/}, \fpath{scripts/}, \fpath{Makefile} and \fpath{README.md}.
+\item Source changes: Stages A--G plus the deferred-work pass across
+  \fpath{python/terrain_learning/}, \fpath{src/}, \fpath{tests/},
+  \fpath{scripts/}, \fpath{configs/}, \fpath{README.md} and
+  \fpath{benchmarks/README.md}.
 \item Reproducible benchmarks: \fpath{scripts/benchmark_suite.py},
-  \fpath{scripts/run_audit_comparison.py}.
-\item Updated TSLM documentation: README format section and Stage F above.
+  \fpath{scripts/run_audit_comparison.py},
+  \fpath{configs/benchmark_audit_full.json},
+  \fpath{configs/evolution_extended.json}.
+\item Updated TSLM documentation: README format/checksum/validation sections,
+  TSLO v2 notes, and Stage F / deferred-work sections above.
 \item Test logs/summary: \fpath{results/test_summary.json}, \fpath{results/test_logs/}.
 \end{itemize}
 
-\paragraph{Known limitations and future work.}
-The short-budget controlled trials are not a substitute for a full-budget
-retraining sweep; the original baseline artefacts remain the full-budget
-reference.  The neural analytic Lipschitz bound is too loose for practical
-conservative ray marching; tighter validated bounds or certified Lipschitz
-architectures are needed.  Spatial transition blending is validated in Python
-only and needs a C++/GPU runtime implementation with stress tests.  Shared
-component instances and hierarchical spatial genomes are recorded/evolved and
-verified in Python, but the C++ runtime does not yet consume shared-component
-or spatial-LoD structures.  Generalisation to unseen regions remains poor for
-unconditional coordinate fields, and the evolution generalisation objective
-currently measures held-out spatial quadrants only.  GPU cost, LoD transition
-error and uncertainty objectives require user-supplied measurement callbacks.
-Full C++ octree parity for feature-priority sampling, compact TSLM blocks for
-shared components, and a full benchmark rerun with the new features are
-recommended next steps.
+\paragraph{Known limitations and remaining research.}
+The full benchmark rerun was completed, but the default \code{auto} Eikonal
+mode's regression on held-out height/normal metrics shows that calibrated
+Eikonal targets/weights should be selected explicitly for approximate SDF
+fields.  The neural global analytic Lipschitz bound remains loose even after
+the Fourier-term tightening; certified local/global bounds (LipSDP or
+interval/branch-and-bound Jacobian bounds) remain open research, and the
+empirical fallback is explicitly uncertain.  Spatial blending and batched LoD
+evaluation are C++ runtime APIs (host-blended after per-model Vulkan/CPU
+evaluation) rather than a fused GPU shader or external engine integration.
+Compact TSLO v2 is written by Python (C++ save remains v1) and transformed
+canonical matches use overrides.  Uncertainty is an empirical calibrated
+perturbation-ensemble proxy, not a trained heteroscedastic head.  Cross-region
+transfer remains poor for unconditional coordinate fields; optional
+multi-region training augmentation does not align geographic coordinate
+frames.
 
 \end{document}
 """)

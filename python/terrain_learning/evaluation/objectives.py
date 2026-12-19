@@ -1,0 +1,131 @@
+"""Built-in measurements for optional evolutionary objectives.
+
+Provides reproducible, explicitly-labelled measurements for GPU inference cost
+(native Vulkan/CPU fallback benchmark), cross-region zero-shot generalisation
+and a lightweight LoD transition-error proxy.  These are optional objectives
+used only when requested; their caveats are recorded next to every value.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from ..config import ProjectPaths
+from ..datasets.groundtruth import SampleSet
+from ..lod.hierarchy import train_student
+from ..training.metrics import eval_model, evaluate_samples
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def measure_gpu_inference_cost(model_path: str | Path, *, points: int = 1024, repeats: int = 3,
+                               run_bin: str | Path | None = None) -> dict[str, Any]:
+    """Measure GPU/backend inference cost using the native benchmark tool.
+
+    If the model architecture is unsupported by the Vulkan path or no Vulkan
+    device is available, the measured CPU fallback cost is reported with
+    ``vulkan_supported=False`` so the objective remains a truthful backend-cost
+    measurement rather than silently pretending GPU support.
+    """
+    tool = Path(run_bin) if run_bin is not None else (ROOT / "bin" / "tsl-run")
+    if not tool.exists():
+        raise RuntimeError(f"native benchmark tool not found: {tool}")
+    cmd = [str(tool), "bench", str(model_path), "--points", str(int(points)),
+           "--repeats", str(int(repeats)), "--vulkan"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0:
+        raise RuntimeError(f"native benchmark failed: {proc.stderr[-300:]}")
+    j = json.loads(proc.stdout)
+    vk = j.get("vulkan") or {}
+    supported = bool(vk.get("supported"))
+    initialized = bool(vk.get("initialized"))
+    if supported and initialized and vk.get("gpu_us_per_point") is not None:
+        cost = float(vk["gpu_us_per_point"])
+        backend = "vulkan_neural_component" if j.get("kind") != "hybrid" else "vulkan_neural_residual_only"
+    else:
+        cost = float(j.get("cpu_us_per_point", j.get("cpu_neural_us_per_point", float("inf"))))
+        backend = "cpu_fallback"
+    return {
+        "gpu_inference_cost": cost,
+        "backend": backend,
+        "vulkan_supported": supported,
+        "vulkan_initialized": initialized,
+        "device": vk.get("device"),
+        "cpu_us_per_point": j.get("cpu_us_per_point"),
+        "cpu_neural_us_per_point": j.get("cpu_neural_us_per_point"),
+        "max_abs_diff_vs_cpu": vk.get("max_abs_diff_vs_cpu"),
+        "note": ("For hybrid models Vulkan evaluates the neural residual only and the host adds "
+                 "the symbolic base on CPU; unsupported architectures report CPU fallback cost."),
+    }
+
+
+def measure_cross_region_generalisation(model, region_id: str = "madeira_west", *,
+                                        max_points: int = 300, seed: int = 11) -> dict[str, Any]:
+    """Zero-shot cross-region weighted sample MAE on held-out region samples."""
+    from .data import full_region_eval_samples
+    samples = full_region_eval_samples(region_id)
+    # Cap evaluation size deterministically while keeping all weight classes.
+    sm = evaluate_samples(model, samples, max_points=int(max_points), seed=int(seed))
+    return {
+        "cross_region_generalisation": float(sm.get("weighted_mae_m", sm.get("mae_m"))),
+        "mae_m": float(sm.get("mae_m")),
+        "rmse_m": float(sm.get("rmse_m")),
+        "region": region_id,
+        "max_points": int(max_points),
+        "note": "zero-shot evaluation on a different geographic region; the model was not trained on this region",
+    }
+
+
+def measure_lod_transition_error(teacher, train: SampleSet, val: SampleSet, *,
+                                 config: dict[str, Any] | None = None,
+                                 feature_weights: np.ndarray | None = None) -> dict[str, Any]:
+    """Lightweight LoD transition-error proxy.
+
+    Distils a very small student from the candidate teacher (small step budget
+    for evolution speed) and measures the near-surface field disagreement
+    between the two adjacent LoD levels on validation points.  This is a fast
+    selection proxy, not a replacement for the full LoD ladder evaluation.
+    """
+    cfg = {"steps": 12, "batch_size": 32, "probe_points": 64, "width": 8, "depth_hidden": 1,
+           "num_frequencies": 2, "seed": 17, "lambda_teacher": 0.5, "lr": 0.01,
+           "eval_every": 12}
+    cfg.update(config or {})
+    student_cfg = {
+        "encoding": "fourier", "fourier": {"num_frequencies": int(cfg["num_frequencies"])},
+        "mlp": {"width": int(cfg["width"]), "depth_hidden": int(cfg["depth_hidden"]),
+                "activation": "silu", "final_scale": 1.0},
+        "seed": int(cfg["seed"]) + 31,
+    }
+    student, info = train_student(
+        teacher, student_cfg, train, val,
+        {"steps": int(cfg["steps"]), "batch_size": int(cfg["batch_size"]),
+         "probe_points": int(cfg["probe_points"]), "seed": int(cfg["seed"]),
+         "lambda_teacher": float(cfg["lambda_teacher"]), "lr": float(cfg["lr"]),
+         "eval_every": int(cfg["eval_every"]), "eikonal_mode": "auto"},
+        feature_weights=feature_weights)
+    near = np.abs(val.targets) < 30.0
+    idx = np.flatnonzero(near)
+    if idx.size == 0:
+        idx = np.arange(min(len(val), 256))
+    if idx.size > 256:
+        idx = np.linspace(0, idx.size - 1, 256).astype(int)
+        idx = np.flatnonzero(near)[idx] if near.any() else idx
+    pts = val.points[idx]
+    dt = eval_model(teacher, pts).astype(np.float64)
+    ds = eval_model(student, pts).astype(np.float64)
+    diff = np.abs(dt - ds)
+    return {
+        "lod_transition_error": float(diff.mean()),
+        "lod_transition_error_p95_m": float(np.percentile(diff, 95)),
+        "lod_transition_error_points": int(diff.size),
+        "student_steps": int(cfg["steps"]),
+        "student_params": int(student.num_parameters()),
+        "note": ("fast LoD transition proxy: near-surface field disagreement between the candidate "
+                 "and a tiny distilled student; not a full ladder or runtime transition guarantee"),
+    }

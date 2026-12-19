@@ -270,8 +270,9 @@ class NeuralSdf:
     def analytic_lipschitz_bound(self) -> float:
         """Validated analytic upper bound on ||grad_p D|| in metres.
 
-        Encoding Lipschitz: Fourier features have gradient norm bounded by
-        sqrt(2 * sum_j ||w_j||^2) (plus 1 for the raw-coordinate channels);
+        Encoding Lipschitz: Fourier features [sin(w_j.q), cos(w_j.q)] have
+        gradient norm exactly sqrt(sum_j ||w_j||^2) (plus 1 for raw-coordinate
+        channels);
         each hash-grid level has gradient norm <= 2 * res_l * sqrt(F)
         (trilinear weights have gradient norm <= 2*res per axis); raw
         coordinates contribute 1.  The MLP is bounded by the product of
@@ -284,7 +285,7 @@ class NeuralSdf:
         if self.fourier is not None:
             f = self.fourier
             row_norms_sq = float(np.sum(f.weight ** 2)) if f.weight.size else 0.0
-            lip = math.sqrt(2.0 * row_norms_sq) if f.weight.size else 0.0
+            lip = math.sqrt(row_norms_sq) if f.weight.size else 0.0
             if f.include_input:
                 lip += 1.0
             enc_lip += lip

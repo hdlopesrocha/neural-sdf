@@ -50,7 +50,8 @@ OBJECTIVE_NAMES = [
 # is used so Pareto dominance and champion selection remain consistent).
 EXTENDED_OBJECTIVE_NAMES = [
     "volumetric_sdf_error", "normal_angle_deg", "serialized_bytes", "parameter_count",
-    "generalisation_error", "geological_feature_error", "geological_feature_preservation",
+    "generalisation_error", "cross_region_generalisation",
+    "geological_feature_error", "geological_feature_preservation",
     "gpu_inference_cost", "lod_transition_error", "uncertainty",
 ]
 SUPPORTED_OBJECTIVES = list(dict.fromkeys(OBJECTIVE_NAMES + EXTENDED_OBJECTIVE_NAMES))
@@ -90,6 +91,8 @@ class EvolutionEngine:
         self.extra_objective_measure = None  # optional callable(model, genome, metrics) -> dict
         self._ref_topology_by_dims: dict[tuple[int, int, int], dict[str, Any]] = {}
         self._feature_ref = None
+        self._feature_weights_train = None
+        self.cross_region_id = str(config.get("generalisation_region", "madeira_west"))
         self._need_feature_objective = any(
             o in ("geological_feature_error", "geological_feature_preservation") for o in self.objectives)
         self.mutation_rate = float(config.get("mutation_rate", 0.7))
@@ -247,6 +250,8 @@ class EvolutionEngine:
             value = m.get("parameter_count")
         elif name == "generalisation_error":
             value = m.get("generalisation_error")
+        elif name == "cross_region_generalisation":
+            value = m.get("cross_region_generalisation")
         elif name == "geological_feature_error":
             value = m.get("geological_feature_error", 1.0)
         elif name == "geological_feature_preservation":
@@ -287,6 +292,7 @@ class EvolutionEngine:
             "serialized_bytes": int(m.get("serialized_bytes", 0)),
             "parameter_count": int(m.get("parameter_count", 0)),
             "generalisation_error": float(m.get("generalisation_error", float("nan"))),
+            "cross_region_generalisation": m.get("cross_region_generalisation"),
             "geological_feature_error": float(m.get("geological_feature_error", 1.0)),
             "geological_feature_preservation": float(1.0 - m.get("geological_feature_error", 1.0)),
             "gpu_inference_cost": m.get("gpu_inference_cost", m.get("gpu_inference_cost_us")),
@@ -298,7 +304,8 @@ class EvolutionEngine:
         m["objective_names"] = list(self.objectives)
         m["objective_notes"] = {
             "volumetric_sdf_error": "held-out validation sample RMSE (volumetric SDF target error proxy)",
-            "generalisation_error": "max spatial-quadrant weighted MAE on the held-out block inside the training region (not cross-region transfer)",
+            "generalisation_error": "max spatial-quadrant weighted MAE on the held-out block inside the training region (spatial proxy)",
+            "cross_region_generalisation": "zero-shot weighted MAE on samples from a different geographic region (not trained on it)",
             "geological_feature_error": "1 - critical feature preservation score (ridge/peak/derived water height tolerance)",
             "gpu_inference_cost/lod_transition_error/uncertainty": "only available when engine.set_extra_objective_measure provides them",
         }
@@ -311,6 +318,22 @@ class EvolutionEngine:
         vb = tuple(self.cfg.get("val_box_local", [2550.0, 2550.0, 3450.0, 3450.0]))
         train, val = small_evolution_samples(self.region_id, val_box=vb,
                                              cache_tag=self.cfg.get("sample_cache_tag", "evolution_small"))
+        # Optional cross-region training augmentation: concat samples from
+        # additional regions in their shared local coordinate frame; the
+        # held-out validation split remains the primary region's block.
+        train_regions = list(self.cfg.get("train_regions", [self.region_id]))
+        if len(train_regions) > 1:
+            parts = [train]
+            for extra_region in train_regions[1:]:
+                if str(extra_region) == str(self.region_id):
+                    continue
+                tr_extra, _ = small_evolution_samples(
+                    str(extra_region), val_box=vb,
+                    cache_tag=self.cfg.get("generalisation_sample_cache_tag", "evolution_small"))
+                parts.append(tr_extra)
+            if len(parts) > 1:
+                train = SampleSet.concat(parts)
+        self._train_regions = train_regions
         self._train = train
         self._val = val
         self._ref_topology, dmin, dmax = _reference_topology(self.region_id, self.topology_dims)
@@ -448,6 +471,69 @@ class EvolutionEngine:
         info["train_seconds"] = time.perf_counter() - t0
         return model, info
 
+    def _training_feature_weights(self):
+        if self._feature_weights_train is None and self._train is not None:
+            try:
+                from ..datasets.prepare import load_region
+                from ..lod.hierarchy import spatial_feature_sample_weights
+                hf = load_region(self.region_id)
+                self._feature_weights_train = spatial_feature_sample_weights(hf, self._train)
+            except Exception as exc:
+                log.warning("could not compute training feature weights: %s", exc)
+                self._feature_weights_train = None
+        return self._feature_weights_train
+
+    def _measure_builtin_objectives(self, model: Any, genome: Genome, model_path: Path | None,
+                                    val_points: np.ndarray, val_residuals: np.ndarray,
+                                    m: dict[str, Any]) -> None:
+        need = set(self.objectives)
+        if "cross_region_generalisation" in need:
+            try:
+                from ..evaluation.objectives import measure_cross_region_generalisation
+                res = measure_cross_region_generalisation(
+                    model, self.cross_region_id,
+                    max_points=int(self.cfg.get("cross_region_samples", 300)))
+                m.update(res)
+            except Exception as exc:
+                log.warning("cross-region generalisation measurement failed: %s", exc)
+                m["cross_region_generalisation_error"] = str(exc)
+        if "lod_transition_error" in need:
+            try:
+                from ..evaluation.objectives import measure_lod_transition_error
+                res = measure_lod_transition_error(
+                    model, self._train, self._val,
+                    config=self.cfg.get("lod_objective_config"),
+                    feature_weights=self._training_feature_weights())
+                m.update(res)
+            except Exception as exc:
+                log.warning("LoD transition objective measurement failed: %s", exc)
+                m["lod_transition_error_error"] = str(exc)
+        if "uncertainty" in need and model_path is not None:
+            try:
+                from ..training.uncertainty import calibrated_ensemble_uncertainty
+                res = calibrated_ensemble_uncertainty(
+                    str(model_path), val_points, val_residuals,
+                    k=int(self.cfg.get("uncertainty_ensemble_members", 3)),
+                    target_coverage=float(self.cfg.get("uncertainty_target_coverage", 0.9)),
+                    perturbation=float(self.cfg.get("uncertainty_perturbation", 0.01)),
+                    seed=int(genome.seed) + 5)
+                m["uncertainty_m"] = res["uncertainty_m"]
+                m["uncertainty_calibration"] = res
+            except Exception as exc:
+                log.warning("uncertainty objective measurement failed: %s", exc)
+                m["uncertainty_error"] = str(exc)
+        if "gpu_inference_cost" in need and model_path is not None:
+            try:
+                from ..evaluation.objectives import measure_gpu_inference_cost
+                res = measure_gpu_inference_cost(
+                    model_path, points=int(self.cfg.get("gpu_objective_points", 1024)),
+                    repeats=int(self.cfg.get("gpu_objective_repeats", 3)))
+                m["gpu_inference_cost"] = res["gpu_inference_cost"]
+                m["gpu_inference_cost_measurement"] = res
+            except Exception as exc:
+                log.warning("GPU cost objective measurement failed: %s", exc)
+                m["gpu_inference_cost_error"] = str(exc)
+
     def _evaluate_model_core(self, genome: Genome, model: Any, info: dict[str, Any], *,
                              sample_limit: int, topo_dims: tuple[int, int, int],
                              stage: str = "full", export_model_flag: bool = True) -> dict[str, Any]:
@@ -579,6 +665,11 @@ class EvolutionEngine:
         else:
             m["geological_feature_preservation"] = 0.0
             m["geological_feature_error"] = 1.0
+        if any(o in ("cross_region_generalisation", "lod_transition_error", "uncertainty", "gpu_inference_cost")
+               for o in self.objectives):
+            # residual array uses the same validation predictions computed above
+            self._measure_builtin_objectives(model, genome, model_path if model_bytes is not None else None,
+                                             pts.astype(np.float64), np.abs(pred - val.targets), m)
         if self.extra_objective_measure is not None:
             try:
                 extra_vals = self.extra_objective_measure(model, genome, m) or {}

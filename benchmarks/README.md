@@ -33,6 +33,25 @@ PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 make docs
 ```
 
+## Audit / deferred-work benchmarks
+
+```bash
+# full pipeline rerun with the hardened implementation (same config as benchmark_full,
+# separate run directory; baseline uses the new field-aware Eikonal defaults)
+PYTHONPATH=python python3 -m terrain_learning benchmark run \
+  --config configs/benchmark_audit_full.json --run-dir results/benchmark_audit_full
+
+# reproducible per-phase benchmark (load/serialize/inference/gradient/ray-march/octree/LoD)
+PYTHONPATH=python python3 scripts/benchmark_suite.py
+
+# controlled short-budget before/after trials, dedup scaling, Stage E checks
+PYTHONPATH=python python3 scripts/run_audit_comparison.py 150
+
+# regenerate the audit implementation report + PDFs
+PYTHONPATH=python python3 scripts/write_audit_implementation_report.py
+make docs
+```
+
 Smaller standalone experiments:
 
 ```bash

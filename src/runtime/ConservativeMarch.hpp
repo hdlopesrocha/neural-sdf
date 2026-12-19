@@ -32,6 +32,7 @@ enum MarchFlags : uint32_t {
     kMarchEmpiricalOnlyMetadata = 1u << 5,
     kMarchRayExitedBounds = 1u << 6,
     kMarchInvalidField = 1u << 7,   // NaN/Inf field value; no geometric claim
+    kMarchEmpiricalFallback = 1u << 8, // validated stepping switched to empirical fallback (uncertain)
 };
 
 struct MarchSettings {
@@ -46,6 +47,11 @@ struct MarchSettings {
     int bisectionIterations = 28;
     bool verifySurface = true;
     bool bisectOnSignChange = true;
+    // Optional practical fallback: after this many steps without a hit, switch
+    // from the validated (possibly very loose) Lipschitz step to the empirical
+    // fallback Lipschitz/step scale and mark the result uncertain.  Disabled by
+    // default so conservative results stay certified unless explicitly opted in.
+    int fallbackAfterSteps = -1;
 };
 
 struct MarchResult {

@@ -61,6 +61,17 @@ public:
     // Falls back to level 0 when no LoD metadata is present.
     int selectLoD(float distance, float pixelAngleRadians, float targetPixelError = 1.0f) const;
 
+    struct LodSelectionContext {
+        float distance = 1000.0f;
+        float pixelAngleRadians = 0.001f;
+        float targetPixelError = 1.0f;
+        float featureImportance = 1.0f;     // >1 demands finer detail near important features
+        float topologyImportance = 1.0f;    // >1 demands finer detail for topology preservation
+        float geometricImportance = 1.0f;   // >1 tightens geometric error target
+        bool viewDependent = true;          // false: select spatially by error in metres
+    };
+    int selectLoD(const LodSelectionContext& context) const;
+
 private:
     TslmFile file_;
     std::map<std::string, TensorBlock> blocks_;

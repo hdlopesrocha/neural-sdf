@@ -75,7 +75,14 @@ MarchResult marchRay(const Model& model, const Vec3f& originIn, const Vec3f& dir
     int steps = 0;
     float prevT = t;
     float prevD = d;
+    bool switchedFallback = false;
     for (; steps < s.maxSteps && t < t1; ++steps) {
+        if (!switchedFallback && validated && s.fallbackAfterSteps >= 0 && steps >= s.fallbackAfterSteps) {
+            switchedFallback = true;
+            L = std::max(s.fallbackLipschitz, 1e-3f);
+            stepScale = std::clamp(s.fallbackStepScale, 0.01f, 0.5f);
+            result.flags |= kMarchUncertainLipschitz | kMarchEmpiricalOnlyMetadata | kMarchEmpiricalFallback;
+        }
         float step = stepScale * std::fabs(d) / L;
         step = std::min(step, s.maxStep);
         step = std::min(step, t1 - t);

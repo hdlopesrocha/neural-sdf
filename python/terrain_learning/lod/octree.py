@@ -31,8 +31,13 @@ import numpy as np
 
 TSLO_MAGIC = b"TSLO"
 TSLO_VERSION = 1
+TSLO_VERSION_COMPACT = 2
 NODE_RECORD = struct.Struct("<12f4i4B7f")
 assert NODE_RECORD.size == 96
+# Compact v2 node record omits the eight corner floats (stored once in the
+# representation table and reconstructed via rep_ref/scale or overrides).
+COMPACT_NODE_RECORD = struct.Struct("<4f4i4B7f")
+assert COMPACT_NODE_RECORD.size == 64
 
 REP_CORNER_SDF = 0
 REP_NEURAL_REF = 1
@@ -610,8 +615,9 @@ class NeuralOctree:
             "geometric_error": float(self.dedup_stats.get("max_merged_geometric_error_m", 0.0)),
             "interior_error": float(self.dedup_stats.get("max_merged_interior_difference", 0.0)),
             "dedup_stats": dict(self.dedup_stats),
-            "note": ("TSLO v1 records remain fully backward compatible; the estimate assumes shared leaves "
-                     "store only rep_ref + instance transform; current to_bytes still serializes all leaf corners."),
+            "note": ("TSLO v1 records remain fully backward compatible; compact TSLO v2 "
+                     "(to_bytes(compact=True)/save(..., compact=True)) stores one normalized corner "
+                     "representation per non-shared node and reconstructs shared leaves by rep_ref/scale."),
         }
 
     # ---- queries ---------------------------------------------------------
@@ -632,8 +638,47 @@ class NeuralOctree:
     def node_corners(self, idx: int) -> np.ndarray:
         return self.nodes[idx].corners.copy()
 
+    # ---- runtime evaluation ---------------------------------------------
+    def eval_trilinear(self, points, chunk: int = 4096) -> np.ndarray:
+        """Evaluate the octree piecewise-trilinear field at world points."""
+        p = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        out = np.full(p.shape[0], np.nan, dtype=np.float64)
+        if not self.nodes:
+            return out
+        for s in range(0, p.shape[0], chunk):
+            q = p[s:s + chunk]
+            for row, pt in enumerate(q):
+                idx = 0
+                for _ in range(64):
+                    node = self.nodes[idx]
+                    if node.is_leaf():
+                        if node.size <= 0:
+                            break
+                        mn = node.mn
+                        if not np.all(np.isfinite(node.corners)):
+                            break
+                        lx = float(np.clip((pt[0] - mn[0]) / node.size, 0.0, 1.0))
+                        ly = float(np.clip((pt[1] - mn[1]) / node.size, 0.0, 1.0))
+                        lz = float(np.clip((pt[2] - mn[2]) / node.size, 0.0, 1.0))
+                        # only accept points inside the root domain
+                        rx, ry, rz = pt[0] - self.domain_min[0], pt[1] - self.domain_min[1], pt[2] - self.domain_min[2]
+                        span = self.domain_max - self.domain_min
+                        if np.all(rx >= -1e-9) and np.all(rx <= span[0] + 1e-9) and np.all(ry >= -1e-9) and np.all(ry <= span[1] + 1e-9) and np.all(rz >= -1e-9) and np.all(rz <= span[2] + 1e-9):
+                            out[s + row] = _trilinear(node.corners, lx, ly, lz)
+                        break
+                    bx = 1 if pt[0] >= node.mn[0] + 0.5 * node.size else 0
+                    by = 1 if pt[1] >= node.mn[1] + 0.5 * node.size else 0
+                    bz = 1 if pt[2] >= node.mn[2] + 0.5 * node.size else 0
+                    child = node.children[(bx << 2) | (by << 1) | bz]
+                    if child < 0 or child >= len(self.nodes):
+                        break
+                    idx = child
+        return out
+
     # ---- serialisation ---------------------------------------------------
-    def to_bytes(self) -> bytes:
+    def to_bytes(self, compact: bool = False) -> bytes:
+        if compact:
+            return self._to_bytes_compact()
         header = {
             "format": "TSLO", "version": TSLO_VERSION, "representation": self.representation,
             "lipschitz": float(self.lipschitz), "node_count": len(self.nodes),
@@ -667,10 +712,74 @@ class NeuralOctree:
         out += hashlib.sha256(bytes(out)).digest()
         return bytes(out)
 
-    def save(self, path: str | Path) -> Path:
+    def _to_bytes_compact(self) -> bytes:
+        n = len(self.nodes)
+        shared_leaf = [bool(node.is_leaf() and (node.flags & FLAG_SHARED)) for node in self.nodes]
+        unique_leaf_nodes = [i for i, node in enumerate(self.nodes) if node.is_leaf() and not shared_leaf[i]]
+        if any((not shared_leaf[i]) and node.is_leaf() for i, node in enumerate(self.nodes)):
+            pass
+        # corner table entries for every non-shared node (internal + unique leaves)
+        corner_table: list[np.ndarray] = []
+        entry_of_node: dict[int, int] = {}
+        for i, node in enumerate(self.nodes):
+            if shared_leaf[i]:
+                continue
+            entry_of_node[i] = len(corner_table)
+            size = max(float(node.size), 1e-12)
+            corner_table.append(np.asarray(node.corners, dtype=np.float64) / size)
+        overrides: list[tuple[int, np.ndarray]] = []
+        for i, node in enumerate(self.nodes):
+            if not shared_leaf[i]:
+                continue
+            if not (0 <= int(node.rep_ref) < len(unique_leaf_nodes)):
+                overrides.append((i, np.asarray(node.corners, dtype=np.float64)))
+                continue
+            rep_node = self.nodes[unique_leaf_nodes[int(node.rep_ref)]]
+            rep_norm = np.asarray(rep_node.corners, dtype=np.float64) / max(float(rep_node.size), 1e-12)
+            approx = rep_norm * float(node.size)
+            if not np.allclose(approx, node.corners, atol=1e-5 * max(1.0, float(node.size)), rtol=1e-5):
+                overrides.append((i, np.asarray(node.corners, dtype=np.float64)))
+        header = {
+            "format": "TSLO", "version": TSLO_VERSION_COMPACT, "compact": True,
+            "representation": self.representation, "lipschitz": float(self.lipschitz),
+            "node_count": n, "representation_count": len(corner_table),
+            "corner_override_count": len(overrides),
+            "domain_min": [float(v) for v in self.domain_min],
+            "domain_max": [float(v) for v in self.domain_max],
+            "dedup": self.dedup_stats, "build": self.build_stats,
+            "shared_instances": self.shared_instances,
+        }
+        header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
+        out = bytearray()
+        out += TSLO_MAGIC
+        out += struct.pack("<II", TSLO_VERSION_COMPACT, 0)
+        out += struct.pack("<I", len(header_bytes))
+        out += header_bytes
+        for node in self.nodes:
+            mask = 0
+            for c in range(8):
+                if node.children[c] >= 0:
+                    mask |= 1 << c
+            out += COMPACT_NODE_RECORD.pack(
+                float(node.mn[0]), float(node.mn[1]), float(node.mn[2]), float(node.size),
+                int(node.parent), int(node.children[0]), int(node.rep_kind), int(node.rep_ref),
+                int(mask), int(node.lod & 0xFF), int(node.flags & 0xFF), int(node.semantic & 0xFF),
+                float(node.error), float(node.uncertainty), float(node.sample_count), float(node.lipschitz),
+                float(node.center_value), 0.0, 0.0,
+            )
+        for node in self.nodes:
+            out += struct.pack("<8i", *[int(c) for c in node.children])
+        for entry in corner_table:
+            out += struct.pack("<8f", *[float(v) for v in entry])
+        for node_idx, corners in overrides:
+            out += struct.pack("<i8f", int(node_idx), *[float(v) for v in corners])
+        out += hashlib.sha256(bytes(out)).digest()
+        return bytes(out)
+
+    def save(self, path: str | Path, compact: bool = False) -> Path:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(self.to_bytes())
+        p.write_bytes(self.to_bytes(compact=compact))
         return p
 
     @classmethod
@@ -678,12 +787,16 @@ class NeuralOctree:
         if len(raw) < 16 + 32 or raw[:4] != TSLO_MAGIC:
             raise ValueError("bad TSLO file")
         version, _flags, header_len = struct.unpack_from("<III", raw, 4)
-        if version != TSLO_VERSION:
+        if version not in (TSLO_VERSION, TSLO_VERSION_COMPACT):
             raise ValueError("unsupported TSLO version")
         if hashlib.sha256(raw[:-32]).digest() != raw[-32:]:
             raise ValueError("TSLO checksum mismatch")
+        if header_len <= 0 or 16 + header_len + 32 > len(raw):
+            raise ValueError("invalid TSLO header length")
         header = json.loads(raw[16:16 + header_len].decode("utf-8"))
         n = int(header["node_count"])
+        if n <= 0:
+            raise ValueError("invalid TSLO node count")
         pos = 16 + header_len
         tree = cls()
         tree.domain_min = np.asarray(header["domain_min"], dtype=np.float64)
@@ -693,16 +806,47 @@ class NeuralOctree:
         tree.dedup_stats = header.get("dedup", {}) or {}
         tree.build_stats = header.get("build", {}) or {}
         tree.shared_instances = list(header.get("shared_instances", []))
+        body_end = len(raw) - 32
+        if version == TSLO_VERSION:
+            if pos + n * (NODE_RECORD.size + 32) > body_end:
+                raise ValueError("truncated TSLO payload")
+            for _ in range(n):
+                vals = NODE_RECORD.unpack_from(raw, pos)
+                pos += NODE_RECORD.size
+                mn = np.array(vals[0:3], dtype=np.float64)
+                size = float(vals[3])
+                corners = np.array(vals[4:12], dtype=np.float64)
+                parent, first_child, rep_kind, rep_ref = (int(v) for v in vals[12:16])
+                mask, lod, flags, semantic = (int(v) for v in vals[16:20])
+                error, unc, sc, lip, cv = (float(v) for v in vals[20:25])
+                tree.nodes.append(OctreeNode(mn=mn, size=size, corners=corners, parent=parent,
+                                             rep_kind=rep_kind, rep_ref=rep_ref, lod=lod, flags=flags,
+                                             semantic=semantic, error=error, uncertainty=unc,
+                                             sample_count=sc, lipschitz=lip, center_value=cv))
+            for i in range(n):
+                if pos + 32 > body_end:
+                    raise ValueError("truncated TSLO children")
+                children = list(struct.unpack_from("<8i", raw, pos))
+                pos += 32
+                tree.nodes[i].children = children
+            return tree
+        # ---- compact v2 ----
+        R = int(header.get("representation_count", -1))
+        O = int(header.get("corner_override_count", 0))
+        if R < 0 or O < 0 or R > n:
+            raise ValueError("invalid compact TSLO counts")
+        needed = n * COMPACT_NODE_RECORD.size + n * 32 + R * 32 + O * 36
+        if pos + needed != body_end:
+            raise ValueError("compact TSLO payload size mismatch")
         for _ in range(n):
-            vals = NODE_RECORD.unpack_from(raw, pos)
-            pos += NODE_RECORD.size
+            vals = COMPACT_NODE_RECORD.unpack_from(raw, pos)
+            pos += COMPACT_NODE_RECORD.size
             mn = np.array(vals[0:3], dtype=np.float64)
             size = float(vals[3])
-            corners = np.array(vals[4:12], dtype=np.float64)
-            parent, first_child, rep_kind, rep_ref = (int(v) for v in vals[12:16])
-            mask, lod, flags, semantic = (int(v) for v in vals[16:20])
-            error, unc, sc, lip, cv = (float(v) for v in vals[20:25])
-            tree.nodes.append(OctreeNode(mn=mn, size=size, corners=corners, parent=parent,
+            parent, first_child, rep_kind, rep_ref = (int(v) for v in vals[4:8])
+            mask, lod, flags, semantic = (int(v) for v in vals[8:12])
+            error, unc, sc, lip, cv = (float(v) for v in vals[12:17])
+            tree.nodes.append(OctreeNode(mn=mn, size=size, corners=np.zeros(8), parent=parent,
                                          rep_kind=rep_kind, rep_ref=rep_ref, lod=lod, flags=flags,
                                          semantic=semantic, error=error, uncertainty=unc,
                                          sample_count=sc, lipschitz=lip, center_value=cv))
@@ -710,6 +854,45 @@ class NeuralOctree:
             children = list(struct.unpack_from("<8i", raw, pos))
             pos += 32
             tree.nodes[i].children = children
+        table = np.frombuffer(raw, dtype="<f4", count=R * 8, offset=pos).reshape(R, 8).astype(np.float64)
+        pos += R * 32
+        override_map: dict[int, np.ndarray] = {}
+        for _ in range(O):
+            vals = struct.unpack_from("<i8f", raw, pos)
+            pos += 36
+            idx = int(vals[0])
+            if not (0 <= idx < n):
+                raise ValueError("compact TSLO override index out of range")
+            override_map[idx] = np.array(vals[1:9], dtype=np.float64)
+        shared_leaf = [bool(node.is_leaf() and (node.flags & FLAG_SHARED)) for node in tree.nodes]
+        unique_leaf_nodes = [i for i, node in enumerate(tree.nodes) if node.is_leaf() and not shared_leaf[i]]
+        entry_of_node: dict[int, int] = {}
+        next_entry = 0
+        for i, node in enumerate(tree.nodes):
+            if shared_leaf[i]:
+                continue
+            if next_entry >= R:
+                raise ValueError("compact TSLO corner table too small")
+            entry_of_node[i] = next_entry
+            node.corners = table[next_entry] * float(node.size)
+            next_entry += 1
+        if next_entry != R:
+            raise ValueError("compact TSLO corner table count mismatch")
+        for i, node in enumerate(tree.nodes):
+            if not shared_leaf[i]:
+                if i in override_map:
+                    raise ValueError("override for a non-shared node")
+                continue
+            if i in override_map:
+                node.corners = override_map[i].copy()
+                continue
+            if not (0 <= int(node.rep_ref) < len(unique_leaf_nodes)):
+                raise ValueError("compact TSLO shared leaf has invalid rep_ref and no override")
+            rep_node_idx = unique_leaf_nodes[int(node.rep_ref)]
+            rep_entry = entry_of_node[rep_node_idx]
+            node.corners = table[rep_entry] * float(node.size)
+        if any(nodes.corners is None for nodes in tree.nodes):
+            raise ValueError("compact TSLO reconstruction failed")
         return tree
 
     @classmethod
