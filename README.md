@@ -174,6 +174,26 @@ benchmarks/                  benchmark notes; generated results live under resul
   rendering (reference, learned models, error heatmaps, octree lattice), LoD
   inspection, primitive discovery viewer and benchmark dashboard; optional
   PyQt6 shell.
+- **Audit hardening (Stages A--F, see `docs/neural_sdf_deep_audit.tex`).**
+  Explicit `EXACT_SDF` / `APPROXIMATE_SDF` / `IMPLICIT_FIELD` /
+  `UNKNOWN_DISTANCE_FIELD` classification propagated through `SampleSet`
+  (legacy NPZ files still load), generators, loss semantics and manifests
+  (`field_classification`, `distance_validity` separate from `lipschitz`);
+  simulated cave targets relabelled approximate; field-aware Eikonal modes
+  (`auto`/`unit`/`off`), opt-in approximate weight, surface-band and adaptive
+  error weighting; validated-Lipschitz empty-space certificates, uncertain
+  cell states, multi-criteria/feature-priority octree subdivision in Python
+  and C++; multi-resolution topology ladder and feature-specific reports
+  (terrain/cave/river/lake/cliff); representation-level evolution fields
+  (spatial decomposition, tile LoD allocation, hierarchical/local residuals,
+  shared and feature-specific components, encoding/hash-grid mutation),
+  extended configurable objectives, progressive screen/medium/full evaluation
+  and structure/primitive/spatial-behaviour diversity; bucketed deduplication
+  with geometric descriptors, optional cubic-rotation/translation/scale
+  equivalence verification, shared instance records and compression reports;
+  feature-driven spatial LoD policy, feature-aware distillation probes/losses
+  and a spatial overlap-blended transition prototype with numerical continuity
+  checks (not yet wired into the C++ GPU runtime).
 
 ## Model format (TSLM v1)
 
@@ -184,9 +204,35 @@ bytes`.  Blocks carry their own offsets, shapes, dtypes and SHA-256 digests.
 The manifest stores bounds, units, sign convention, kind
 (`neural_mlp`/`symbolic_graph`/`hybrid`), architecture, graph JSON (macros
 expanded), optional `lod_levels`, Lipschitz metadata (type, value, whether it
-is a validated bound), empirical-uncertainty metadata (never labelled a
-guaranteed bound), validation metrics, training configuration and dataset
-provenance.
+is a validated bound), explicit field classification and distance-validity
+metadata (`is_exact_sdf`, Eikonal/surface/normal estimators, bound-validation
+method; separate from the Lipschitz upper bound), empirical-uncertainty
+metadata (never labelled a guaranteed bound), validation metrics, training
+configuration and dataset provenance.
+
+Checksum metadata (`manifest.checksums = {algorithm: "SHA-256",
+block_digests_included: true, file_digest: "trailing_32_bytes"}`) is inserted
+before the manifest is serialized; the file digest itself is the trailing
+32-byte SHA-256 over all preceding bytes.  Python and C++ validate the same
+invariants: header/magic/version, manifest schema/bounds and size limit,
+unique non-empty block names, known dtypes, positive shape dimensions with
+overflow-safe size limits, shape/nbytes agreement, 16-byte aligned offsets
+at or after the padded manifest end, non-overlapping block payloads, per-block
+digests and trailing file digest.  Backward compatibility with v1 files that
+omit `checksums`/field-classification metadata is preserved.
+
+### CPU / Vulkan compatibility matrix
+
+| Model / feature | CPU C++ `Model` | Vulkan compute | Notes |
+|---|---|---|---|
+| Fourier MLP (`fourier`) | yes | yes | Bounded tanh residual output supported; CPU/GPU parity tested |
+| Plain MLP (`none`) | yes | yes | Supported by shader path |
+| Hash grid (`hash`, `fourier_hash`) | yes | no | Rejected explicitly by `VulkanInference::supports`; CPU fallback |
+| Symbolic SDF graph | yes | no | Rejected explicitly; CPU only |
+| Hybrid (graph + residual) | yes | neural residual only | Host adds symbolic base on CPU; parity tested against CPU residual |
+| Shared SDF components | Python prototype only | no | Stage D dedup/instances not yet a runtime shared-component format |
+| Hierarchical/spatial LoD | TSLO octree / Python policy | no | Blending prototype in Python; C++ runtime uses global `selectLoD` |
+| LoD ladder models | yes | per-model | Each level is a separate TSLM; no batched GPU LoD transition |
 
 ## Data licensing
 
@@ -213,8 +259,14 @@ present locally).  See `docs/terrain_sdf_learning_dataset_strategy.tex` and
 - Zero-shot transfer of an unconditional coordinate neural field to another
   geographic region is poor by construction; transfer requires region-specific
   training/adaptation, and the benchmark reports this explicitly.
-- Vulkan inference supports Fourier MLPs only (hash grids, symbolic graphs and
-  hybrid base graphs fall back to CPU with an explicit reason).
+- Vulkan inference supports Fourier/plain MLPs only (hash grids and symbolic
+  graphs are rejected explicitly; hybrid models evaluate only the neural
+  residual on Vulkan and the symbolic base on CPU).  Shared SDF components,
+  hierarchical spatial representation and runtime spatial LoD blending are
+  not implemented in the C++ runtime; the Python spatial-blending prototype
+  is numerically validated only.  The neural analytic Lipschitz bound remains
+  very loose, so conservative marching on the neural baseline exhausts modest
+  step budgets even though it is mathematically valid.
 - Persistent homology is an optional bounded-resolution utility, not a
   differentiable loss.
 - No engine-side loader for the bridge table is included; the original
@@ -227,7 +279,7 @@ The benchmark artefacts for the recorded run live under
 `docs/terrain_sdf_learning_final_report.tex` / `.pdf` (regenerate with
 `PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 && make docs`).  The automated suites pass with
-**386 C++ checks (0 failures, 0 skipped)** and **49 Python tests (0 failures,
+**433 C++ checks (0 failures, 0 skipped)** and **90 Python tests (0 failures,
 0 skipped)**; logs and parsed counts are written by
 `python3 scripts/run_tests.py` to `results/test_summary.json`.
 
@@ -243,6 +295,13 @@ topology study detects a compressed candidate with slightly lower geometric
 error but 23 disconnected components and a closed thin passage; the LoD
 ladder and Vulkan/CPU/C++ parity results are tabulated in the report
 (Python ↔ C++ parity ≤ 3.8e-4 m; Vulkan ↔ CPU ≤ 1e-3 m).
+
+The audit and post-audit implementation are documented in
+`docs/neural_sdf_deep_audit.tex` and
+`docs/neural_sdf_audit_implementation_report.tex` (with compiled PDFs).
+Reproducible benchmarks live in `scripts/benchmark_suite.py` and
+`scripts/run_audit_comparison.py` (artefacts under `results/audit_benchmarks/`
+and `results/audit_compare/`).
 
 Full details, measurements and next steps are in
 `docs/terrain_sdf_learning_final_report.tex`.

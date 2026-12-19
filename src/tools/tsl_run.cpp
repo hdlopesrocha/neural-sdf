@@ -349,6 +349,46 @@ int cmdBench(int argc, char** argv) {
         }
         j["vulkan"] = vj;
     }
+    // Conservative ray-marching timing on a fixed ray set (32 vertical rays).
+    {
+        const int nRays = std::max(1, std::atoi(argValue(argc, argv, "--march-rays", "32").c_str()));
+        std::mt19937 mrng(seed + 99);
+        std::uniform_real_distribution<float> mrx(b.min.x, b.max.x), mrz(b.min.z, b.max.z);
+        std::vector<Vec3f> origins(nRays);
+        std::vector<Vec3f> dirs(nRays, Vec3f{0.0f, -1.0f, 0.0f});
+        for (int i = 0; i < nRays; ++i) origins[i] = Vec3f{mrx(mrng), b.max.y + 5.0f, mrz(mrng)};
+        MarchSettings ms;
+        ms.epsilon = 0.05f;
+        ms.maxSteps = std::atoi(argValue(argc, argv, "--march-steps", "1200").c_str());
+        ms.maxDistance = (b.max.y - b.min.y) * 1.1f;
+        std::vector<double> timesMs;
+        int hits = 0;
+        const auto tw0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < nRays; ++i) {
+            const auto t0 = std::chrono::steady_clock::now();
+            MarchResult r = marchRay(model, origins[i], dirs[i], ms);
+            const auto t1 = std::chrono::steady_clock::now();
+            timesMs.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+            if (r.hit) ++hits;
+        }
+        const double totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw0).count();
+        std::vector<double> sorted = timesMs;
+        std::sort(sorted.begin(), sorted.end());
+        auto pct = [&](double p) {
+            if (sorted.empty()) return 0.0;
+            const size_t idx = std::min(sorted.size() - 1, static_cast<size_t>(p * (sorted.size() - 1)));
+            return sorted[idx];
+        };
+        Json rj = Json::object();
+        rj["rays"] = nRays;
+        rj["hits"] = hits;
+        rj["mean_ms_per_ray"] = totalMs / std::max(nRays, 1);
+        rj["median_ms_per_ray"] = pct(0.5);
+        rj["p95_ms_per_ray"] = pct(0.95);
+        rj["max_ms_per_ray"] = sorted.empty() ? 0.0 : sorted.back();
+        rj["throughput_rays_per_s"] = nRays * 1000.0 / std::max(totalMs, 1e-9);
+        j["ray_march"] = rj;
+    }
     std::printf("%s", j.dump(2).c_str());
     return 0;
 }

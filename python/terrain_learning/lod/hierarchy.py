@@ -466,9 +466,10 @@ def spatial_lod_policy_summary(policy: dict[str, Any], ladder_levels: list[int] 
         finest = min(ladder_levels)
         max_idx = len(ladder_levels) - 1
         mapped: dict[str, int] = {}
+        grid_n = int(policy.get("grid_size", 1))
         for c in cells:
             lev = int(c.get("recommended_level", max_idx))
-            mapped[str(c["ix"] * 0 + c["iz"] * policy.get("grid_size", 1) + c["ix"])] = int(ladder_levels[min(lev, max_idx)])
+            mapped[str(int(c["iz"]) * grid_n + int(c["ix"]))] = int(ladder_levels[min(lev, max_idx)])
         out["allocated_ladder_levels"] = mapped
         out["finest_ladder_level"] = finest
     return out
