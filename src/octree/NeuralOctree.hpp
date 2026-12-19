@@ -31,15 +31,23 @@ struct NeuralOctreeNode {
     int32_t repRef = 0;
     uint8_t loD = 0;
     uint8_t semantic = 0;
-    uint8_t flags = 0;  // bit0 subdivided, bit1 shared representation
+    uint8_t flags = 0;  // bit0 subdivided, bit1 shared, bit2 certified empty, bit3 uncertain, bit4 surface-containing
     float error = 0.0f;
     float uncertainty = 0.0f;
     float sampleCount = 0.0f;
     float lipschitz = 0.0f;
+    float centerValue = 0.0f;
 
     bool leaf() const { return children[0] < 0; }
     void computeCorners(const std::function<float(const Vec3f&)>& field);
 };
+
+// Node flag bits (stored in the existing 1-byte flags field of TSLO v1).
+constexpr uint8_t kOctFlagSubdivided = 1u << 0;
+constexpr uint8_t kOctFlagShared = 1u << 1;
+constexpr uint8_t kOctFlagCertifiedEmpty = 1u << 2;
+constexpr uint8_t kOctFlagUncertain = 1u << 3;
+constexpr uint8_t kOctFlagSurfaceContaining = 1u << 4;
 
 struct OctreeBuildSettings {
     int maxDepth = 5;
@@ -49,6 +57,11 @@ struct OctreeBuildSettings {
     int loD = 0;
     bool adaptive = true;
     int probeOrder = 2;               // probes per axis inside a node (2 -> 2x2x2 interior)
+    // Empty-space certification uses lipschitz_ ONLY when this flag is true
+    // (a validated upper bound).  Unvalidated bounds never certify emptiness.
+    bool lipschitzValidated = false;
+    float safetyMargin = 0.05f;
+    bool refineUncertain = true;      // same-sign uncertified cells receive extra sampling
 };
 
 struct DedupStats {

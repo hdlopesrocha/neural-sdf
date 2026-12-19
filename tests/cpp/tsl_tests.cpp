@@ -427,6 +427,36 @@ void testNeuralOctreeAndBridge() {
         return p.y - (0.5f + 0.1f * std::sin(6.2831853f * p.x) * std::cos(6.2831853f * p.z));
     };
     oct.buildAdaptive(field, domain, s);
+    // Empty-space certification: a validated Lipschitz bound certifies a cell
+    // with |D(center)| > (1+margin) * L * r as empty (no split); an
+    // unvalidated bound never certifies and flags uncertain cells instead.
+    {
+        NeuralOctree certTree;
+        certTree.setLipschitz(1.0f);
+        OctreeBuildSettings cs;
+        cs.maxDepth = 3; cs.nodeBudget = 60; cs.errorThreshold = 1e9f; cs.minLeafSize = 0.05f;
+        cs.lipschitzValidated = true; cs.safetyMargin = 0.05f;
+        const auto farPlane = [](const Vec3f& p) { return p.y + 10.0f; };
+        certTree.buildAdaptive(farPlane, domain, cs);
+        check(certTree.nodeCount() == 1, "validated Lipschitz certifies empty cell without splitting");
+        check((certTree.nodes()[0].flags & kOctFlagCertifiedEmpty) != 0, "certified empty flag set");
+        check(std::fabs(certTree.nodes()[0].centerValue - 10.5f) < 1e-4f, "center value stored for certificate");
+        OctreeBuildSettings cu = cs;
+        cu.lipschitzValidated = false; cu.minLeafSize = 0.2f; cu.nodeBudget = 30;
+        NeuralOctree uncTree;
+        uncTree.setLipschitz(1.0f);
+        uncTree.buildAdaptive(farPlane, domain, cu);
+        check(uncTree.nodeCount() > 1, "unvalidated same-sign cells receive extra sampling/subdivision");
+        bool anyCert = false, anyUnc = false;
+        bool certRecEntered = false;
+        for (const auto& n : uncTree.nodes()) {
+            anyCert = anyCert || ((n.flags & kOctFlagCertifiedEmpty) != 0);
+            anyUnc = anyUnc || ((n.flags & kOctFlagUncertain) != 0);
+        }
+        check(!anyCert, "unvalidated Lipschitz never certifies emptiness");
+        check(anyUnc, "uncertain flag set on uncertified same-sign cells");
+        (void)certRecEntered;
+    }
     check(oct.nodeCount() > 8 && oct.nodeCount() <= 400, "octree adaptive node count within budget");
     check(oct.leafCount() >= 8, "octree has subdivided leaves");
     check(oct.maxDepthReached() >= 2, "octree reached depth >= 2");

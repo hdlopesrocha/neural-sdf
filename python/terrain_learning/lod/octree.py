@@ -19,7 +19,9 @@ Corner order: bit2 = x, bit1 = y, bit0 = z (same as the engine's SDF lattice).
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
+import math
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +39,14 @@ REP_NEURAL_REF = 1
 REP_GRAPH_REF = 2
 REP_LOCAL_RESIDUAL = 3
 REP_HYBRID = 4
+
+# Node flag bits (stored in the existing 1-byte flags field of TSLO v1).
+FLAG_SUBDIVIDED = 1 << 0
+FLAG_SHARED = 1 << 1
+FLAG_CERTIFIED_EMPTY = 1 << 2
+FLAG_UNCERTAIN = 1 << 3
+FLAG_SURFACE_CONTAINING = 1 << 4
+FLAG_FEATURE = 1 << 5
 
 
 @dataclass
@@ -108,13 +118,60 @@ class NeuralOctree:
         self.representation = "neural_ref"
         self.lipschitz = 1.0
         self.dedup_stats: dict[str, Any] = {}
+        self.build_stats: dict[str, Any] = {}
 
     # ---- construction ----------------------------------------------------
+    @staticmethod
+    def node_depth(nodes: list[OctreeNode], idx: int) -> int:
+        depth = 0
+        p = nodes[idx].parent
+        while p >= 0:
+            depth += 1
+            p = nodes[p].parent
+        return depth
+
+    def node_state(self, node: OctreeNode) -> str:
+        """Explicit cell state derived from flags / signs."""
+        if node.flags & FLAG_CERTIFIED_EMPTY:
+            return "certified_empty"
+        if node.flags & FLAG_SURFACE_CONTAINING:
+            return "surface_containing"
+        if node.flags & FLAG_UNCERTAIN:
+            return "uncertain"
+        finite = node.corners[np.isfinite(node.corners)]
+        if finite.size and np.all(finite > 0):
+            return "interior_positive_unverified"
+        if finite.size and np.all(finite < 0):
+            return "interior_negative_unverified"
+        return "uncertain"
+
     def build_adaptive(self, field: Callable[[np.ndarray], np.ndarray],
                        domain_min, domain_max, *, max_depth: int = 4, node_budget: int = 1500,
                        error_threshold: float = 2.0, min_leaf_size: float = 20.0,
                        loD: int = 0, adaptive: bool = True, probes: int = 2,
-                       rep_kind: int = REP_NEURAL_REF) -> "NeuralOctree":
+                       rep_kind: int = REP_NEURAL_REF,
+                       lipschitz_bound: float | None = None,
+                       lipschitz_validated: bool = False,
+                       safety_margin: float = 0.05,
+                       certify_empty: bool = True,
+                       refine_uncertain: bool = True,
+                       gradient_threshold: float | None = None,
+                       curvature_threshold: float | None = None,
+                       feature_points: np.ndarray | None = None,
+                       feature_radius_m: float = 0.0,
+                       feature_weight: float = 1.0) -> "NeuralOctree":
+        """Build an adaptive octree with multi-criteria refinement.
+
+        Beyond corner/trilinear interpolation error, subdivision considers:
+        gradient variation across faces, curvature/second-difference proxies,
+        uncertainty (same-sign cells that cannot be certified empty), feature
+        importance from optional feature points, and a Lipschitz empty-space
+        certificate ``|D(c)| > (1 + margin) * L * (sqrt(3)/2) * side`` used
+        *only* when ``lipschitz_validated`` is true and ``L`` is finite and
+        positive.  Unvalidated bounds never certify emptiness; same-sign
+        uncertified cells are flagged uncertain and receive extra sampling /
+        subdivision while the node budget allows.
+        """
         dmin = np.asarray(domain_min, dtype=np.float64)
         dmax = np.asarray(domain_max, dtype=np.float64)
         sizes = dmax - dmin
@@ -125,36 +182,143 @@ class NeuralOctree:
             dmax = center + 0.5 * side
         self.domain_min, self.domain_max = dmin, dmax
         side = float(dmax[0] - dmin[0])
+        L_valid = bool(lipschitz_validated and lipschitz_bound is not None and
+                       math.isfinite(float(lipschitz_bound)) and float(lipschitz_bound) > 0.0)
+        L = float(lipschitz_bound) if L_valid else 0.0
+        feats = None
+        if feature_points is not None:
+            fp = np.asarray(feature_points, dtype=np.float64).reshape(-1, 3)
+            if fp.shape[0] > 0 and feature_weight > 0.0:
+                feats = fp
+        self.feature_radius_m = float(feature_radius_m)
+        self.feature_weight = float(feature_weight)
+
         root = OctreeNode(mn=dmin.copy(), size=side, corners=_eval_corners(field, dmin, side),
                           rep_kind=rep_kind, lod=loD)
         self.nodes = [root]
-        head = 0
-        while head < len(self.nodes) and len(self.nodes) < node_budget:
-            idx = head
-            head += 1
+        P = max(1, int(probes))
+        lin = np.array([i / (P + 1) for i in range(1, P + 1)], dtype=np.float64)
+        probe_local = np.array([[i, j, k] for i in lin for j in lin for k in lin], dtype=np.float64)
+
+        def feature_importance(center: np.ndarray, size: float) -> tuple[float, bool]:
+            if feats is None:
+                return 1.0, False
+            # distance from cell center to nearest feature proposal
+            d2 = np.sum((feats - center[None, :]) ** 2, axis=1)
+            dmin_f = float(np.sqrt(d2.min()))
+            radius = max(self.feature_radius_m, 0.25 * size, 1e-9)
+            imp = 1.0 + self.feature_weight * math.exp(-dmin_f / radius)
+            return float(imp), bool(imp > 1.05)
+
+        def analyze(node: OctreeNode) -> dict[str, Any]:
+            # interior probes: interpolation error and sign evidence
+            if probe_local.shape[0]:
+                pts = node.mn + probe_local * node.size
+                actual = np.asarray(field(pts), dtype=np.float64).reshape(-1)
+                interp = np.array([_trilinear(node.corners, float(lx), float(ly), float(lz))
+                                   for lx, ly, lz in probe_local], dtype=np.float64)
+                finite = np.isfinite(actual)
+                interp_err = float(np.max(np.abs(actual[finite] - interp[finite]))) if finite.any() else float("inf")
+                probe_vals = actual[finite]
+                samples = max(1, int(finite.sum()))
+            else:
+                interp_err = 0.0
+                probe_vals = np.array([], dtype=np.float64)
+                samples = 0
+            center = node.mn + 0.5 * node.size
+            dc = float(np.asarray(field(center[None, :]), dtype=np.float64).reshape(-1)[0])
+            node.center_value = dc
+            all_vals = np.concatenate([node.corners[np.isfinite(node.corners)],
+                                       probe_vals, np.array([dc]) if np.isfinite(dc) else np.array([])])
+            has_pos = bool(np.any(all_vals > 0.0))
+            has_neg = bool(np.any(all_vals < 0.0))
+            sign_change = has_pos and has_neg
+            # Lipschitz empty-space certificate (validated bounds only)
+            r = 0.5 * math.sqrt(3.0) * node.size
+            certified = False
+            if certify_empty and L_valid and math.isfinite(dc):
+                certified = abs(dc) > (1.0 + safety_margin) * L * r
+            uncertain = (not sign_change) and (not certified)
+            # gradient variation from face finite differences
+            c = node.corners
+            h = max(node.size, 1e-12)
+            if np.all(np.isfinite(c)) and node.size > 0:
+                # corners indexed bit2=x, bit1=y, bit0=z
+                gx = np.array([c[((x + 1) << 2) | (y << 1) | z] - c[(x << 2) | (y << 1) | z]
+                               for x in (0,) for y in (0, 1) for z in (0, 1)], dtype=np.float64) / h
+                gy = np.array([c[(x << 2) | (1 << 1) | z] - c[(x << 2) | z]
+                               for x in (0, 1) for z in (0, 1)], dtype=np.float64) / h
+                gz = np.array([c[(x << 2) | (y << 1) | 1] - c[(x << 2) | (y << 1)]
+                               for x in (0, 1) for y in (0, 1)], dtype=np.float64) / h
+                gvar = float(max(np.ptp(gx), np.ptp(gy), np.ptp(gz)))
+                # curvature proxy: differences of opposite face gradients / second differences
+                curv = float(max(np.max(np.abs(np.diff(gx))), np.max(np.abs(np.diff(gy))), np.max(np.abs(np.diff(gz)))))
+            else:
+                gvar = float("inf")
+                curv = float("inf")
+            imp, is_feat = feature_importance(center, node.size)
+            node.error = interp_err
+            node.sample_count = float(8 + samples + 1)
+            node.lipschitz = L if L_valid else 0.0
+            node.uncertainty = 1.0 if uncertain else (0.0 if certified else 0.25)
+            if is_feat:
+                node.semantic = max(int(node.semantic), 1)
+            # reset state bits before setting new ones
+            node.flags &= ~(FLAG_CERTIFIED_EMPTY | FLAG_UNCERTAIN | FLAG_SURFACE_CONTAINING | FLAG_FEATURE)
+            if certified:
+                node.flags |= FLAG_CERTIFIED_EMPTY
+            elif sign_change:
+                node.flags |= FLAG_SURFACE_CONTAINING
+            else:
+                node.flags |= FLAG_UNCERTAIN
+            if is_feat:
+                node.flags |= FLAG_FEATURE
+            return {"error": interp_err, "grad_var": gvar, "curvature": curv, "uncertain": uncertain,
+                    "certified": certified, "sign_change": sign_change, "feature_importance": imp,
+                    "center_value": dc}
+
+        def priority_of(info: dict[str, Any]) -> float:
+            # normalized criteria contributions; higher = split earlier under budget
+            err_term = info["error"] / max(float(error_threshold), 1e-9) if adaptive else 1.0
+            feat_term = (info["feature_importance"] - 1.0)
+            unc_term = 1.0 if info["uncertain"] else 0.0
+            grad_term = (info["grad_var"] / max(float(gradient_threshold), 1e-9)
+                         if gradient_threshold is not None else 0.0)
+            curv_term = (info["curvature"] / max(float(curvature_threshold), 1e-9)
+                         if curvature_threshold is not None else 0.0)
+            return (err_term + 0.75 * feat_term + 0.5 * unc_term + 0.5 * grad_term +
+                    0.25 * curv_term + 0.1 * info["feature_importance"])
+
+        info_root = analyze(root)
+        heap: list[tuple[float, int, int, dict[str, Any]]] = [(-priority_of(info_root), 0, 0, info_root)]
+        counter = 1
+        processed = 0
+        while heap and len(self.nodes) < node_budget:
+            neg_prio, _, idx, info = heapq.heappop(heap)
+            processed += 1
             node = self.nodes[idx]
-            depth = 0
-            p = node.parent
-            while p >= 0:
-                depth += 1
-                p = self.nodes[p].parent
+            depth = self.node_depth(self.nodes, idx)
             if node.size <= min_leaf_size or depth >= max_depth:
                 continue
-            P = max(1, int(probes))
-            max_err = 0.0
-            for i in range(1, P + 1):
-                for j in range(1, P + 1):
-                    for k in range(1, P + 1):
-                        lx, ly, lz = i / (P + 1), j / (P + 1), k / (P + 1)
-                        pt = node.mn + np.array([lx, ly, lz]) * node.size
-                        actual = float(np.asarray(field(pt[None, :]), dtype=np.float64).reshape(-1)[0])
-                        max_err = max(max_err, abs(actual - _trilinear(node.corners, lx, ly, lz)))
-            node.error = float(max_err)
-            want_split = (max_err > error_threshold) if adaptive else (depth + 1 < max_depth)
+            if info["certified"]:
+                # valid Lipschitz certificate: provably no zero crossing inside
+                continue
+            if adaptive:
+                feat = info["feature_importance"]
+                want_split = info["error"] > float(error_threshold) / max(feat, 1.0)
+                if gradient_threshold is not None and info["grad_var"] > float(gradient_threshold) / max(feat, 1.0):
+                    want_split = True
+                if curvature_threshold is not None and info["curvature"] > float(curvature_threshold) / max(feat, 1.0):
+                    want_split = True
+                if refine_uncertain and info["uncertain"]:
+                    want_split = True
+            else:
+                want_split = (depth + 1 < max_depth)
             if not want_split or len(self.nodes) + 8 > node_budget:
                 continue
             base = len(self.nodes)
             half = node.size * 0.5
+            node.flags |= FLAG_SUBDIVIDED
             for c in range(8):
                 cmn = node.mn + np.array([(c >> 2) & 1, (c >> 1) & 1, c & 1], dtype=np.float64) * half
                 child = OctreeNode(mn=cmn, size=half, corners=_eval_corners(field, cmn, half),
@@ -162,7 +326,24 @@ class NeuralOctree:
                                    lod=min(loD + 1, 255))
                 node.children[c] = base + c
                 self.nodes.append(child)
-            node.flags |= 1
+            for c in range(8):
+                cidx = base + c
+                cinfo = analyze(self.nodes[cidx])
+                heapq.heappush(heap, (-priority_of(cinfo), counter, cidx, cinfo))
+                counter += 1
+        # analyze leaves that were never popped (for accurate flags/state)
+        for i, node in enumerate(self.nodes):
+            if node.is_leaf() and not (node.flags & (FLAG_CERTIFIED_EMPTY | FLAG_UNCERTAIN | FLAG_SURFACE_CONTAINING)):
+                analyze(node)
+        states: dict[str, int] = {}
+        for n in self.nodes:
+            st = self.node_state(n)
+            states[st] = states.get(st, 0) + 1
+        self.build_stats = {"nodes": len(self.nodes), "leaves": self.leaf_count(),
+                            "max_depth": self.max_depth(), "states": states,
+                            "lipschitz_validated": L_valid,
+                            "lipschitz_bound": L if L_valid else None,
+                            "safety_margin": float(safety_margin)}
         return self
 
     # ---- safe deduplication ---------------------------------------------
@@ -247,6 +428,7 @@ class NeuralOctree:
             "lipschitz": float(self.lipschitz), "node_count": len(self.nodes),
             "domain_min": [float(v) for v in self.domain_min], "domain_max": [float(v) for v in self.domain_max],
             "dedup": self.dedup_stats,
+            "build": self.build_stats,
         }
         header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
         out = bytearray()
@@ -322,22 +504,37 @@ class NeuralOctree:
 
 def build_octree_for_model(model, *, max_depth: int = 4, node_budget: int = 1200,
                            error_threshold: float = 2.0, min_leaf_size: float = 20.0,
-                           loD: int = 0, deduplicate: bool = True, field=None) -> NeuralOctree:
+                           loD: int = 0, deduplicate: bool = True, field=None,
+                           refine_uncertain: bool = True, gradient_threshold: float | None = None,
+                           curvature_threshold: float | None = None,
+                           feature_points=None, feature_radius_m: float = 0.0,
+                           feature_weight: float = 1.0,
+                           lipschitz_validated: bool | None = None) -> NeuralOctree:
     """Build an adaptive neural octree for a learned model and deduplicate
     leaf representations with interior verification."""
     from ..training.metrics import eval_model
     eval_fn = field or (lambda p: eval_model(model, p))
     tree = NeuralOctree()
-    tree.representation = getattr(model, "kind", "neural_ref")
+    kind = getattr(model, "kind", "neural_ref")
+    tree.representation = kind
     lip = 1.0
     if hasattr(model, "analytic_lipschitz_bound"):
         lip = float(model.analytic_lipschitz_bound())
     elif hasattr(model, "lipschitz_bound"):
         lip = float(model.lipschitz_bound())
     tree.lipschitz = lip
+    if lipschitz_validated is None:
+        # Only the pure neural analytic bound is exported as guaranteed=true;
+        # hybrid/symbolic manifests are unvalidated by design.
+        lipschitz_validated = (kind == "neural_mlp" and hasattr(model, "analytic_lipschitz_bound"))
     tree.build_adaptive(eval_fn, model.bounds_min, model.bounds_max, max_depth=max_depth,
                         node_budget=node_budget, error_threshold=error_threshold,
-                        min_leaf_size=min_leaf_size, loD=loD, rep_kind=REP_HYBRID if getattr(model, "kind", "") == "hybrid" else (REP_GRAPH_REF if getattr(model, "kind", "") == "symbolic_graph" else REP_NEURAL_REF))
+                        min_leaf_size=min_leaf_size, loD=loD,
+                        rep_kind=REP_HYBRID if kind == "hybrid" else (REP_GRAPH_REF if kind == "symbolic_graph" else REP_NEURAL_REF),
+                        lipschitz_bound=lip, lipschitz_validated=bool(lipschitz_validated),
+                        refine_uncertain=refine_uncertain, gradient_threshold=gradient_threshold,
+                        curvature_threshold=curvature_threshold, feature_points=feature_points,
+                        feature_radius_m=feature_radius_m, feature_weight=feature_weight)
     if deduplicate:
         tree.deduplicate(eval_fn)
     return tree

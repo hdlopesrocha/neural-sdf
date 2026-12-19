@@ -259,3 +259,181 @@ def river_connectivity(reference_mask: np.ndarray, predicted_mask: np.ndarray,
         "largest_component_fragments": int(frag),
         "connectivity_preserved": bool(recall >= 0.85 and frag <= 1 and rcount == pcount),
     }
+
+
+# ---------------------------------------------------------------------------
+# Multi-resolution and geological-feature topology evaluation
+# ---------------------------------------------------------------------------
+
+DEFAULT_RESOLUTION_LADDER: tuple[tuple[int, int, int], ...] = (
+    (12, 6, 12),
+    (32, 16, 32),
+    (64, 32, 64),
+)
+
+
+def _bounded_dims(dims: tuple[int, int, int], max_voxels: int | None) -> tuple[int, int, int]:
+    dims = tuple(max(int(d), 1) for d in dims)
+    if max_voxels is None or int(np.prod(dims)) <= int(max_voxels):
+        return dims  # type: ignore[return-value]
+    scale = (float(max_voxels) / float(np.prod(dims))) ** (1.0 / 3.0)
+    out = [max(4, int(round(d * scale))) for d in dims]
+    # rounding can exceed the budget; shrink the largest axis until it fits
+    while int(np.prod(out)) > int(max_voxels) and max(out) > 4:
+        idx = int(np.argmax(out))
+        out[idx] -= 1
+    return tuple(out)  # type: ignore[return-value]
+
+
+def topology_of_field_multires(eval_fn: Callable[[np.ndarray], np.ndarray], bounds_min, bounds_max,
+                               resolutions: list[tuple[int, int, int]] | tuple[tuple[int, int, int], ...] | None = None,
+                               max_voxels_per_level: int | None = None) -> dict[str, Any]:
+    """Evaluate voxel topology at several independent resolutions.
+
+    Returns per-level metrics plus stability/agreement flags across the ladder.
+    Coarse grids can alias thin structures; therefore a disagreement across
+    levels is reported as ``resolution_sensitive = True`` rather than hidden.
+    """
+    ladder = list(resolutions or DEFAULT_RESOLUTION_LADDER)
+    levels: list[dict[str, Any]] = []
+    for dims in ladder:
+        dd = _bounded_dims(tuple(int(v) for v in dims), max_voxels_per_level)
+        topo = topology_of_field(eval_fn, bounds_min, bounds_max, dd)
+        levels.append({
+            "dims": [int(v) for v in dd],
+            "voxels": int(np.prod(dd)),
+            "voxel_size_m": topo["voxel_size_m"],
+            "metrics": {k: topo[k] for k in (
+                "components", "cavities", "euler_characteristic", "tunnels",
+                "solid_voxels", "grid")},
+        })
+    keys = ("components", "cavities", "euler_characteristic", "tunnels")
+    if levels:
+        first = levels[0]["metrics"]
+        stable = {k: all(l["metrics"][k] == first[k] for l in levels) for k in keys}
+    else:
+        stable = {k: True for k in keys}
+    finest = levels[-1] if levels else None
+    return {
+        "levels": levels,
+        "finest": finest["metrics"] if finest else None,
+        "finest_dims": finest["dims"] if finest else None,
+        "stable_metrics": stable,
+        "resolution_sensitive": bool(not all(stable.values())),
+        "note": ("Topology is voxel-resolution dependent; resolution_sensitive=True means at least one "
+                 "metric changed across the ladder. Use the finest level for decisions and treat thin "
+                 "structures absent at coarse resolution cautiously."),
+    }
+
+
+def topology_reference_comparison(multires: dict[str, Any], reference: dict[str, Any],
+                                  keys: tuple[str, ...] = ("components", "cavities", "euler_characteristic", "tunnels")) -> dict[str, Any]:
+    """Compare every resolution level of a multi-resolution topology result
+    against explicit reference metrics (correct volumetric reference only)."""
+    per_level = []
+    for lvl in multires.get("levels", []):
+        m = lvl["metrics"]
+        diff = {k: abs(int(m.get(k, 0)) - int(reference.get(k, 0))) for k in keys}
+        per_level.append({
+            "dims": lvl["dims"],
+            "differences": diff,
+            "violations": int(sum(diff.values())),
+            "preserved": bool(all(v == 0 for v in diff.values())),
+        })
+    return {
+        "reference": {k: int(reference.get(k, 0)) for k in keys},
+        "per_level": per_level,
+        "all_levels_preserved": bool(all(p["preserved"] for p in per_level)) if per_level else False,
+        "finest_preserved": bool(per_level[-1]["preserved"]) if per_level else False,
+        "total_violations_finest": int(per_level[-1]["violations"]) if per_level else None,
+    }
+
+
+def mask_topology_report(reference_mask: np.ndarray, predicted_mask: np.ndarray,
+                         tolerance_cells: int = 1, *, feature: str = "river") -> dict[str, Any]:
+    """Feature-specific 2D mask topology validation (rivers, lakes, cliffs).
+
+    Explicitly 2D/derived: for OSM water this validates presence/connectivity
+    of a derived mask, not volumetric channel geometry or water surface.
+    """
+    base = river_connectivity(reference_mask, predicted_mask, tolerance_cells=tolerance_cells)
+    ref = np.asarray(reference_mask, dtype=bool)
+    pred = np.asarray(predicted_mask, dtype=bool)
+    out = {
+        "feature": str(feature),
+        "semantics": "2D binary mask topology (location/connectivity); not a volumetric or elevation-validated representation",
+        **base,
+    }
+    if feature == "lake":
+        # for lakes the primary topological property is enclosed-region
+        # connectivity/area overlap; reuse component recall explicitly
+        out["enclosed_regions_preserved"] = bool(
+            base["fraction_components_covered_60pct"] >= 1.0 and base["predicted_components"] == base["reference_components"])
+    elif feature == "cliff":
+        out["cliff_edge_preserved"] = bool(base["iou"] >= 0.5 and base["recall"] >= 0.85)
+    elif feature == "river":
+        # A removed branch segment can leave the main network connected while
+        # reducing global recall slightly; require both connectivity and high
+        # cell recall (>= 0.95) to call branching preserved.
+        out["branching_preserved"] = bool(
+            base["connectivity_preserved"] and base["recall"] >= 0.95
+            and base["fraction_components_covered_60pct"] >= 1.0
+            and base["largest_component_fragments"] <= 1
+            and base["predicted_components"] == base["reference_components"])
+    return out
+
+
+def geological_topology_report(feature_type: str, *,
+                               eval_fn: Callable[[np.ndarray], np.ndarray] | None = None,
+                               bounds_min=None, bounds_max=None,
+                               resolutions=None, dims: tuple[int, int, int] | None = None,
+                               reference: dict[str, Any] | None = None,
+                               reference_mask: np.ndarray | None = None,
+                               predicted_mask: np.ndarray | None = None,
+                               thin_probe_points: np.ndarray | None = None,
+                               tolerance_cells: int = 1) -> dict[str, Any]:
+    """Dispatch feature-specific topology validation.
+
+    Supported feature types:
+      * ``terrain``  : multires solid-field topology (heightfield-derived solid;
+        cannot represent caves/overhangs).
+      * ``cave``     : multires cave air-void topology from a volumetric field
+        (negative inside cave air).  Optional ``thin_probe_points`` gives the
+        open fraction along thin passages.
+      * ``river`` / ``lake`` / ``cliff`` : 2D mask connectivity reports.
+    """
+    ft = str(feature_type).lower()
+    if ft in ("terrain", "cave"):
+        if eval_fn is None or bounds_min is None or bounds_max is None:
+            raise ValueError(f"{ft} topology requires eval_fn and bounds")
+        ladder = resolutions or ([dims] if dims is not None else DEFAULT_RESOLUTION_LADDER)
+        multi = topology_of_field_multires(eval_fn, bounds_min, bounds_max, resolutions=ladder)
+        out: dict[str, Any] = {
+            "feature": ft,
+            "semantics": ("inside = negative field; for cave fields negative is cave air void (volumetric)" if ft == "cave"
+                          else "inside = negative field (heightfield-derived solid; no caves/overhangs)"),
+            "multires": multi,
+        }
+        if reference is not None:
+            out["comparison"] = topology_reference_comparison(multi, reference)
+        if ft == "cave" and thin_probe_points is not None:
+            probes = np.asarray(thin_probe_points, dtype=np.float64).reshape(-1, 3)
+            vals = np.asarray(eval_fn(probes), dtype=np.float64).reshape(-1)
+            out["thin_probe_points"] = int(probes.shape[0])
+            out["thin_structure_open_fraction"] = float(np.mean(vals < 0.0))
+        return out
+    if ft in ("river", "lake", "cliff"):
+        if reference_mask is None or predicted_mask is None:
+            raise ValueError(f"{ft} topology requires reference_mask and predicted_mask")
+        return mask_topology_report(reference_mask, predicted_mask, tolerance_cells, feature=ft)
+    raise ValueError(f"unknown geological feature type: {feature_type}")
+
+
+def cave_topology_report(eval_fn: Callable[[np.ndarray], np.ndarray], bounds_min, bounds_max,
+                         dims: tuple[int, int, int], *, reference: dict[str, Any] | None = None,
+                         thin_probe_points: np.ndarray | None = None,
+                         resolutions=None) -> dict[str, Any]:
+    """Cave-specific wrapper with explicit air-void semantics."""
+    return geological_topology_report("cave", eval_fn=eval_fn, bounds_min=bounds_min, bounds_max=bounds_max,
+                                      dims=dims, resolutions=resolutions, reference=reference,
+                                      thin_probe_points=thin_probe_points)

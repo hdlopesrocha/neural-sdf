@@ -121,6 +121,12 @@ void NeuralOctree::buildAdaptive(const std::function<float(const Vec3f&)>& field
         // Probe interior points: trilinear interpolation error against field.
         const int P = std::max(1, settings.probeOrder);
         float maxErr = 0.0f;
+        bool hasPos = false, hasNeg = false;
+        for (int c = 0; c < 8; ++c) {
+            if (std::isfinite(node.corners[c])) {
+                if (node.corners[c] >= 0.0f) hasPos = true; else hasNeg = true;
+            }
+        }
         for (int i = 1; i <= P; ++i) {
             for (int j = 1; j <= P; ++j) {
                 for (int k = 1; k <= P; ++k) {
@@ -132,11 +138,41 @@ void NeuralOctree::buildAdaptive(const std::function<float(const Vec3f&)>& field
                     const float actual = field(p);
                     const float interp = trilinearCorners(node.corners, lx, ly, lz);
                     maxErr = std::max(maxErr, std::fabs(actual - interp));
+                    if (std::isfinite(actual)) {
+                        if (actual >= 0.0f) hasPos = true; else hasNeg = true;
+                    }
                 }
             }
         }
+        const Vec3f center{node.cube.min.x + 0.5f * size.x, node.cube.min.y + 0.5f * size.y,
+                           node.cube.min.z + 0.5f * size.z};
+        const float dc = field(center);
+        if (std::isfinite(dc)) {
+            if (dc >= 0.0f) hasPos = true; else hasNeg = true;
+        }
+        const bool signChange = hasPos && hasNeg;
+        const float r = 0.5f * std::sqrt(3.0f) * maxSize;
+        const float L = lipschitz_;
+        const bool Lvalid = settings.lipschitzValidated && std::isfinite(L) && L > 0.0f;
+        const bool certified = Lvalid && std::isfinite(dc) &&
+                               std::fabs(dc) > (1.0f + std::max(0.0f, settings.safetyMargin)) * L * r;
+        const bool uncertain = !signChange && !certified;
         nodes_[idx].error = maxErr;
-        const bool wantSplit = settings.adaptive ? (maxErr > settings.errorThreshold) : (depth + 1 < settings.maxDepth);
+        nodes_[idx].centerValue = dc;
+        nodes_[idx].lipschitz = Lvalid ? L : 0.0f;
+        nodes_[idx].uncertainty = uncertain ? 1.0f : (certified ? 0.0f : 0.25f);
+        nodes_[idx].sampleCount = static_cast<float>(8 + P * P * P + 1);
+        nodes_[idx].flags &= static_cast<uint8_t>(~(kOctFlagCertifiedEmpty | kOctFlagUncertain | kOctFlagSurfaceContaining));
+        if (certified) nodes_[idx].flags |= kOctFlagCertifiedEmpty;
+        else if (signChange) nodes_[idx].flags |= kOctFlagSurfaceContaining;
+        else nodes_[idx].flags |= kOctFlagUncertain;
+        if (certified) continue;
+        bool wantSplit;
+        if (settings.adaptive) {
+            wantSplit = (maxErr > settings.errorThreshold) || (settings.refineUncertain && uncertain);
+        } else {
+            wantSplit = (depth + 1 < settings.maxDepth);
+        }
         if (!wantSplit) continue;
         if (static_cast<int>(nodes_.size()) + 8 > settings.nodeBudget) continue;
 
@@ -159,7 +195,7 @@ void NeuralOctree::buildAdaptive(const std::function<float(const Vec3f&)>& field
             nodes_.push_back(child);
             anyChild = true;
         }
-        if (anyChild) nodes_[idx].flags |= 1u;
+        if (anyChild) nodes_[idx].flags |= kOctFlagSubdivided;
     }
     std::vector<NeuralOctreeNode> compacted;
     (void)compacted;
@@ -333,7 +369,7 @@ bool NeuralOctree::save(const std::string& path, std::string* error) const {
         rec.uncertainty = node.uncertainty;
         rec.sampleCount = node.sampleCount;
         rec.lipschitz = node.lipschitz;
-        rec.centerValue = node.corners[0];
+        rec.centerValue = node.centerValue;
         const uint8_t* p = reinterpret_cast<const uint8_t*>(&rec);
         out.insert(out.end(), p, p + sizeof(rec));
     }
@@ -402,6 +438,7 @@ bool NeuralOctree::load(const std::string& path, std::string* error) {
         node.uncertainty = rec.uncertainty;
         node.sampleCount = rec.sampleCount;
         node.lipschitz = rec.lipschitz;
+        node.centerValue = rec.centerValue;
         nodes_[i] = node;
     }
     for (int i = 0; i < count; ++i) {
