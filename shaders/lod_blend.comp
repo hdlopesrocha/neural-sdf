@@ -1,0 +1,156 @@
+#version 450
+// Terrain SDF Learning - fused Vulkan 1.3 compute shader that evaluates two
+// Fourier/plain MLP neural SDF components (fine A and coarse B) and blends
+// them per point with smoothstep weights supplied in InputBuf.w:
+//   output = (1 - w) * D_A(q) + w * D_B(q)
+// Both models must share the same normalized domain (host validates bounds);
+// the host adds symbolic graph bases for hybrid models after readback.
+//
+// Bindings (set 0):
+//   0 ConfigBufA  uvec4 cfg + vec4 extra
+//   1 WeightsBufA float weights[]
+//   2 LayersBufA  uvec4 layers[]
+//   3 InputBuf    vec4 points[] (xyz normalized q, w blend weight 0 fine..1 coarse)
+//   4 OutputBuf   float outv[]
+//   5 ConfigBufB  uvec4 cfg + vec4 extra
+//   6 WeightsBufB float weights[]
+//   7 LayersBufB  uvec4 layers[]
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ConfigBufA { uvec4 cfg; vec4 extra; } cfgA;
+layout(std430, set = 0, binding = 1) readonly buffer WeightsBufA { float weights[]; } wA;
+layout(std430, set = 0, binding = 2) readonly buffer LayersBufA { uvec4 layers[]; } lA;
+layout(std430, set = 0, binding = 3) readonly buffer InputBuf { vec4 points[]; } inbuf;
+layout(std430, set = 0, binding = 4) writeonly buffer OutputBuf { float outv[]; } outbuf;
+layout(std430, set = 0, binding = 5) readonly buffer ConfigBufB { uvec4 cfg; vec4 extra; } cfgB;
+layout(std430, set = 0, binding = 6) readonly buffer WeightsBufB { float weights[]; } wB;
+layout(std430, set = 0, binding = 7) readonly buffer LayersBufB { uvec4 layers[]; } lB;
+
+layout(push_constant) uniform Push { uint count; } pc;
+
+const uint MAX_DIM = 192u;
+const uint ACT_SILU = 0u;
+const uint ACT_TANH = 1u;
+const uint ACT_RELU = 2u;
+const uint ACT_SINE = 3u;
+const uint ACT_SIGMOID = 4u;
+const uint ACT_SOFTPLUS = 5u;
+
+float activate(float x, uint act) {
+    if (act == ACT_SILU) {
+        float c = clamp(x, -60.0, 60.0);
+        return x / (1.0 + exp(-c));
+    }
+    if (act == ACT_TANH) return tanh(x);
+    if (act == ACT_RELU) return max(x, 0.0);
+    if (act == ACT_SINE) return sin(x);
+    if (act == ACT_SIGMOID) {
+        float c = clamp(x, -60.0, 60.0);
+        return 1.0 / (1.0 + exp(-c));
+    }
+    if (act == ACT_SOFTPLUS) {
+        float ax = abs(x);
+        return log(1.0 + exp(-ax)) + max(x, 0.0);
+    }
+    return x;
+}
+
+float evalA(vec3 q, out bool ok) {
+    uint encDim = cfgA.cfg.x;
+    uint numLayers = cfgA.cfg.y;
+    uint nFreq = cfgA.cfg.z;
+    uint act = cfgA.cfg.w;
+    float residualAmp = cfgA.extra.x;
+    uint flags = uint(cfgA.extra.y + 0.5);
+    ok = true;
+    if (encDim > MAX_DIM) { ok = false; return 0.0; }
+    float h[MAX_DIM];
+    float nxt[MAX_DIM];
+    uint outIdx = 0u;
+    uint m = 3u * nFreq;
+    if ((flags & 1u) != 0u) {
+        h[outIdx++] = q.x; h[outIdx++] = q.y; h[outIdx++] = q.z;
+    }
+    for (uint j = 0u; j < m; ++j) {
+        float proj = dot(vec3(wA.weights[3u * j], wA.weights[3u * j + 1u], wA.weights[3u * j + 2u]), q);
+        h[outIdx + j] = sin(proj);
+        h[outIdx + m + j] = cos(proj);
+    }
+    outIdx += 2u * m;
+    if (outIdx != encDim) { ok = false; return 0.0; }
+    uint curDim = outIdx;
+    for (uint li = 0u; li < numLayers; ++li) {
+        uvec4 L = lA.layers[li];
+        uint inDim = L.x, outDim = L.y, wOff = L.z, bOff = L.w;
+        if (curDim != inDim || outDim > MAX_DIM) { ok = false; return 0.0; }
+        for (uint j = 0u; j < outDim; ++j) {
+            float acc = wA.weights[bOff + j];
+            for (uint i = 0u; i < curDim; ++i) acc += h[i] * wA.weights[wOff + i * outDim + j];
+            if (li + 1u < numLayers) acc = activate(acc, act);
+            nxt[j] = acc;
+        }
+        for (uint j = 0u; j < outDim; ++j) h[j] = nxt[j];
+        curDim = outDim;
+    }
+    float d = h[0];
+    if (residualAmp > 0.0) d = residualAmp * tanh(d / residualAmp);
+    return d;
+}
+
+float evalB(vec3 q, out bool ok) {
+    uint encDim = cfgB.cfg.x;
+    uint numLayers = cfgB.cfg.y;
+    uint nFreq = cfgB.cfg.z;
+    uint act = cfgB.cfg.w;
+    float residualAmp = cfgB.extra.x;
+    uint flags = uint(cfgB.extra.y + 0.5);
+    ok = true;
+    if (encDim > MAX_DIM) { ok = false; return 0.0; }
+    float h[MAX_DIM];
+    float nxt[MAX_DIM];
+    uint outIdx = 0u;
+    uint m = 3u * nFreq;
+    if ((flags & 1u) != 0u) {
+        h[outIdx++] = q.x; h[outIdx++] = q.y; h[outIdx++] = q.z;
+    }
+    for (uint j = 0u; j < m; ++j) {
+        float proj = dot(vec3(wB.weights[3u * j], wB.weights[3u * j + 1u], wB.weights[3u * j + 2u]), q);
+        h[outIdx + j] = sin(proj);
+        h[outIdx + m + j] = cos(proj);
+    }
+    outIdx += 2u * m;
+    if (outIdx != encDim) { ok = false; return 0.0; }
+    uint curDim = outIdx;
+    for (uint li = 0u; li < numLayers; ++li) {
+        uvec4 L = lB.layers[li];
+        uint inDim = L.x, outDim = L.y, wOff = L.z, bOff = L.w;
+        if (curDim != inDim || outDim > MAX_DIM) { ok = false; return 0.0; }
+        for (uint j = 0u; j < outDim; ++j) {
+            float acc = wB.weights[bOff + j];
+            for (uint i = 0u; i < curDim; ++i) acc += h[i] * wB.weights[wOff + i * outDim + j];
+            if (li + 1u < numLayers) acc = activate(acc, act);
+            nxt[j] = acc;
+        }
+        for (uint j = 0u; j < outDim; ++j) h[j] = nxt[j];
+        curDim = outDim;
+    }
+    float d = h[0];
+    if (residualAmp > 0.0) d = residualAmp * tanh(d / residualAmp);
+    return d;
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.count) return;
+    vec3 q = inbuf.points[idx].xyz;
+    float w = clamp(inbuf.points[idx].w, 0.0, 1.0);
+    bool okA = true, okB = true;
+    // Fast paths avoid evaluating the model whose weight is 0/1 (boundary bands
+    // remain exact C1-continuous because weights reach 0/1 smoothly).
+    float da = 0.0, db = 0.0;
+    if (w < 1.0) da = evalA(q, okA);
+    if (w > 0.0) db = evalB(q, okB);
+    if (!okA || !okB) { outbuf.outv[idx] = 0.0; return; }
+    outbuf.outv[idx] = (1.0 - w) * da + w * db;
+}

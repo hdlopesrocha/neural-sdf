@@ -182,7 +182,8 @@ class TestEvolutionBuiltinObjectives(unittest.TestCase):
             self.skipTest("real Madeira region data not prepared")
         with tempfile.TemporaryDirectory() as td:
             cfg = {
-                "name": "deferred_obj", "seed": 3, "population_size": 1, "generations": 1,
+                "name": "deferred_obj", "seed": 3, "population_size": 2, "generations": 1,
+                "ensemble_size": 2,
                 "graph_fit_steps": 3, "graph_fit_points": 60, "topology_dims": [6, 3, 6],
                 "eval_samples": 80, "inference_timing_repeats": 1,
                 "objectives": ["val_mae_m", "uncertainty", "lod_transition_error",
@@ -195,19 +196,60 @@ class TestEvolutionBuiltinObjectives(unittest.TestCase):
             eng = EvolutionEngine(cfg, run_dir=Path(td) / "run")
             res = eng.run()
             self.assertIn("max_accuracy", res["champions"])
-            entry = next(iter(eng.archive.entries.values()))
+            entries = list(eng.archive.entries.values())
+            entry = next((e for e in entries if (e.metrics.get("uncertainty_calibration") or {}).get("trained_ensemble")), entries[0])
             m = entry.metrics
             self.assertIn("uncertainty_m", m)
             self.assertIn("uncertainty_calibration", m)
             self.assertIn("lod_transition_error", m)
             self.assertIn("cross_region_generalisation", m)
             self.assertIn("gpu_inference_cost", m)
+            self.assertEqual(m.get("alignment", {}).get("mode"), "translate")
             for name in ("uncertainty", "lod_transition_error", "cross_region_generalisation", "gpu_inference_cost"):
                 self.assertIn(name, m["objectives"])
                 self.assertTrue(np.isfinite(m["objectives"][name]), (name, m["objectives"].get(name)))
             self.assertEqual(len(m["objective_vector"]), 5)
+            # at least the hybrid candidate trained an extra ensemble member and used trained-ensemble calibration
+            any_trained = any((e.metrics.get("uncertainty_calibration") or {}).get("trained_ensemble")
+                              for e in entries)
+            self.assertTrue(any_trained, "trained ensemble uncertainty path not exercised")
             self.assertEqual(eng._train_regions, ["madeira_central", "madeira_west"])
             self.assertGreater(len(eng._train.points), 5000, "cross-region training samples concatenated")
+
+
+class TestRegionFrameAlignment(unittest.TestCase):
+    def test_translate_and_uniform_scale_alignment(self):
+        from terrain_learning.datasets.groundtruth import align_samples_domains, translate_samples
+        n = 10
+        rng = np.random.default_rng(0)
+        pts = np.array([rng.uniform([0, 0, 0], [100, 60, 100]) for _ in range(n)])
+        s = SampleSet(points=pts, targets=rng.normal(size=n), target_type=np.full(n, "approx_heightfield"),
+                      confidence=np.ones(n, np.float32), provenance=np.full(n, "simulated"),
+                      region=np.full(n, "src"), split=np.full(n, "train"),
+                      eikonal_weight=np.ones(n, np.float32), normal_weight=np.ones(n, np.float32),
+                      normals=np.tile([0.0, 1.0, 0.0], (n, 1)).astype(np.float32),
+                      metadata={"domain_min": [0.0, 0.0, 0.0], "domain_max": [100.0, 60.0, 100.0]})
+        out, info = align_samples_domains(s, [0.0, 0.0, 0.0], [100.0, 40.0, 100.0], mode="translate")
+        np.testing.assert_allclose(out.points, pts + np.array([0.0, -10.0, 0.0]))
+        np.testing.assert_allclose(out.targets, s.targets)
+        np.testing.assert_allclose(out.metadata["domain_min"], [-0.0, -10.0, 0.0])
+        np.testing.assert_allclose(out.metadata["domain_max"], [100.0, 50.0, 100.0])
+        self.assertEqual(info["mode"], "translate")
+        # rigid translate helper preserves targets and normals
+        t, ti = translate_samples(s, [1.0, 2.0, 3.0])
+        np.testing.assert_allclose(t.points, pts + np.array([1.0, 2.0, 3.0]))
+        np.testing.assert_allclose(t.targets, s.targets)
+        self.assertEqual(ti["translation"], [1.0, 2.0, 3.0])
+        # uniform scale scales targets and points consistently
+        us, ui = align_samples_domains(s, [0.0, 0.0, 0.0], [200.0, 120.0, 200.0], mode="uniform_scale")
+        self.assertAlmostEqual(ui["scale"], 2.0)
+        np.testing.assert_allclose(us.targets, s.targets * 2.0)
+        np.testing.assert_allclose(us.points, (pts - np.array([50, 30, 50])) * 2.0 + np.array([100, 60, 100]))
+        none_s, ni = align_samples_domains(s, [0.0, 0.0, 0.0], [10.0, 10.0, 10.0], mode="none")
+        np.testing.assert_allclose(none_s.points, pts)
+        self.assertEqual(ni["mode"], "none")
+        with self.assertRaises(ValueError):
+            align_samples_domains(s, [0, 0, 0], [1, 1, 1], mode="bogus")
 
 
 class TestCompactTslo(unittest.TestCase):

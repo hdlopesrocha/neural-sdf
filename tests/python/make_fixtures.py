@@ -39,6 +39,12 @@ def main() -> int:
                           "lipschitz": float(nm.analytic_lipschitz_bound()),
                           "bounds_min": dmin.tolist(), "bounds_max": dmax.tolist()}
 
+    # second neural fixture (different seed) for fused two-model Vulkan blend tests
+    ncfg_b = dict(ncfg); ncfg_b["seed"] = 9
+    ncfg_b["mlp"] = dict(ncfg["mlp"]); ncfg_b["mlp"]["final_scale"] = 2.5
+    nm_b = NeuralSdf(ncfg_b, dmin, dmax)
+    export_model(nm_b, OUT / "tiny_neural_b.tslm", "fixture_neural_b")
+
     # ladder metadata fixture for runtime LoD selection tests
     export_model(nm, OUT / "ladder_neural.tslm", "fixture_ladder_neural",
                  {"lod_levels": [

@@ -47,6 +47,12 @@ bool BlendedLodModel::evalBatchGpu(const Vec3f* points, size_t count, std::vecto
         if (error) *error = "blended LoD models have different domain bounds";
         return false;
     }
+    std::vector<float> blendW(count);
+    for (size_t i = 0; i < count; ++i) blendW[i] = spatialBlendWeight(points[i], settings_);
+    if (vk != nullptr && vk->initialized() && vk->supportsBlended(fine_, coarse_, nullptr)) {
+        if (vk->evaluateBlended(fine_, coarse_, points, blendW.data(), count, out, error)) return true;
+        if (error && !error->empty()) return false;
+    }
     auto evalModel = [&](const Model& model, std::vector<float>& vals) -> bool {
         vals.resize(count);
         if (vk != nullptr && vk->initialized() && vk->supports(model)) {

@@ -55,6 +55,15 @@ public:
     bool evaluate(const Model& model, const Vec3f* pointsLocal, size_t count,
                   std::vector<float>& out, std::string* error = nullptr);
 
+    // Fused two-model LoD blend: evaluates both neural components in one
+    // compute dispatch and returns (1-w_i)*D_fine(p_i) + w_i*D_coarse(p_i).
+    // Hybrid symbolic bases (if any) are blended on the host after readback.
+    bool blendAvailable() const;
+    bool supportsBlended(const Model& fine, const Model& coarse, std::string* reason = nullptr) const;
+    bool evaluateBlended(const Model& fine, const Model& coarse, const Vec3f* pointsLocal,
+                         const float* blendWeights, size_t count, std::vector<float>& out,
+                         std::string* error = nullptr);
+
     const VulkanDeviceDetails& device() const { return device_; }
     double lastDispatchMs() const { return lastDispatchMs_; }
 

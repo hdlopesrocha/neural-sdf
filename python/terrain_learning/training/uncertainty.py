@@ -54,6 +54,52 @@ def _perturb_graph(graph: dict[str, Any], rng: np.random.Generator, rel: float) 
     return g
 
 
+def calibrated_ensemble_from_predictions(predictions: np.ndarray, residuals: np.ndarray, *,
+                                         target_coverage: float = 0.9,
+                                         max_calibration_points: int = 384) -> dict[str, Any]:
+    """Calibrate dispersion of an existing ensemble (array [members, N]) on
+    validation residual quantiles (split-conformal-style scale)."""
+    arr = np.asarray(predictions, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] < 2:
+        raise ValueError("predictions must have shape [members>=1, N>=2]")
+    res = np.abs(np.asarray(residuals, dtype=np.float64).reshape(-1))
+    if res.shape[0] != arr.shape[1]:
+        raise ValueError("predictions and residuals length mismatch")
+    n = arr.shape[1]
+    if n > max_calibration_points:
+        sel = np.linspace(0, n - 1, max_calibration_points).astype(int)
+        arr, res = arr[:, sel], res[sel]
+    raw_std = arr.std(axis=0)
+    coverage = float(np.clip(target_coverage, 0.05, 0.999))
+    q_res = float(np.quantile(res, coverage))
+    q_std = float(np.quantile(raw_std, coverage))
+    scale = q_res / max(q_std, 1e-12)
+    cal_std = raw_std * scale
+    return {
+        "uncertainty_m": float(np.mean(cal_std)),
+        "mean_raw_std_m": float(np.mean(raw_std)),
+        "calibration_scale": float(scale),
+        "target_coverage": coverage,
+        "residual_quantile_m": q_res,
+        "raw_std_quantile_m": q_std,
+        "achieved_residual_within_1sigma_fraction": float(np.mean(res <= cal_std)),
+        "calibration_points": int(arr.shape[1]),
+        "ensemble_members": int(arr.shape[0]),
+        "method": ("empirical ensemble dispersion calibrated on validation residual "
+                   "quantiles; empirical proxy, not a guaranteed bound"),
+    }
+
+
+def trained_ensemble_uncertainty(member_predictions: np.ndarray, residuals: np.ndarray, *,
+                                 target_coverage: float = 0.9) -> dict[str, Any]:
+    """Calibrated uncertainty for a genuinely trained ensemble of models."""
+    out = calibrated_ensemble_from_predictions(member_predictions, residuals, target_coverage=target_coverage)
+    out["method"] = ("trained model ensemble dispersion calibrated on validation residual "
+                     "quantiles; empirical proxy, not a guaranteed bound")
+    out["trained_ensemble"] = True
+    return out
+
+
 def calibrated_ensemble_uncertainty(model_path: str, points: np.ndarray, residuals: np.ndarray, *,
                                      k: int = 3, target_coverage: float = 0.9,
                                      perturbation: float = 0.01, seed: int = 0,

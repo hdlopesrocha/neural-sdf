@@ -242,8 +242,8 @@ omit `checksums`/field-classification metadata is preserved.
 | Hash grid (`hash`, `fourier_hash`) | yes | no | Rejected explicitly by `VulkanInference::supports`; CPU fallback |
 | Symbolic SDF graph | yes | no | Rejected explicitly; CPU only |
 | Hybrid (graph + residual) | yes | neural residual only | Host adds symbolic base on CPU; parity tested against CPU residual |
-| Shared SDF components | yes (TSLO v2) | n/a (octree runtime CPU) | Compact TSLO v2 stores one normalized corner table + shared-leaf references; C++ loader reconstructs and evaluates via `evalTrilinear` / `tsl-run eval-octree` |
-| Hierarchical/spatial LoD | C++ `SpatialLod` API | batched per-point Vulkan grouping | `BlendedLodModel` smoothstep transition (CPU/GPU-batched mix), `BatchedLodRuntime` per-point selection with feature/topology importance and Vulkan evaluation grouped by level (CPU fallback for unsupported models); not yet wired into an external engine renderer |
+| Shared SDF components | yes (TSLO v2 writer + loader) | n/a (octree runtime CPU) | Compact TSLO v2 stores one normalized corner table + shared-leaf references/overrides; Python/C++ write and load it (`save`/`saveCompact`, `tsl-run octree-build --compact`), and evaluate via `evalTrilinear` / `tsl-run eval-octree` |
+| Hierarchical/spatial LoD | C++ `SpatialLod` API | fused `lod_blend.comp` shader + batched grouping | `BlendedLodModel` smoothstep transition uses one fused Vulkan two-model dispatch for supported neural models (sequential Vulkan/CPU fallback otherwise); `BatchedLodRuntime` selects per-point levels with feature/topology importance and groups Vulkan evaluation; not yet wired into an external engine renderer |
 | LoD ladder models | yes | per-model | Each level is a separate TSLM; no batched GPU LoD transition |
 
 ## Data licensing
@@ -293,7 +293,7 @@ The benchmark artefacts for the recorded run live under
 `docs/terrain_sdf_learning_final_report.tex` / `.pdf` (regenerate with
 `PYTHONPATH=python python3 scripts/write_final_report.py results/benchmark_full
 && make docs`).  The automated suites pass with
-**387 C++ checks (0 failures, 0 skipped)** and **97 Python tests (0 failures,
+**403 C++ checks (0 failures, 0 skipped)** and **98 Python tests (0 failures,
 0 skipped)**; logs and parsed counts are written by
 `python3 scripts/run_tests.py` to `results/test_summary.json`.
 

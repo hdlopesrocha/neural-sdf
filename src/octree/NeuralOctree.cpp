@@ -514,6 +514,119 @@ bool NeuralOctree::save(const std::string& path, std::string* error) const {
     return static_cast<bool>(f);
 }
 
+bool NeuralOctree::saveCompact(const std::string& path, std::string* error) const {
+    if (nodes_.empty()) {
+        if (error) *error = "cannot save an empty octree";
+        return false;
+    }
+    const int n = static_cast<int>(nodes_.size());
+    auto isSharedLeaf = [&](int i) {
+        return nodes_[static_cast<size_t>(i)].leaf() && (nodes_[static_cast<size_t>(i)].flags & 2u) != 0;
+    };
+    std::vector<int> uniqueLeaves;
+    for (int i = 0; i < n; ++i) {
+        if (nodes_[static_cast<size_t>(i)].leaf() && !isSharedLeaf(i)) uniqueLeaves.push_back(i);
+    }
+    std::vector<std::array<float, 8>> table;
+    std::map<int, int> entryOfNode;
+    for (int i = 0; i < n; ++i) {
+        if (isSharedLeaf(i)) continue;
+        const NeuralOctreeNode& node = nodes_[static_cast<size_t>(i)];
+        const float sz = std::max(node.cube.size().x, 1e-12f);
+        std::array<float, 8> e{};
+        for (int c = 0; c < 8; ++c) e[static_cast<size_t>(c)] = node.corners[c] / sz;
+        entryOfNode[i] = static_cast<int>(table.size());
+        table.push_back(e);
+    }
+    std::vector<std::pair<int, std::array<float, 8>>> overrides;
+    for (int i = 0; i < n; ++i) {
+        if (!isSharedLeaf(i)) continue;
+        const NeuralOctreeNode& node = nodes_[static_cast<size_t>(i)];
+        const int rr = node.repRef;
+        bool needOverride = rr < 0 || rr >= static_cast<int>(uniqueLeaves.size());
+        if (!needOverride) {
+            const int repNode = uniqueLeaves[static_cast<size_t>(rr)];
+            const int entry = entryOfNode[repNode];
+            const float sz = std::max(node.cube.size().x, 1e-12f);
+            for (int c = 0; c < 8; ++c) {
+                const float approx = table[static_cast<size_t>(entry)][static_cast<size_t>(c)] * sz;
+                const float tol = 1e-5f * std::max(1.0f, sz);
+                if (std::fabs(approx - node.corners[c]) > tol) { needOverride = true; break; }
+            }
+        }
+        if (needOverride) {
+            std::array<float, 8> cc{};
+            for (int c = 0; c < 8; ++c) cc[static_cast<size_t>(c)] = node.corners[c];
+            overrides.emplace_back(i, cc);
+        }
+    }
+    Json header = Json::object();
+    header["format"] = "TSLO";
+    header["version"] = static_cast<int>(kTsloVersionCompact);
+    header["compact"] = true;
+    header["representation"] = representation_;
+    header["lipschitz"] = lipschitz_;
+    header["node_count"] = n;
+    header["representation_count"] = static_cast<int>(table.size());
+    header["corner_override_count"] = static_cast<int>(overrides.size());
+    Json dmin = Json::array(), dmax = Json::array();
+    for (int i = 0; i < 3; ++i) {
+        dmin.push(domain_.min[i]);
+        dmax.push(domain_.max[i]);
+    }
+    header["domain_min"] = dmin;
+    header["domain_max"] = dmax;
+    std::vector<uint8_t> out;
+    std::string headerText = header.dump(-1);
+    const uint32_t headerLen = static_cast<uint32_t>(headerText.size());
+    out.insert(out.end(), {'T', 'S', 'L', 'O'});
+    appendPod<uint32_t>(out, kTsloVersionCompact);
+    appendPod<uint32_t>(out, 0u);
+    appendPod<uint32_t>(out, headerLen);
+    out.insert(out.end(), headerText.begin(), headerText.end());
+    for (const auto& node : nodes_) {
+        CompactNodeRecord rec{};
+        for (int i = 0; i < 3; ++i) rec.mn[i] = node.cube.min[i];
+        rec.size = node.cube.size().x;
+        rec.parent = node.parent;
+        rec.firstChild = node.children[0];
+        uint8_t mask = 0;
+        for (int c = 0; c < 8; ++c) if (node.children[c] >= 0) mask |= static_cast<uint8_t>(1u << c);
+        rec.childMask = mask;
+        rec.repKind = node.repKind;
+        rec.repRef = node.repRef;
+        rec.loD = node.loD;
+        rec.flags = node.flags;
+        rec.semantic = node.semantic;
+        rec.error = node.error;
+        rec.uncertainty = node.uncertainty;
+        rec.sampleCount = node.sampleCount;
+        rec.lipschitz = node.lipschitz;
+        rec.centerValue = node.centerValue;
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(&rec);
+        out.insert(out.end(), p, p + sizeof(rec));
+    }
+    for (const auto& node : nodes_) {
+        for (int c = 0; c < 8; ++c) appendPod<int32_t>(out, node.children[c]);
+    }
+    for (const auto& e : table) {
+        for (int c = 0; c < 8; ++c) appendPod<float>(out, e[static_cast<size_t>(c)]);
+    }
+    for (const auto& ov : overrides) {
+        appendPod<int32_t>(out, ov.first);
+        for (int c = 0; c < 8; ++c) appendPod<float>(out, ov.second[static_cast<size_t>(c)]);
+    }
+    Sha256::Digest digest = Sha256::hash(out.data(), out.size());
+    out.insert(out.end(), digest.begin(), digest.end());
+    std::ofstream f(path, std::ios::binary);
+    if (!f) {
+        if (error) *error = "cannot write " + path;
+        return false;
+    }
+    f.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));
+    return static_cast<bool>(f);
+}
+
 bool NeuralOctree::load(const std::string& path, std::string* error) {
     auto fail = [&](const std::string& msg) {
         if (error) *error = msg;

@@ -92,6 +92,9 @@ public:
     // Load a .tslo binary produced by the Python builder or save().
     bool load(const std::string& path, std::string* error = nullptr);
     bool save(const std::string& path, std::string* error = nullptr) const;
+    // Compact TSLO v2 writer: 64-byte node records + normalized corner table +
+    // shared-leaf references/overrides (readable by Python and C++ loaders).
+    bool saveCompact(const std::string& path, std::string* error = nullptr) const;
 
     // Deduplicate leaf representations using corner agreement + an interior
     // verification signature (interior stencil values, occupancy bits and a

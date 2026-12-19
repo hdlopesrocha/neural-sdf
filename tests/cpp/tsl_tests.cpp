@@ -506,6 +506,26 @@ void testCompactOctree(const Json& fixtures) {
     check(maxRef < 5e-3, "compact TSLO v2 runtime evaluation matches Python reference (max diff " + std::to_string(maxRef) + ")");
     // NaN outside the root domain
     check(std::isnan(compact.evalTrilinear(Vec3f{10.0f, 10.0f, 10.0f})), "octree runtime eval returns NaN outside domain");
+    // C++ compact writer roundtrip and Python/C++ v2 layout compatibility
+    {
+        const std::string cpath = "/tmp/tsl_test_compact_out.tslo";
+        std::string werr;
+        check(compact.saveCompact(cpath, &werr), "C++ compact TSLO v2 save: " + werr);
+        std::string craw;
+        readTextFile(cpath, craw, &werr);
+        check(craw.size() > 20 && craw[4] == 2 && craw[5] == 0 && craw[6] == 0 && craw[7] == 0,
+              "C++ compact TSLO has version 2 header");
+        NeuralOctree cback;
+        check(cback.load(cpath, &werr), "C++ compact TSLO reload: " + werr);
+        check(cback.nodeCount() == compact.nodeCount() && cback.leafCount() == compact.leafCount(),
+              "C++ compact TSLO roundtrip counts");
+        std::vector<float> outBack(pts.size());
+        cback.evalTrilinearBatch(pts.data(), pts.size(), outBack.data());
+        double cbd = 0.0;
+        for (size_t i = 0; i < pts.size(); ++i) cbd = std::max(cbd, static_cast<double>(std::fabs(outBack[i] - outCompact[i])));
+        check(cbd < 1e-4, "C++ compact TSLO roundtrip evaluation parity (max diff " + std::to_string(cbd) + ")");
+        std::remove(cpath.c_str());
+    }
 }
 
 void testNeuralOctreeAndBridge() {
@@ -731,6 +751,49 @@ void testSpatialLodRuntime() {
     const Vec3f nrm = blend.normal(mid, 0.25f);
     check(std::isfinite(nrm.x) && std::isfinite(nrm.y) && std::isfinite(nrm.z) && std::fabs(length(nrm) - 1.0f) < 1e-3f,
           "blended field normal is finite and unit length");
+    // fused two-model Vulkan LoD blend shader (neural + neural, and hybrid + neural host base)
+    if (VulkanInference::available()) {
+        Model neuralB, hybrid;
+        const bool haveB = neuralB.load(fixturePath("tiny_neural_b.tslm"), &err);
+        const bool haveH = hybrid.load(fixturePath("tiny_hybrid.tslm"), &err);
+        check(haveB, "load tiny_neural_b for fused blend: " + err);
+        check(haveH, "load tiny_hybrid for fused blend: " + err);
+        if (haveB && haveH) {
+            VulkanInference vk;
+            if (vk.initialize("", &err, VulkanSelectOptions{})) {
+                check(vk.blendAvailable(), "fused LoD blend shader available");
+                check(vk.supportsBlended(neural, neuralB), "fused blend supports two Fourier neural models");
+                std::string breason;
+                check(!vk.supportsBlended(neural, hash, &breason), "fused blend rejects hash-grid partner (" + breason + ")");
+                BlendedLodModel bf(neural, neuralB, bs);
+                std::vector<float> cpuB(line.size()), gpuB;
+                bf.evalBatch(line.data(), line.size(), cpuB.data());
+                check(bf.evalBatchGpu(line.data(), line.size(), gpuB, &vk, &err),
+                      "BlendedLodModel fused GPU batch: " + err);
+                double fd = 0.0;
+                for (size_t i = 0; i < line.size(); ++i) fd = std::max(fd, static_cast<double>(std::fabs(gpuB[i] - cpuB[i])));
+                check(fd < 5e-3, "fused blend GPU parity with CPU (max diff " + std::to_string(fd) + ")");
+                std::vector<float> fw(line.size());
+                for (size_t i = 0; i < line.size(); ++i) fw[i] = spatialBlendWeight(line[i], bs);
+                std::vector<float> direct;
+                check(vk.evaluateBlended(neural, neuralB, line.data(), fw.data(), line.size(), direct, &err),
+                      "VulkanInference::evaluateBlended direct call: " + err);
+                double dd = 0.0;
+                for (size_t i = 0; i < line.size(); ++i) dd = std::max(dd, static_cast<double>(std::fabs(direct[i] - cpuB[i])));
+                check(dd < 5e-3, "direct evaluateBlended parity (max diff " + std::to_string(dd) + ")");
+                // hybrid + pure neural: host adds blended symbolic base
+                BlendedLodModel bh(hybrid, neural, bs);
+                std::vector<float> cpuH(line.size()), gpuH;
+                bh.evalBatch(line.data(), line.size(), cpuH.data());
+                check(bh.evalBatchGpu(line.data(), line.size(), gpuH, &vk, &err),
+                      "BlendedLodModel fused hybrid GPU batch: " + err);
+                double hd = 0.0;
+                for (size_t i = 0; i < line.size(); ++i) hd = std::max(hd, static_cast<double>(std::fabs(gpuH[i] - cpuH[i])));
+                check(hd < 5e-3, "fused hybrid blend GPU parity with CPU (max diff " + std::to_string(hd) + ")");
+                vk.shutdown();
+            }
+        }
+    }
     // pure level selection with feature/topology importance
     const std::vector<float> errors = {0.1f, 1.2f};
     check(selectLodLevel(errors, 1000.0f, 0.001f, 1.5f) == 1, "selectLodLevel picks coarse when target allows");

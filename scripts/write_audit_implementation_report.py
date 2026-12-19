@@ -205,6 +205,30 @@ from memory.  Work is explicitly classified as \textbf{completed},
     rerun with the new implementation into \fpath{results/benchmark_audit_full/}
     (original \fpath{results/benchmark_full/} artefacts preserved).
   \end{itemize}
+\item \textbf{Remaining-research pass (third implementation pass).}
+  \begin{itemize}
+  \item \emph{Fused Vulkan two-model LoD blend shader:} added
+    \fpath{shaders/lod_blend.comp} and \code{VulkanInference::evaluateBlended}
+    (8-binding descriptor layout, double-weight packing, host-added blended
+    hybrid bases).  \code{BlendedLodModel::evalBatchGpu} uses the fused single
+    dispatch when both models are supported and falls back to sequential
+    Vulkan/CPU evaluation otherwise; C++ parity tests cover neural+neural,
+    neural+hash fallback and hybrid+neural.
+  \item \emph{C++ compact TSLO v2 writer:} \code{NeuralOctree::saveCompact}
+    and \code{tsl-run octree-build --compact} write the same v2 layout as
+    Python (verified roundtrip in C++ and cross-load in Python).
+  \item \emph{Trained ensemble uncertainty:} optional
+    \code{ensemble_size > 1} trains independent-seed neural/hybrid ensemble
+    members inside evolution; \code{trained_ensemble_uncertainty} calibrates
+    their dispersion on validation residuals (perturbation ensemble remains the
+    default for symbolic-only candidates).
+  \item \emph{Coordinate-frame alignment for multi-region data:}
+    \code{align_samples_domains} and \code{translate_samples} align region
+    local frames by rigid domain-centre translation (preserving metric SDF
+    targets; optional uniform-scale mode scales targets consistently);
+    multi-region training augmentation and cross-region evaluation use the
+    alignment and record it in metrics.
+  \end{itemize}
 \end{itemize}
 
 \subsection*{Partial (implemented with documented limits)}
@@ -214,25 +238,28 @@ from memory.  Work is explicitly classified as \textbf{completed},
   products of trained weight spectral norms), so validated conservative
   marching exhausts modest ray budgets; the opt-in empirical fallback reaches
   surfaces but is explicitly flagged uncertain (not a certified bound).
-\item C++ spatial LoD blending evaluates the fine and coarse models
-  individually on Vulkan (when supported) or CPU and blends on the host with
-  smoothstep weights; batched per-point selection groups points by selected
-  level and evaluates each group.  It is a C++ runtime API with tests, not a
-  single fused GPU shader and not wired into an external engine renderer.
-  C++ octree save still writes v1; compact v2 is written by the Python builder
-  and read/evaluated by both Python and C++.
+\item Spatial LoD blending supports both a fused Vulkan two-model shader
+  (\code{lod_blend.comp}, neural+neural) and a sequential Vulkan/CPU fallback
+  for unsupported partner models; batched per-point selection groups points by
+  selected level.  It remains a C++ runtime API in this repository, not wired
+  into an external engine renderer.  Both Python and C++ can write compact
+  TSLO v2; C++ also keeps v1 writing for backward compatibility.
 \item Compact TSLO v2 shared-leaf reconstruction uses normalized corner-table
   entries; transformed/rotated canonical matches whose corners differ beyond
   tolerance are stored in an override table, so exact rotation compression is
   partial.
-\item Evolution uncertainty is an empirical calibrated weight/graph-perturbation
-  ensemble proxy, not a trained heteroscedastic uncertainty head or Bayesian
+\item Evolution uncertainty supports a genuinely trained ensemble
+  (\code{ensemble_size > 1}, independent seeds) and a calibrated
+  weight/graph-perturbation ensemble fallback; both are empirical calibrated
+  proxies, not a trained heteroscedastic uncertainty head or Bayesian
   posterior.  LoD transition and GPU cost objectives are fast proxy/native
-  measurement hooks; the LoD proxy distils a tiny student for selection speed.
+  measurement hooks.
 \item Cross-region generalisation is measured zero-shot on cached
-  \code{madeira_west} samples, and optional training augmentation concatenates
-  region samples in their shared local frames without learned alignment;
-  cross-region transfer remains difficult and is reported honestly.
+  \code{madeira_west} samples aligned by rigid local-frame translation (or
+  optional uniform scaling), and optional training augmentation uses aligned
+  region samples; residual non-rigid deformation / geoid offsets and
+  coordinate-conditioned transfer remain open, so cross-region transfer is
+  still expected to be limited and is reported honestly.
 \end{itemize}
 
 \subsection*{Deferred / future research beyond this pass}
@@ -240,11 +267,12 @@ from memory.  Work is explicitly classified as \textbf{completed},
 \item Certified tight local/global Lipschitz bounds (e.g.\ LipSDP,
   branch-and-bound interval Jacobian bounds) for practical safe ray marching
   of learned neural terrains.
-\item A fused GPU shader that evaluates and blends multiple LoD models in one
-  dispatch; integration of the C++ spatial LoD/batched runtime API into an
-  external engine renderer (the original engine remains untouched).
-\item Trained heteroscedastic uncertainty heads / true ensembles inside
-  evolution; full-budget multi-region training with coordinate-frame alignment.
+\item Integration of the C++ spatial LoD/batched runtime API and fused blend
+  shader into an external engine renderer (the original engine remains
+  untouched); multi-model fused blending for hash/symbolic models.
+\item Trained heteroscedastic uncertainty heads (distinct from the implemented
+  trained ensembles); non-rigid coordinate alignment / geoid correction for
+  multi-region transfer.
 \item Optional semantic/biome, road/hydrology/erosion learned components from
   the original research agenda (outside the deferred-work list of this pass).
 \end{itemize}

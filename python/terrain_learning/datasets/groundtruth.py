@@ -144,6 +144,83 @@ class SampleSet:
         )
 
 
+def translate_samples(samples: SampleSet, translation) -> tuple[SampleSet, dict[str, Any]]:
+    """Rigidly translate a SampleSet in its local metric frame.
+
+    Signed distance targets are translation-invariant, so targets/normals are
+    unchanged; only points and domain metadata bounds move.
+    """
+    t = np.asarray(translation, dtype=np.float64).reshape(3)
+    out = SampleSet(
+        points=samples.points + t[None, :], targets=samples.targets.copy(),
+        target_type=samples.target_type.copy(), confidence=samples.confidence.copy(),
+        provenance=samples.provenance.copy(), region=samples.region.copy(),
+        split=samples.split.copy(), eikonal_weight=samples.eikonal_weight.copy(),
+        normal_weight=samples.normal_weight.copy(), normals=samples.normals.copy(),
+        metadata=json.loads(json.dumps(samples.metadata)), field_class=samples.field_class.copy(),
+    )
+    for key, sign in (("domain_min", 1.0), ("domain_max", 1.0)):
+        if isinstance(out.metadata.get(key), list) and len(out.metadata[key]) == 3:
+            out.metadata[key] = [float(out.metadata[key][i]) + float(t[i]) for i in range(3)]
+    info = {"translation": [float(v) for v in t], "targets_scaled": 1.0,
+            "note": "rigid translation preserves signed distance values and normals"}
+    return out, info
+
+
+def align_samples_domains(samples: SampleSet, target_domain_min, target_domain_max, *,
+                          mode: str = "translate") -> tuple[SampleSet, dict[str, Any]]:
+    """Align a region sample set's local frame to a target domain by translation.
+
+    Terrain regions are prepared in 6 km local metric frames with differing
+    vertical elevation ranges; translating the domain centres aligns the local
+    coordinate frames without changing metric distances (targets remain exact
+    SDF values in metres).  Non-rigid anisotropic coordinate scaling is
+    deliberately avoided because it would invalidate distance units; a uniform
+    scale mode is provided for completeness and scales targets by the same
+    factor.
+    """
+    src_min = np.asarray(samples.metadata.get("domain_min", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+    src_max = np.asarray(samples.metadata.get("domain_max", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+    if np.any(src_max <= src_min):
+        # fall back to sample extents if domain metadata is absent
+        src_min = np.min(samples.points, axis=0)
+        src_max = np.max(samples.points, axis=0)
+    dst_min = np.asarray(target_domain_min, dtype=np.float64).reshape(3)
+    dst_max = np.asarray(target_domain_max, dtype=np.float64).reshape(3)
+    src_c = 0.5 * (src_min + src_max)
+    dst_c = 0.5 * (dst_min + dst_max)
+    if mode == "none":
+        return samples, {"translation": [0.0, 0.0, 0.0], "scale": 1.0, "mode": "none"}
+    if mode == "uniform_scale":
+        src_size = np.maximum(src_max - src_min, 1e-9)
+        dst_size = dst_max - dst_min
+        s = float(np.min(dst_size / src_size))
+        pts = dst_c[None, :] + s * (samples.points - src_c[None, :])
+        out = SampleSet(
+            points=pts, targets=samples.targets * s, target_type=samples.target_type.copy(),
+            confidence=samples.confidence.copy(), provenance=samples.provenance.copy(),
+            region=samples.region.copy(), split=samples.split.copy(),
+            eikonal_weight=samples.eikonal_weight.copy(), normal_weight=samples.normal_weight.copy(),
+            normals=samples.normals.copy(), metadata=json.loads(json.dumps(samples.metadata)),
+            field_class=samples.field_class.copy())
+        out.metadata["domain_min"] = [float(dst_c[i] - 0.5 * s * src_size[i]) for i in range(3)]
+        out.metadata["domain_max"] = [float(dst_c[i] + 0.5 * s * src_size[i]) for i in range(3)]
+        return out, {"translation": [float(v) for v in dst_c - s * src_c], "scale": s,
+                     "mode": "uniform_scale", "targets_scaled": s}
+    if mode != "translate":
+        raise ValueError(f"unknown alignment mode: {mode}")
+    t = dst_c - src_c
+    out, info = translate_samples(samples, t)
+    # metadata bounds now map source domain to target-centred bounds; if sizes
+    # differ, record actual aligned bounds from src size around target centre.
+    src_size = src_max - src_min
+    out.metadata["domain_min"] = [float(dst_c[i] - 0.5 * src_size[i]) for i in range(3)]
+    out.metadata["domain_max"] = [float(dst_c[i] + 0.5 * src_size[i]) for i in range(3)]
+    info.update({"mode": "translate", "scale": 1.0,
+                 "source_center": src_c.tolist(), "target_center": dst_c.tolist()})
+    return out, info
+
+
 def _fill_str(n: int, value: str, dtype: str) -> np.ndarray:
     return np.full(n, value, dtype=dtype)
 

@@ -66,10 +66,23 @@ def measure_gpu_inference_cost(model_path: str | Path, *, points: int = 1024, re
 
 
 def measure_cross_region_generalisation(model, region_id: str = "madeira_west", *,
-                                        max_points: int = 300, seed: int = 11) -> dict[str, Any]:
-    """Zero-shot cross-region weighted sample MAE on held-out region samples."""
+                                        max_points: int = 300, seed: int = 11,
+                                        align: str = "translate") -> dict[str, Any]:
+    """Zero-shot cross-region weighted sample MAE on held-out region samples.
+
+    When the model exposes domain bounds, region samples can be aligned to the
+    model's local frame by rigid translation of domain centres (terrain
+    regions already share metric x/z frames; vertical alignment compensates
+    different elevation ranges).  Alignment preserves target SDF distances and
+    is recorded in the result.
+    """
     from .data import full_region_eval_samples
+    from ..datasets.groundtruth import align_samples_domains
     samples = full_region_eval_samples(region_id)
+    align_info: dict[str, Any] = {"mode": "none"}
+    if align != "none" and hasattr(model, "bounds_min") and hasattr(model, "bounds_max"):
+        samples, align_info = align_samples_domains(
+            samples, getattr(model, "bounds_min"), getattr(model, "bounds_max"), mode=align)
     # Cap evaluation size deterministically while keeping all weight classes.
     sm = evaluate_samples(model, samples, max_points=int(max_points), seed=int(seed))
     return {
@@ -78,7 +91,8 @@ def measure_cross_region_generalisation(model, region_id: str = "madeira_west", 
         "rmse_m": float(sm.get("rmse_m")),
         "region": region_id,
         "max_points": int(max_points),
-        "note": "zero-shot evaluation on a different geographic region; the model was not trained on this region",
+        "alignment": align_info,
+        "note": "zero-shot evaluation on a different geographic region (frame aligned by translation when bounds are available); the model was not trained on this region",
     }
 
 

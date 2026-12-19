@@ -323,6 +323,8 @@ class EvolutionEngine:
         # held-out validation split remains the primary region's block.
         train_regions = list(self.cfg.get("train_regions", [self.region_id]))
         if len(train_regions) > 1:
+            dmin_align = np.asarray(train.metadata["domain_min"], dtype=np.float64)
+            dmax_align = np.asarray(train.metadata["domain_max"], dtype=np.float64)
             parts = [train]
             for extra_region in train_regions[1:]:
                 if str(extra_region) == str(self.region_id):
@@ -330,6 +332,10 @@ class EvolutionEngine:
                 tr_extra, _ = small_evolution_samples(
                     str(extra_region), val_box=vb,
                     cache_tag=self.cfg.get("generalisation_sample_cache_tag", "evolution_small"))
+                align_mode = str(self.cfg.get("cross_region_alignment", "translate"))
+                if align_mode != "none":
+                    from ..datasets.groundtruth import align_samples_domains
+                    tr_extra, _align_info = align_samples_domains(tr_extra, dmin_align, dmax_align, mode=align_mode)
                 parts.append(tr_extra)
             if len(parts) > 1:
                 train = SampleSet.concat(parts)
@@ -468,8 +474,60 @@ class EvolutionEngine:
             info["gradient_steps"] += int(tr_cfg.get("steps", 100))
         if model is None:
             raise ValueError("genome produced no model")
+        # Optional trained-ensemble members for uncertainty estimation.
+        ensemble_size = int(self.cfg.get("ensemble_size", 1))
+        if ensemble_size > 1 and getattr(model, "kind", "") in ("neural_mlp", "hybrid"):
+            members: list[Any] = []
+            for k in range(1, ensemble_size):
+                try:
+                    members.append(self._train_extra_member(genome, graph, dmin, dmax, k))
+                except Exception as exc:
+                    log.warning("ensemble member %d training failed for %s: %s", k, genome.id, exc)
+            if members:
+                info["ensemble_models"] = members
         info["train_seconds"] = time.perf_counter() - t0
         return model, info
+
+    def _train_extra_member(self, genome: Genome, graph, dmin, dmax, k: int):
+        """Train one additional ensemble member with an independent seed."""
+        train, val = self._train, self._val
+        ncfg = merge_neural_config(genome.neural)
+        ncfg["seed"] = int(genome.seed) + 7919 * int(k)
+        if isinstance(ncfg.get("fourier"), dict):
+            ncfg["fourier"]["seed"] = int(ncfg["fourier"].get("seed", 0)) + 131 * int(k)
+        tr_cfg = dict(genome.training)
+        loss_cfg = LossConfig.from_dict(genome.loss)
+        base = None
+        if genome.kind == "hybrid":
+            if graph is None:
+                raise ValueError("hybrid ensemble member requires a fitted graph")
+            amp = float(genome.residual.get("amplitude", 0.0))
+            if amp <= 0:
+                raise ValueError("hybrid ensemble member requires positive residual amplitude")
+            ncfg["residual"] = {"enabled": True, "amplitude": amp}
+            base = SymbolicModel(SdfGraph.from_dict(graph.to_dict()), dmin, dmax)
+            member: Any = HybridModel(base, NeuralSdf(ncfg, dmin, dmax))
+        else:
+            ncfg["residual"] = {"enabled": False, "amplitude": 0.0}
+            member = NeuralSdf(ncfg, dmin, dmax)
+        trainer = Trainer(member, loss_cfg, {
+            "lr": tr_cfg.get("lr", 0.008), "lr_final_factor": tr_cfg.get("lr_final_factor", 0.1),
+            "schedule": "cosine", "weight_decay": tr_cfg.get("weight_decay", 1e-4), "grad_clip": 20.0,
+            "decay_start_fraction": 0.15,
+        }, seed=(int(genome.seed) + 7919 * int(k)) % 100000)
+        sampler = Sampler(train, strategy=genome.sampling.get("strategy", "mixed"),
+                          seed=(int(genome.seed) + 101 * int(k)) % 99991 + 5,
+                          mixture=genome.sampling.get("mixture"),
+                          error_power=float(genome.sampling.get("error_power", 2.0)))
+        steps = int(tr_cfg.get("steps", 100))
+        trainer.train_steps(
+            sampler, n_steps=steps, total_steps=steps,
+            val_fn=sample_val_metric(member, val, max_points=700, seed=3),
+            eval_every=int(tr_cfg.get("eval_every", 10000)),
+            batch_size=int(tr_cfg.get("batch_size", 512)), log_every=0,
+        )
+        trainer.restore_best()
+        return member
 
     def _training_feature_weights(self):
         if self._feature_weights_train is None and self._train is not None:
@@ -485,14 +543,15 @@ class EvolutionEngine:
 
     def _measure_builtin_objectives(self, model: Any, genome: Genome, model_path: Path | None,
                                     val_points: np.ndarray, val_residuals: np.ndarray,
-                                    m: dict[str, Any]) -> None:
+                                    m: dict[str, Any], ensemble_models: list[Any] | None = None) -> None:
         need = set(self.objectives)
         if "cross_region_generalisation" in need:
             try:
                 from ..evaluation.objectives import measure_cross_region_generalisation
                 res = measure_cross_region_generalisation(
                     model, self.cross_region_id,
-                    max_points=int(self.cfg.get("cross_region_samples", 300)))
+                    max_points=int(self.cfg.get("cross_region_samples", 300)),
+                    align=str(self.cfg.get("cross_region_alignment", "translate")))
                 m.update(res)
             except Exception as exc:
                 log.warning("cross-region generalisation measurement failed: %s", exc)
@@ -508,17 +567,33 @@ class EvolutionEngine:
             except Exception as exc:
                 log.warning("LoD transition objective measurement failed: %s", exc)
                 m["lod_transition_error_error"] = str(exc)
-        if "uncertainty" in need and model_path is not None:
+        if "uncertainty" in need:
             try:
-                from ..training.uncertainty import calibrated_ensemble_uncertainty
-                res = calibrated_ensemble_uncertainty(
-                    str(model_path), val_points, val_residuals,
-                    k=int(self.cfg.get("uncertainty_ensemble_members", 3)),
-                    target_coverage=float(self.cfg.get("uncertainty_target_coverage", 0.9)),
-                    perturbation=float(self.cfg.get("uncertainty_perturbation", 0.01)),
-                    seed=int(genome.seed) + 5)
-                m["uncertainty_m"] = res["uncertainty_m"]
-                m["uncertainty_calibration"] = res
+                if ensemble_models:
+                    from ..training.uncertainty import trained_ensemble_uncertainty
+                    max_pts = 384
+                    p = np.asarray(val_points, dtype=np.float64)
+                    resids = np.asarray(val_residuals, dtype=np.float64)
+                    if p.shape[0] > max_pts:
+                        sel = np.linspace(0, p.shape[0] - 1, max_pts).astype(int)
+                        p, resids = p[sel], resids[sel]
+                    preds = [eval_model(model, p)] + [eval_model(mem, p) for mem in ensemble_models]
+                    res = trained_ensemble_uncertainty(
+                        np.stack(preds, axis=0), resids,
+                        target_coverage=float(self.cfg.get("uncertainty_target_coverage", 0.9)))
+                elif model_path is not None:
+                    from ..training.uncertainty import calibrated_ensemble_uncertainty
+                    res = calibrated_ensemble_uncertainty(
+                        str(model_path), val_points, val_residuals,
+                        k=int(self.cfg.get("uncertainty_ensemble_members", 3)),
+                        target_coverage=float(self.cfg.get("uncertainty_target_coverage", 0.9)),
+                        perturbation=float(self.cfg.get("uncertainty_perturbation", 0.01)),
+                        seed=int(genome.seed) + 5)
+                else:
+                    res = None
+                if res is not None:
+                    m["uncertainty_m"] = res["uncertainty_m"]
+                    m["uncertainty_calibration"] = res
             except Exception as exc:
                 log.warning("uncertainty objective measurement failed: %s", exc)
                 m["uncertainty_error"] = str(exc)
@@ -669,7 +744,8 @@ class EvolutionEngine:
                for o in self.objectives):
             # residual array uses the same validation predictions computed above
             self._measure_builtin_objectives(model, genome, model_path if model_bytes is not None else None,
-                                             pts.astype(np.float64), np.abs(pred - val.targets), m)
+                                             pts.astype(np.float64), np.abs(pred - val.targets), m,
+                                             ensemble_models=info.get("ensemble_models"))
         if self.extra_objective_measure is not None:
             try:
                 extra_vals = self.extra_objective_measure(model, genome, m) or {}

@@ -426,7 +426,8 @@ int cmdOctreeBuild(int argc, char** argv) {
     DedupStats ds = oct.deduplicateRepresentations(field);
     const auto t1 = std::chrono::steady_clock::now();
     std::string serr;
-    if (!oct.save(out, &serr)) {
+    const bool compactOut = hasFlag(argc, argv, "--compact");
+    if (compactOut ? !oct.saveCompact(out, &serr) : !oct.save(out, &serr)) {
         std::fprintf(stderr, "error: %s\n", serr.c_str());
         return 1;
     }
@@ -437,6 +438,7 @@ int cmdOctreeBuild(int argc, char** argv) {
     j["leaves"] = oct.leafCount();
     j["max_depth"] = oct.maxDepthReached();
     j["build_ms"] = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    j["compact"] = compactOut;
     j["dedup"] = Json::object();
     j["dedup"]["candidates"] = ds.candidates;
     j["dedup"]["merged"] = ds.merged;
@@ -547,7 +549,7 @@ void usage() {
         "  tsl-run eval <model.tslm> (--points file | --random N [--seed S]) [--out file]\n"
         "  tsl-run march <model.tslm> --origin x,y,z --dir dx,dy,dz [--epsilon 0.05] [--naive]\n"
         "  tsl-run bench <model.tslm> [--points N] [--repeats R] [--vulkan] [--device-name NAME]\n"
-        "  tsl-run octree-build <model.tslm> --out file.tslo [--max-depth D] [--threshold T] [--budget B]\n"
+        "  tsl-run octree-build <model.tslm> --out file.tslo [--max-depth D] [--threshold T] [--budget B] [--compact]\n"
         "  tsl-run export-table file.tslo --out file.tslt [--lipschitz L]\n"
         "  tsl-run eval-octree file.tslo (--points file | --random N [--seed S]) [--out file]\n"
         "  tsl-run vulkan-info\n",
