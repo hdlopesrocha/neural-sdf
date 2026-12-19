@@ -1,0 +1,333 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.5em}
+\setlist[enumerate]{leftmargin=1.8em}
+
+\title{Terrain SDF Learning\\\large Implementation Plan, Milestones, Tests and Validation Criteria}
+\author{terrain-sdf-learning project}
+\date{19 December 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Strategy}
+
+Implementation is incremental and validated at every step.  The first
+priority is the complete vertical slice
+\[
+\text{real DEM} \rightarrow \text{normalised samples} \rightarrow
+\text{SDF ground truth} \rightarrow \text{Neural SDF training} \rightarrow
+\text{validation} \rightarrow \text{TSLM export} \rightarrow
+\text{native C++ inference}.
+\]
+Every milestone ends with working code, automated tests and a short completion
+report recorded in \fpath{docs/terrain_sdf_learning_final_report.tex}.  A
+component is reported as implemented only when it was built and exercised by a
+test or a recorded experiment.  Tests that need absent data or hardware are
+documented as skipped, never as passed.
+
+\section{Milestones and dependencies}
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{0.7cm}L{3.2cm}L{2.1cm}L{2.0cm}Y@{}}
+\toprule
+\# & Milestone & Depends on & Primary artefacts & Validation \\
+\midrule
+1 & Inspection \& foundation & --- & LaTeX reports, repo skeleton,
+  Makefile, core C++ (JSON, SHA-256, config, log, hardware), Python package
+  + NumPy AD core, `.gitignore` & C++ core tests; Python imports; original
+  engine unchanged (Git state diff). \\
+2 & Dataset manager & 1 & registry manifest, GDAL/TSLH raster pipeline, OSM
+  vector reader, LAS/mesh interfaces, splits & Madeira + Lisbon tiles loaded,
+  cropped, normalised, geoprocessed and split reproducibly; leakage test. \\
+3 & Ground-truth geometry & 2 & sample generator, target taxonomy,
+  confidence/provenance, heightfield conversion error measurement,
+  mesh/voxel SDF, cave interface & Measured conversion error on real region
+  and analytic sanity check; sign convention tests. \\
+4 & Neural SDF baseline & 1, 3 & Fourier MLP (+ optional hash grid), trainer,
+  losses (SDF, Eikonal, normal), checkpoints, metrics, TSLM export & Train on
+  Madeira train region, validate on disjoint region, deterministic rerun
+  and checkpoint restore tests; export loads in C++. \\
+5 & SDF grammar & 1, 3 & typed DAG, primitives/operators, tensor and C++
+  evaluators, validation, JSON/binary serialisation, parameter fitting,
+  macro extraction experiment & Symbolic fit on real region with error and
+  complexity vs.\ neural baseline; graph tests; Python/C++ agreement. \\
+6 & Hybrid & 4, 5 & bounded residual, hybrid training, residual/eikonal
+  evaluation & Documented improvement on at least one objective with
+  regressions reported. \\
+7 & Evolutionary engine & 4, 5, 6 & genome, NSGA-II/Pareto, mutation,
+  crossover, novelty, regression guard, champions, checkpoints, CLI &
+  Reproducible multi-generation run with Pareto archive and lineage; unit
+  tests for operators, selection, resume, failed candidate recovery. \\
+8 & Active learning \& topology & 3, 4 & samplers, adaptive loop, voxel
+  topology metrics, persistent homology option, experiments & Equal-budget
+  uniform vs adaptive comparison recorded; topology test detects a failure
+  invisible to geometric error. \\
+9 & Neural octree \& LoD & 5, 6, 7 & NeuralOctree builder/serialiser,
+  dedup with interior verification, LoD distillation, feature metrics &
+  Real region exported into LoD hierarchy with per-level error/size;
+  unsafe-dedup rejection test. \\
+10 & Native runtime \& Vulkan & 4, 5, 9 & TSLM loader, CPU inference, graph
+  eval, conservative raymarcher, octree bridge, Vulkan compute inference &
+  Python-independent load/inference within tolerance; Vulkan vs CPU compare
+  and benchmark; conservative marching test. \\
+11 & Studio & 7, 9, 10 & Studio CLI (datasets, config, evolution monitor,
+  synchronised comparison renderer, discovery viewer, benchmark dashboard),
+  optional PyQt6 shell & Headless studio run produces comparison images and
+  dashboards from real results. \\
+12 & Scientific validation & all & Multi-region benchmarks, compression
+  results, failure cases, final LaTeX report & Reproducible benchmarks on
+  unseen geography; limitations documented. \\
+\bottomrule
+\end{tabularx}
+\caption{Milestones, dependencies and acceptance evidence.}
+\end{table}
+
+\section{Detailed work packages}
+
+\subsection{M1 --- Foundation}
+\begin{itemize}
+\item \code{Makefile}: \code{make all} (lib + tools + shaders),
+  \code{make test} (C++ and Python tests), \code{make docs},
+  \code{make bench}, \code{make clean}; dependency probes for GDAL, Vulkan,
+  \code{glslc}, \code{pdflatex}, \code{gdalwarp}.
+\item \code{src/core/}: minimal JSON parser/writer (objects, arrays, numbers,
+  strings with escapes, booleans, null), SHA-256, binary IO helpers, logging,
+  config loader, hardware detection (CPU count, Vulkan device enumeration via
+  the loader when present).
+\item Python package with \code{pyproject.toml} (editable install or
+  \code{PYTHONPATH}), deterministic RNG utilities, config resolution, logging,
+  hardware/backend probe (numpy always; torch optional; CUDA/ROCm only if
+  \code{torch.cuda.is\_available()}).
+\item Tests: JSON round-trip and malformed input, SHA-256 known vectors,
+  config validation, determinism, engine tree untouched.
+\end{itemize}
+
+\subsection{M2 --- Dataset manager}
+\begin{itemize}
+\item \code{datasets/registry.json} with the full metadata schema and entries
+  for the locally present Madeira Copernicus tiles, Lisbon EU-DEM zips, OSM
+  water/forest extracts, plus catalogued (not downloaded) entries for USGS
+  3DEP, OpenTopography/LiDAR and volumetric cave sources with their status and
+  limitations.
+\item \code{datasets/registry.py}: schema validation, query, checksum
+  verification, import of local files (hash, copy/link read-only), status
+  transitions, explicit network download helper that refuses to run without
+  \code{--allow-download} and never records credentials.
+\item \code{datasets/raster.py}: GDAL CLI wrapper (reproject/crop/resample/
+  no-data), TSLH read/write, sidecar provenance, tile iterator.
+\item \code{datasets/vector.py}: GeoJSON reader, WGS84$\rightarrow$UTM
+  projection (mirroring the engine's \code{UtmProjection}), crop, polygon and
+  corridor rasterisation, uncertainty fields for missing widths.
+\item \code{datasets/pointcloud.py}, \code{datasets/mesh.py}: LAS reader
+  (formats 0--3, classification, intensity, return info), gridding with
+  density/confidence, OBJ/PLY mesh reader, surface sampling, voxelisation.
+\item \code{datasets/splits.py}: region definitions, disjoint split manifest,
+  leakage checker.
+\item Tests: CRS metadata, unit conversion, no-data handling, resampling
+  consistency, crop alignment, split isolation, provenance; real Madeira and
+  Lisbon loading test (skips with explicit message if files absent).
+\end{itemize}
+
+\subsection{M3 --- Ground truth}
+\begin{itemize}
+\item Slope-scaled approximate heightfield SDF, vertical residual, surface
+  normals; surface/near-surface/interior/exterior/uniform sampling with
+  stratification; confidence masks; target-type weighting; unknown masks;
+  volume/mesh SDF from voxel occupancy.
+\item Analytic validation: on a planar slope the converted field has unit
+  gradient and zero error to the true plane distance; on a real region the
+  conversion error is measured against a dense distance transform / local
+  closest-point refinement and reported.
+\item Simulated cave mesh generator (explicitly labelled \code{simulated})
+  for volumetric pipelines.
+\end{itemize}
+
+\subsection{M4 --- Neural baseline}
+\begin{itemize}
+\item Tensor AD engine with Eikonal through forward-mode dual tensors;
+  Fourier encoder; MLP; optional hash grid; bounded residual hook.
+\item Trainer: Adam, schedules, gradient clipping, early stopping, checkpoint
+  save/resume, validation selection, metrics (MAE, MSE, surface error,
+  normal error, Eikonal residual).
+\item TSLM export and Python reference evaluator; tests for deterministic
+  runs, checkpoint restoration, gradient correctness against finite
+  differences, validation separation, export loadability.
+\end{itemize}
+
+\subsection{M5--M6 --- Grammar and hybrid}
+\begin{itemize}
+\item Typed graph with canonical serialisation, validation, complexity,
+  bounds and Lipschitz propagation; tensor primitives/operators; C++ mirror.
+\item Initial graph generator for a heightfield region (base plane + ridges +
+  valleys/channels + heightfield patch), gradient fitting, metrics.
+\item Macro discovery: canonical pattern mining across graphs, candidate
+  extraction, refit, preservation tolerance, trade-off check, versioned
+  library with lineage and usage statistics.
+\item Hybrid base + bounded residual training, residual regularisation and
+  evaluation on held-out region.
+\end{itemize}
+
+\subsection{M7 --- Evolution}
+\begin{itemize}
+\item Genome serialisation, config hashing, deterministic seeds; mutation and
+  crossover with validation and rejection logs; objective computation from
+  benchmark; NSGA-II sorting/crowding; novelty among feasible candidates;
+  Pareto archive; regression ledger; champions; generation checkpoints with
+  resume/safe stop; comparison report; CLI.
+\end{itemize}
+
+\subsection{M8 --- Active learning and topology}
+\begin{itemize}
+\item Samplers: uniform, surface-aware, error-driven, uncertainty-driven,
+  feature-aware, with coverage floor; active loop that refits on newly sampled
+  points; equal-budget comparison experiment.
+\item Voxel topology: connected components (26/6-connectivity documented),
+  enclosed cavities via complement flood fill, Euler characteristic and
+  tunnel count, surface holes on heightfields, river connectivity from vector
+  masks, optional cubical persistent homology ($\beta_0$ via union-find,
+  $\beta_1$ via boundary matrix reduction at bounded resolution).
+\item Known-shape tests; real channel/river connectivity; cave passage
+  failure experiment.
+\end{itemize}
+
+\subsection{M9 --- Neural octree and LoD}
+\begin{itemize}
+\item NeuralOctree builder (Python and C++) with adaptive subdivision and
+  representation references; safe dedup with interior signature; versioned
+  binary serialisation; LoD distillation (teacher + real data), feature
+  masks and preservation metrics, transition consistency; per-level LoD size
+  and error table.
+\end{itemize}
+
+\subsection{M10 --- Native runtime and Vulkan}
+\begin{itemize}
+\item TSLM loader/validator (magic, version, manifest, blocks, digests),
+  CPU neural inference (Fourier MLP, hash grid) and graph evaluation matching
+  Python, bounded residual hybrid, normals, metadata, LoD selection,
+  conservative raymarcher, NeuralOctree loader, 96-byte engine bridge.
+\item Vulkan compute: device selection and fallback, weight/point buffers,
+  compute pipeline, dispatch, readback, error handling, resource cleanup;
+  CPU/GPU comparison test; benchmark with hardware/driver details.
+\end{itemize}
+
+\subsection{M11 --- Studio}
+\begin{itemize}
+\item Studio CLI commands over real result directories; offscreen
+  synchronised comparison renderer (shared camera, reference / neural /
+  symbolic / octree / LoD / error / uncertainty views); evolution monitor
+  and discovery viewers; benchmark dashboard with individual objectives and
+  Pareto front; optional PyQt6 shell.
+\end{itemize}
+
+\subsection{M12 --- Validation}
+\begin{itemize}
+\item Multi-region experiments: Madeira train/val, Madeira east test,
+  Porto Santo unseen, Lisbon cross-source and cross-zone; resolution
+  sensitivity; LoD and compression tables; active-learning comparison;
+  topology failure analysis; runtime benchmarks; final report.
+\end{itemize}
+
+\section{Testing requirements}
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{3.1cm}Y@{}}
+\toprule
+Area & Required tests \\
+\midrule
+SDF mathematics & Sign convention, primitive parameters, boolean/smooth
+  composition, transformations, distance calibration, gradients, Lipschitz
+  estimates, serialisation round-trips, Python vs C++ agreement. \\
+Dataset processing & CRS conversion, unit conversion, vertical metadata,
+  no-data handling, raster resampling/cropping, sample generation, geographic
+  split isolation, provenance tracking. \\
+Neural training & Deterministic runs, checkpoint restore, gradient
+  correctness, validation separation, loss calculation, model export, CPU
+  reference inference. \\
+Evolution & Valid mutations/crossover, population size, candidate identity,
+  reproducible selection, Pareto archive update, elite preservation, failed
+  candidate recovery, resume. \\
+Topology & Known components, cavities, tunnel connections, broken passage
+  detection, river connectivity. \\
+Octree / LoD & Spatial bounds, subdivision, shared references (including the
+  unsafe-dedup rejection case), serialisation, simplification error, feature
+  preservation, LoD transition consistency. \\
+Vulkan & Shader compilation, model loading, buffer validation, CPU/GPU
+  numeric comparison, boundary cases, conservative raymarching behaviour,
+  resource cleanup. \\
+\bottomrule
+\end{tabularx}
+\caption{Test matrix.  Tests requiring absent datasets or hardware are
+reported as skipped with the reason.}
+\end{table}
+
+\section{Performance considerations}
+
+\begin{itemize}
+\item CPU training targets small models: width 32--128, depth 3--4, 2--6
+  Fourier octaves, batches 1--4k samples, hundreds to a few thousand steps.
+  NumPy allocations are reused where practical; sampling is vectorised;
+  experiments are sized so a full pipeline run completes in minutes on
+  16 cores.
+\item Memory: datasets are processed as cropped tiles (a few hundred
+  kilobytes to a few megabytes of float32 per region); full 150\,MB Lisbon
+  archive is never loaded into RAM at once; caches are per-region files.
+\item Evolution uses content-hash caching for identical genomes and small
+  training budgets per individual; checkpoints allow resume.
+\item Vulkan inference uses host-visible coherent buffers sized for the small
+  models; buffer limits are checked before allocation; LoD models reduce work
+  for distant regions.
+\item Profiling precedes optimisation: each stage records wall time and peak
+  RSS where practical; benchmark JSON records hardware, device, driver, warm-up
+  and sample counts.
+\end{itemize}
+
+\section{Expected deliverables}
+
+\begin{enumerate}
+\item Independent \fpath{~/terrain-sdf-learning} repository with Makefile,
+  configs, tests, benchmarks, docs.
+\item Four initial LaTeX reports plus the engine analysis and final report,
+  compiled to PDF under \fpath{docs/}.
+\item Dataset registry, import/normalisation pipeline, geographic splits,
+  processed real tiles of Madeira and Lisbon (in cache), vector masks.
+\item Ground-truth generator with target taxonomy and measured conversion
+  error.
+\item Neural SDF baseline (Fourier MLP, optional hash grid), trainer,
+  checkpoints, exported model.
+\item Typed SDF grammar with Python and C++ evaluators, fitted symbolic model,
+  macro discovery and versioned primitive library.
+\item Hybrid model, evolutionary engine with Pareto archive/lineage/CLI,
+  active-learning comparison, topology metrics.
+\item Neural octree, LoD hierarchy with distillation and feature metrics.
+\item C++20 runtime (CPU + Vulkan compute), conservative raymarcher, engine
+  bridge, tests and benchmarks.
+\item Studio CLI with offscreen comparison views and optional PyQt6 shell.
+\item Reproducible experiment results and final technical report with
+  limitations and next steps.
+\end{enumerate}
+
+\end{document}

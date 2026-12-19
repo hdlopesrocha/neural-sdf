@@ -1,0 +1,555 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.5em}
+\setlist[enumerate]{leftmargin=1.8em}
+
+\title{Terrain SDF Learning\\\large Research Objectives, Methods, Data, Representations, Evolution and Evaluation}
+\author{terrain-sdf-learning project}
+\date{19 December 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Research objectives}
+
+The project develops a machine-learning system that learns \emph{compact,
+verifiable signed distance representations of real-world terrain} from measured
+geographic and 3D data.  It is explicitly not a procedural landscape
+generator.  The scientific questions are:
+
+\begin{enumerate}
+\item \textbf{Learn real geometry.}  Given observations of a real terrain
+  region (elevation rasters, LiDAR/point clouds, vector hydrography and road
+  data, volumetric cave scans), learn continuous fields
+  $D_\theta:\mathbb{R}^3\to\mathbb{R}$ whose zero set approximates the observed
+  geometry with quantified error, respecting the sign convention
+  $D<0$ inside the solid, $D=0$ on the surface, $D>0$ outside.
+\item \textbf{Respect the mathematical status of targets.}  A heightfield
+  observation yields a vertical residual and an approximate distance, not an
+  exact Euclidean SDF; surface-only data says nothing about unseen caves; a
+  river centreline does not measure channel width or depth.  Every training
+  target therefore carries a target type and confidence, and losses that
+  assume exact distance (Eikonal, normal consistency) are weighted by that
+  status.
+\item \textbf{Discover structure.}  The central question is when a complex
+  terrain can be represented by a much smaller collection of reusable
+  mathematical SDF components (planes, ridges, valleys, channels, cliffs,
+  patches) composed by union, intersection, subtraction, smooth blends and
+  bounded deformations.  The system must propose structures, fit them,
+  extract recurring parameterised subgraphs into a versioned primitive
+  library, and prove that a discovered primitive improves the
+  accuracy/complexity/inference-cost trade-off rather than merely shrinking a
+  graph.
+\item \textbf{Evolve representations.}  A hybrid evolutionary engine combines
+  gradient-based optimisation of continuous parameters with genetic
+  programming of symbolic structure and architecture, multi-objective
+  (Pareto) selection, novelty search and catastrophic-regression guards.
+\item \textbf{Preserve topology and features.}  Geometric error alone can hide
+  a closed cave passage, a severed river, or a flattened ridge.  Topology and
+  feature metrics are evaluated independently and are first-class objectives.
+\item \textbf{Deploy without Python.}  Trained models are exported to a
+  portable, versioned, checksummed format and evaluated by a native C++20
+  runtime (CPU reference and Vulkan compute), with error-aware conservative
+  raymarching and a bridge to the existing octree raymarch representation.
+\item \textbf{Be honest about limits.}  Empirical uncertainty is not a proven
+  error bound; an approximate field is not an exact SDF; synthetic or derived
+  data is never disguised as measured ground truth; CPU-only training must
+  remain fully supported; CUDA must never be required.
+\end{enumerate}
+
+\section{Signed distance representations}
+
+\subsection{Why signed distance functions}
+
+An SDF provides (i) a watertight implicit surface at any resolution,
+(ii) efficient sphere tracing when the field is close to 1-Lipschitz,
+(iii) natural CSG composition and smoothing, and (iv) direct geometric
+queries (normals, curvature, inside/outside, distances).  The source engine
+already represents terrain as SDFs and renders octree lattices of corner SDF
+samples; a learned terrain SDF therefore plugs into an established rendering
+contract.
+
+\subsection{Target types and their mathematical status}
+
+A central design decision is to classify every supervision target:
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{2.9cm}L{2.6cm}Y@{}}
+\toprule
+Target type & Definition & Mathematical status and use \\
+\midrule
+Exact / validated SDF &
+  Analytic primitive, or field from an oriented watertight mesh/voxel
+  occupancy with reliable inside/outside. &
+  Exact up to sampling; supports Eikonal, normals and sign-sensitive
+  topology. \\
+Approximate SDF &
+  Conservative or normalised field derived from a heightfield, e.g.
+  $D_a(x,y,z)=(y-h(x,z))/\sqrt{1+\lVert\nabla h(x,z)\rVert^2}$ (axes: $x$
+  east, $z$ south, $y$ up). &
+  Equals the vertical residual in the zero-slope limit; has unit gradient for
+  locally constant slope and is a conservative lower bound on true 3D
+  distance up to the clamp radius.  Suitable for regression and weakly for
+  Eikonal. \\
+Vertical heightfield residual &
+  $r = y - h(x,z)$ unscaled. &
+  Not a distance (gradient norm $>1$ on slopes); only for diagnostics and
+  derived quantities. \\
+Unsigned distance &
+  Point-cloud/mesh sampling without reliable inside/outside. &
+  Sign cannot be inferred; no Eikonal/inside losses; sign edges are marked
+  unknown unless a volumetric reconstruction supplies them. \\
+Unobserved / missing &
+  No-data pixels, outside crop, underground where only surface data exist. &
+  Masked out of losses; predicted as ``unknown'', never as confirmed
+  geometry. \\
+\bottomrule
+\end{tabularx}
+\caption{Supervision target taxonomy.  The primary sign convention is always
+negative inside, zero on surface, positive outside.}
+\end{table}
+
+The heightfield formula deserves emphasis: for a plane of constant slope
+$s=\lVert\nabla h\rVert$, $D_a$ has gradient
+$(-\nabla h, 1)/\sqrt{1+s^2}$ with norm exactly 1.  For varying slope it is
+approximately eikonal and is the standard conservative heightfield bound
+already used in the source engine's \code{TerrainColumnGrid}.  It is still
+only an approximation to the Euclidean distance to the surface: the closest
+surface point is generally not the vertical projection.  Experiments in this
+project report both the vertical residual error and errors against the
+approximate SDF, and never claim exact SDF supervision from a DEM.
+
+\subsection{Neural implicit SDFs}
+
+A neural implicit representation $D_\theta(p)$ is a multilayer perceptron over
+encoded coordinates.  The baseline planned and built here is a Fourier-feature
+MLP following Tancik et al.\ (2020) and the DeepSDF-style signed-distance
+regression of Park et al.\ (2019):
+\begin{equation}
+\gamma(p)=\bigl[p,\ \sin(2^0\pi p),\cos(2^0\pi p),\dots,
+  \sin(2^{L-1}\pi p),\cos(2^{L-1}\pi p)\bigr],
+\qquad D_\theta(p)=\mathrm{MLP}_\theta(\gamma(p)).
+\end{equation}
+The project also implements an optional multi-resolution hash-grid encoder in
+the spirit of M\"uller et al.\ (Instant NGP, 2022): $L$ levels, each hashing
+integer lattice corners to a learnable feature table with trilinear
+interpolation, concatenated with the network.  Hash grids are compared against
+the Fourier baseline on the same data rather than assumed superior.
+Alternative periodic activations (SIREN, Sitzmann et al.\ 2020) and residual
+MLPs are configurable.  Because a network output is not a distance by
+construction, training uses Eikonal regularisation
+$\mathcal{L}_{\mathrm{eik}}=\mathbb{E}[(\lVert\nabla_p D_\theta(p)\rVert-1)^2]$
+(Gropp et al.\ 2020; Lipman et al.\ SAL, 2022), normal consistency on
+observable surface points, and explicit distance regression where targets are
+reliable.
+
+\subsection{Hybrid base + bounded residual}
+
+A symbolic SDF $D_{\mathrm{base}}$ captures large-scale structure (base plane,
+ridges, valleys, channels, heightfield patches).  A neural residual adds local
+detail:
+\begin{equation}
+D_{\mathrm{final}}(p)=D_{\mathrm{base}}(p)+R_\theta(p),\qquad
+\lvert R_\theta(p)\rvert\le A,
+\end{equation}
+with amplitude $A$ bounded via $A\tanh(\cdot)$, frequency control and penalty
+on residual magnitude and gradient.  The bounded amplitude gives a
+\emph{provable} additive perturbation: if $D_{\mathrm{base}}$ is $L_0$-Lipschitz
+and $R_\theta$ is $L_R$-Lipschitz, then $D_{\mathrm{final}}$ is
+$(L_0+L_R)$-Lipschitz.  Adding a residual does not make the field an exact
+SDF; the runtime stores both the analytic Lipschitz bound and the empirical
+uncertainty separately.
+
+\subsection{Why combine symbolic grammar and neural fields}
+
+Pure neural fields compress continuous samples well but are opaque, require
+parameter storage and offer no reusable human-readable structure.  Pure
+symbolic graphs are compact, interpretable and fast but hard to discover and
+fit for irregular terrain.  The hybrid strategy uses each where it is strong:
+the grammar proposes and explains structure; gradient descent fits continuous
+parameters of both the grammar and the neural residual; the evolutionary
+engine searches discrete structure and architecture; the Pareto archive keeps
+accurate, compact and fast champions side by side.
+
+\section{Relevant machine learning approaches}
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{3.1cm}L{3.3cm}Y@{}}
+\toprule
+Approach & Representative work & Role in this project \\
+\midrule
+Coordinate MLP with Fourier features & Tancik et al.\ 2020; DeepSDF (Park et
+  al.\ 2019); NeRF (Mildenhall et al.\ 2020) & Baseline neural SDF; spectral
+  bias mitigation. \\
+Hash-grid encoding & Instant NGP (M\"uller et al.\ 2022) & Optional
+  multi-resolution feature encoder with learnable tables; compared to Fourier
+  encode. \\
+Periodic-activation networks & SIREN (Sitzmann et al.\ 2020) & Optional
+  activation variant for high-frequency detail. \\
+Eikonal / implicit geometric regularisation & Gropp et al.\ 2020; SAL
+  (Lipman et al.\ 2022); IGR; Atzmon \& Lipman 2020 & Distance calibration
+  needed for safe ray marching. \\
+Neural implicit surface reconstruction from points & IGR; Neural-Pull (Ma et
+  al.\ 2021); SALD (Atzmon \& Lipman 2020); Poisson surface reconstruction
+  (Kazhdan et al.\ 2006) as classical reference & Deriving interpolating
+  fields from noisy surface samples and point clouds. \\
+Neural LoD / distillation & Neural Geometric LoD (Takikawa et al.\ 2021);
+  progressive meshes (Hoppe 1997); knowledge distillation (Hinton et al.\
+  2015) & Multi-resolution hierarchy trained from teacher plus real data. \\
+Spatial partition / Mixture of experts & KiloNeRF (Reiser et al.\ 2021);
+  Block-NeRF; octree/adaptive voxel methods & Neural octree local capacity
+  allocation. \\
+Symbolic regression / grammar & Genetic programming (Koza 1992); grammar
+  evolution; SDF tree editing (Ellis et al.\ 2018, CSGNet) & SDF grammar,
+  mutation/crossover, primitive discovery. \\
+Multi-objective evolutionary optimisation & NSGA-II (Deb et al.\ 2002);
+  Pareto archives & Accuracy vs.\ size vs.\ runtime selection. \\
+Novelty search & Lehman \& Stanley 2011 & Optional diversity mechanism that
+  never overrides correctness thresholds. \\
+Active learning & Uncertainty sampling (Houlsby et al.\ 2011); BALD; adaptive
+  importance sampling in neural rendering & Error/uncertainty/feature-driven
+  sample placement with coverage floor. \\
+Topological data analysis & Persistent homology (Edelsbrunner \& Harer 2010);
+  cubical complexes; Euler characteristic & Cavity/tunnel/component metrics. \\
+\bottomrule
+\end{tabularx}
+\caption{Method landscape and the role selected for each family.}
+\end{table}
+
+\paragraph{Sampling and losses.}  Training samples are drawn from five
+strategies that can be mixed: uniform volume samples (coverage), surface-aware
+samples concentrated near the zero set, interior/exterior samples,
+error-driven samples concentrated where the current model errs, uncertainty-
+driven samples in poorly observed regions, and feature-aware samples weighted
+by geometric importance (cliffs, channels, ridges, cave passages, road and
+water intersections).  A coverage floor (minimum samples per spatial cell)
+prevents large simple areas from being ignored.  Losses include
+confidence-weighted SDF regression, Eikonal regularisation, normal cosine
+loss, residual amplitude/gradient penalties, and lexicographic/constraint
+handling for critical regions.  Every candidate's training is deterministic
+given seed and configuration; checkpoints and validation-based model selection
+are mandatory.
+
+\section{Available real-world datasets}
+
+The catalogue in \fpath{terrain_sdf_learning_dataset_strategy.tex} details
+sources, formats, licences, coordinate systems, quality and limitations.
+Table~\ref{tab:sources} summarises the categories and their status in this
+project.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{2.7cm}L{4.2cm}Y@{}}
+\toprule
+Category & Sources & Status / use \\
+\midrule
+Elevation rasters (DEM/DTM/DSM) &
+  Copernicus DEM GLO-30 (ESA/Copernicus, AWS Open Data, free with
+  attribution); EU-DEM v1.1 (Copernicus/GMES); USGS 3DEP (public domain) &
+  Madeira GLO-30 tiles and Lisbon EU-DEM zips are present locally in the
+  engine tree and are the initial real training/validation/test targets.  USGS
+  3DEP ingestion is implemented generically through GeoTIFF/GDAL and
+  documented but not downloaded here. \\
+LiDAR / point clouds &
+  USGS 3DEP LiDAR (public domain); national LiDAR programmes; LAS/LAZ
+  formats & LAS reader (uncompressed, formats 0--3) plus gridding with
+  density/confidence implemented; LAZ requires an external decompressor and
+  is reported as unavailable rather than faked. \\
+Geographic vectors &
+  OpenStreetMap (ODbL 1.0): water polygons and river/stream/canal lines,
+  woodland polygons; generic GeoJSON ingestion &
+  Madeira and Lisbon water/forest extracts are present locally and reused
+  read-only for hydrographic consistency masks and semantic conditioning;
+  coordinates are explicitly recorded as vector descriptions with
+  uncertainty, never measured 3D surfaces. \\
+Volumetric 3D scans (caves, tunnels, cavities) &
+  Cave survey scans, terrestrial LiDAR, photogrammetry, closed meshes
+  (formats PLY/OBJ/XYZ/voxel volumes) & No surveyed cave dataset is present
+  locally.  Mesh/point-cloud/volume ingestion and voxelisation are
+  implemented; volumetric experiments use explicitly labelled \emph{simulated}
+  cave geometry (analytic tunnels/chambers sampled to a noisy mesh and
+  voxelised) so the cave branch and topology failure tests are real code paths
+  without misrepresenting synthetic data as measured. \\
+Terrain evolution &
+  Historical DEM series, erosion simulations & Interface only; no measured
+  time series present.  Simulated evolution data, when used, is labelled
+  simulated. \\
+\bottomrule
+\end{tabularx}
+\caption{Data categories and their status.  Only locally present files are
+claimed as processed measured data.}
+\label{tab:sources}
+\end{table}
+
+\section{SDF representation strategies}
+
+\subsection{Explicit typed SDF graph (grammar)}
+
+A model is a directed acyclic graph of typed nodes.  Primitive nodes carry
+named, range-checked parameters: plane/half-space, sphere, ellipsoid, box,
+rounded box, capsule, cylinder, cone, torus, heightfield patch, ridge, valley,
+ridge segment, channel segment and cliff segment.  Operator nodes are union,
+intersection, subtraction, smooth union/intersection/subtraction with radius
+$k$, rigid/spatial transforms, scaling, bounded deformation and spatial
+repetition.  Each node records an axis-aligned bound, a conservative Lipschitz
+bound using the algebra summarised below, a feature label and a cost estimate.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{2.6cm}L{3.6cm}Y@{}}
+\toprule
+Operation & Definition (signed distances) & Lipschitz bound / distance status \\
+\midrule
+Union & $\min(a,b)$ & $\max(L_a,L_b)$; subadditive distance lower bound when
+  $a,b$ are exact. \\
+Intersection & $\max(a,b)$ & $\max(L_a,L_b)$; conservative when operands are
+  exact. \\
+Subtraction & $\max(a,-b)$ & $\max(L_a,L_b)$. \\
+Smooth union & polynomial smooth-min $s_k(a,b)$ (quadratic blend, $k>0$) &
+  $\max(L_a,L_b)$ because the blend weights are convex and form a partition of
+  unity; creates a conservative/pseudo distance near the blend. \\
+Smooth intersection & $-s_k(-a,-b)$ & $\max(L_a,L_b)$. \\
+Smooth subtraction & $-s_k(-a,b)$ & $\max(L_a,L_b)$. \\
+Transform (rotation + translation) & $f(R^{-1}(p-t))$ & $L_f$ (isometry). \\
+Scaling by $s>0$ & $s\cdot f(p/s)$ & $s\,L_f$; for non-uniform scale use
+  $\max_i s_i$. \\
+Bounded deformation & $f(p+d(p))$ with $\lvert d\rvert\le A$ and Jacobian
+  bound $J_d$ & $(1+J_d)L_f$ by chain rule; amplitude bounded by design. \\
+Repetition & $\min_j f(p - P j)$ over $j$ in a finite cell index set &
+  $\max_j L_f$ (identical operand); finite repetition avoids infinite fields. \\
+\bottomrule
+\end{tabularx}
+\caption{Composition operators and Lipschitz accounting.}
+\end{table}
+
+Terrain-oriented primitives are approximate by design and are documented as
+such: a \emph{ridge segment} is a tapered triangular/rounded prism along a
+3D segment with cross-section scaled vertical residual; a \emph{valley} is its
+complement; a \emph{channel segment} adds a flat-bottomed profile; a
+\emph{cliff segment} is a near-vertical half-space strip; a \emph{heightfield
+patch} is a bilinear tensor-product patch over a local frame, with its
+Lipschitz bound from the control-grid slope.  Each primitive returns a value
+plus a status flag (\code{exact}, \code{approximate}, \code{conservative}).
+
+\subsection{Automatic primitive discovery}
+
+Trained/fitted graphs across a population and across regions are canonicalised
+(commutative operators sorted, commutative subtrees hashed) and mined for
+frequent subgraphs.  A candidate subgraph with parameter slots is extracted
+into a macro node; macro parameters are refitted; the macro is accepted into a
+versioned primitive library only if (i) it preserves the original composition's
+values within a measured tolerance when bound to the original parameters,
+(ii) it does not degrade validation error beyond a tolerance, and (iii) it
+improves a documented trade-off between error, serialised size and inference
+cost.  Lineage (source graphs, regions, generation) and usage counts are
+stored.  Graph growth is bounded by explicit node/parameter/complexity limits
+and complexity penalties.
+
+\subsection{Neural octree and LoD}
+
+A spatial octree allocates capacity adaptively.  Each node stores bounds, a
+representation reference (corner SDF samples, neural SDF reference, symbolic
+graph reference, local residual block, or hybrid), evaluated eight-corner
+samples for compatibility, sampling statistics, error, uncertainty, semantic
+labels, LoD and subdivision state.  Subdivision is triggered by error,
+curvature, uncertainty, topological/semantic importance, LoD target and memory
+budget.  Shared references deduplicate identical local models only after
+verifying interior geometry and topological signatures---equal corner samples
+do not imply equal interiors.  The LoD hierarchy trains students from a
+teacher and real data jointly (never from the teacher alone), prioritising
+major ridges, cliffs, valleys, lakes, river continuity, roads and cave
+passages over small details, and measures transition consistency.
+
+\section{Evolutionary learning approach}
+
+\paragraph{Hybrid strategy.}  Continuous parameters (network weights, graph
+parameters, residual parameters) are always optimised by gradient descent
+(Adam with schedules, early stopping, mixed precision only when supported and
+validated).  Evolutionary operators act on discrete structure: architecture
+hyperparameters, graph topology, primitive types, operators, connections,
+transforms, residual configuration, sampling and loss configuration, LoD
+settings.  Every individual is an immutable configuration with a stable id;
+training outputs are cached by content hash.
+
+\paragraph{Generation loop.}  (1) initialise population from seeded random
+genomes and seed structures; (2) evaluate/train each candidate with gradient
+descent; (3) compute objective vector: validation geometric error, topology
+score, semantic score (when labels exist), graph complexity, parameter count,
+serialised size, inference cost, training cost, generalisation; (4) update the
+Pareto archive and regional/feature regression ledger; (5) rank by NSGA-II
+non-dominated sorting and crowding distance with optional novelty term that
+only acts among candidates passing minimum accuracy constraints; (6) select,
+apply elitism (by stable id, stored separately so a failed candidate cannot
+destroy the best model), mutation and type-checked crossover; reject invalid
+offspring cleanly; (7) checkpoint the full generation (population, seeds,
+archive, lineage, RNG states) for pause/resume/recovery; (8) stop safely on a
+sentinel file or signal.
+
+\paragraph{Catastrophic regression guard.}  Per-region and per-feature metrics
+are recorded for every candidate.  A candidate that destroys a cave
+connection, breaks river connectivity, removes a major ridge, creates an
+invalid road/terrain relationship, or regresses a previously accurate region
+beyond a tolerance is either rejected or marked with a constraint violation
+and cannot be selected as champion of any objective it violates.  Pareto
+dominance is evaluated on the full vector including a constraint count.
+
+\paragraph{Champions and reproducibility.}  Separate champions are kept for
+maximum accuracy, maximum compression, fastest inference, best balanced
+solution and best topology preservation.  Each generation directory contains
+the resolved configuration, seeds, dataset manifest checksums, split ids,
+software versions, hardware backend, metrics and lineage so any experiment can
+be rerun deterministically.
+
+\section{Geometric, topological and physical evaluation}
+
+\subsection{Geometric metrics}
+SDF absolute error (MAE) and MSE on fixed evaluation samples; surface Chamfer
+distance between extracted zero-set point samples (dual grid/edge crossings)
+and reference surface samples; surface Hausdorff distance estimated on dense
+samples (reported as an estimate); normal angular error; surface
+reconstruction error; volume difference via occupancy sampling; surface
+coverage.  Errors are split into metric units (metres) and normalised units,
+and evaluation regions are geographically disjoint from training regions.
+
+\subsection{Topological metrics}
+On voxelised sign fields (cubical complexes): number of solid connected
+components $\beta_0$; number of enclosed empty cavities $\beta_2$ (via
+complement components) and Euler characteristic $\chi=\beta_0-\beta_1+\beta_2$
+to obtain the tunnel/handle count $\beta_1$; optional cubical persistent
+homology (union-find for $\beta_0$, boundary-matrix reduction for $\beta_1$
+over $\mathbb{Z}_2$ at limited resolution) behind an evaluation flag.
+Caves/tunnels are evaluated on 3D occupancy.  Rivers are evaluated by
+rasterising the vector network and testing whether the reconstructed channel
+(or valley/water mask) keeps the observed reach connectivity and direction.
+Known-shape tests pin the metric implementation (sphere, torus, hollow shell,
+two components, broken passage).  Differentiable topological losses are
+explicitly out of scope and are not claimed.
+
+\subsection{Physical and geological consistency (optional)}
+Hydrological checks: flow direction against terrain slope, drainage
+connectivity, lake boundary consistency, channel continuity, only where DEM
+resolution justifies it.  Road checks: grade, curvature, continuity, terrain
+intersection, clearance, with source vs inferred geometry distinguished.
+Geological consistency (erosion, incision, deposition, landslide forms) is a
+future optional constraint; simulated erosion data is labelled simulated.
+
+\subsection{Runtime and error-aware raymarching}
+A learned field may violate the 1-Lipschitz property.  The runtime therefore
+consumes metadata: $D_\theta$ (estimated signed distance), optional
+$U_\theta$ (empirical uncertainty, never labelled a bound), and $L_\theta$
+(validated Lipschitz bound: for the MLP baseline the analytic product of
+weight spectral norms, input-encoding frequency bound and activation
+derivative bound).  Conservative marching uses
+$t \leftarrow t + \min\bigl(\Delta_{\max}, \gamma\,\lvert D(p)\rvert / L_\theta\bigr)$
+with $\gamma\le 1$, surface-hit verification $\lvert D(p)\rvert\le\varepsilon$,
+sign-change detection with bisection fallback, and a high-accuracy fallback
+when no reliable bound exists.  Experiments compare naive stepping,
+conservative stepping, and the fraction of missed intersections.
+
+\section{Compression and performance metrics}
+
+Compression is always reported with reconstruction error: SDF graph nodes,
+unique primitives, neural parameter count, serialised bytes (FP32 baseline;
+FP16/quantisation/parameter sharing/deduplication evaluated only against the
+FP32 reference and never enabled by default without validation), octree node
+count, memory, and compression ratio against documented baselines (raw
+heightfield raster, plain 8-corner octree lattice).  Runtime metrics: CPU
+inference time per query/batch, Vulkan inference time, model load time, octree
+construction time, raymarching cost, memory, with resolution, hardware,
+driver, warm-up and sample counts recorded.  Generalisation is reported
+separately for training regions, validation regions, unseen test regions,
+different geography (Lisbon vs Madeira) and different resolutions.
+
+\section{Risks and technical limitations}
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{3.3cm}Y@{}}
+\toprule
+Risk / limitation & Mitigation and honesty requirement \\
+\midrule
+Approximate SDF targets from DEMs &
+  Explicit target taxonomy; report vertical residual and slope-scaled error
+  separately; Eikonal weight reduced or disabled for unsupported targets. \\
+Spectrally biased MLPs cannot represent both 10\,km ridges and metre detail &
+  Normalised coordinates, Fourier/hash encodings, LoD hierarchy and hybrid
+  symbolic base; report resolution limits. \\
+Spatial leakage inflates scores &
+  Geographic train/validation/test splits with disjoint regions and a
+  cross-source test (Lisbon).  Membership of every sample is recorded. \\
+Topology metrics are costly and sign-sensitive &
+  Robust voxel metrics first, optional persistent homology at bounded
+  resolution; voxel resolution and sign threshold are always reported. \\
+Neural fields violate 1-Lipschitz &
+  Eikonal regularisation, analytic Lipschitz bound in metadata, conservative
+  raymarching, no claims from empirical uncertainty alone. \\
+No local volumetric (cave) measurement &
+  Interface implemented; volumetric experiments labelled simulated; no
+  claims about real caves. \\
+DSM versus DTM confusion &
+  Copernicus GLO-30 is a DSM (vegetation/buildings included); documented in
+  the registry and reports; bare-earth DTM requires DTM sources or
+  classification (LiDAR ground class). \\
+OSM vectors are not 3D truth &
+  Used as context/consistency masks with uncertainty, never as measured
+  channel geometry. \\
+Memory and compute limits on integrated GPU (Radeon 680M, RADV) &
+  Small models by design (width $\le$ 128, depth $\le$ 4, bounded encoding),
+  CPU training fallback, Vulkan buffer limits checked at runtime, LoD and
+  octree culling; no CUDA assumption. \\
+Quantisation artefacts &
+  FP32 is the baseline; any compression must pass geometric, topological and
+  runtime validation before being enabled. \\
+Discovery overfitting / bloat &
+  Macro acceptance requires measured preservation tolerance and trade-off
+  improvement; explicit graph-size and parameter limits with complexity
+  penalties. \\
+Evolution cost on CPU &
+  Small populations/generations, training-step budgets, content-hash caching,
+  checkpoint/resume; experiments are sized to finish reproducibly. \\
+\bottomrule
+\end{tabularx}
+\caption{Principal risks and mitigations.}
+\end{table}
+
+\section{Success criteria}
+
+The project succeeds if it demonstrates, with reproducible configurations and
+automated tests: (i) real terrain data normalised with provenance and
+leakage-free splits; (ii) documented ground-truth conversion with measured
+conversion error; (iii) a trained neural SDF baseline evaluated against
+held-out terrain; (iv) an explicit symbolic SDF graph and a hybrid model
+compared on the same data; (v) automatic macro extraction with preservation
+checks; (vi) a reproducible multi-generation evolutionary experiment with a
+Pareto archive and lineage; (vii) an active-learning comparison at equal
+budget; (viii) topology metrics that catch a failure invisible to geometric
+error; (ix) an adaptive neural octree and LoD hierarchy with error/size
+measurements; (x) a Python-independent C++20 runtime whose CPU output matches
+Python, plus a tested Vulkan compute path; (xi) a studio CLI/viewport and
+benchmark artefacts; and (xii) explicit, honest statements of what remains
+incomplete or limited.
+
+\end{document}

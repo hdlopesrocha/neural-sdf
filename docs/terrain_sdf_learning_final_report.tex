@@ -1,0 +1,611 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.0cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.5em}
+\setlist[enumerate]{leftmargin=1.8em}
+\title{Terrain SDF Learning\\\large Final Technical Report: Implementation, Experiments, Results and Limitations}
+\author{terrain-sdf-learning project}
+\date{19 December 2026}
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Scope and status of this report}
+
+This report records what was actually built, executed and measured for the
+independent \fpath{~/terrain-sdf-learning} project.  It was generated from the
+recorded benchmark artefacts under \fpath{results/} rather than from memory.
+The original \fpath{~/vulkan-engine} repository was inspected read-only;
+no command of this project writes to that tree (dataset imports are read-only
+copies with verified checksums).  During the session another, unrelated
+process was observed making commits in that repository (its HEAD moved from
+\code{08384fba} to \code{8afc667e} externally); the new project's tree, cache
+and results are completely independent of that concurrent work.  Results
+obtained from \emph{simulated} cave geometry are labelled simulated
+throughout and must not be read as claims about measured caves.
+
+\section{Original engine components inspected and reuse decisions}
+
+The source engine inspection is documented in full in
+\fpath{docs/terrain_sdf_learning_engine_analysis.tex}.  In summary:
+\begin{itemize}
+\item \textbf{Inspected.} \fpath{src/geometry/sdf/} (core
+  \code{SignedDistanceFunction}, \code{HeightFieldSurface}, \code{SDF} lattice
+  helpers, primitive library, CSG/deformation wrappers, noise effects,
+  \code{CompositeBrush} DAG/compiler/serializer, GPU layout mirrors);
+  \fpath{src/geometry/octree/} (\code{OctreeNode} eight-corner layout,
+  \code{ChildBlock}, pooled \code{OctreeAllocator}, \code{ThreadPool},
+  \code{Simplifier}, \code{ShapeSdfCache}, serialization, the 96-byte
+  \code{OctreeRaymarchNode} table and 48-byte roots, compression subsystem);
+  \fpath{src/geometry/octree/terrain/} (\code{LandBrush}) and
+  \fpath{src/world/terrain/} (\code{OpenWorldSurface} fBM SDF, column grid
+  conservative heightfield SDF); \fpath{src/render/passes/octree/}
+  (\code{OctreeRaymarchRenderer}, \code{OctreeTopologyCompute}) and GLSL
+  shaders (\code{RaymarchPrelude.glsl}, \code{SdfCell.glsl}, \code{SdfOps.glsl},
+  procedural Lipschitz arithmetic); real assets under \fpath{assets/osm/}.
+\item \textbf{Reused directly (data).} The Madeira Copernicus GLO-30 DSM tiles,
+  Lisbon EU-DEM v1.1 zips and OSM water/forest GeoJSON are copied read-only
+  into the new project's cache by \fpath{scripts/import_datasets.py} with
+  SHA-256 verification and provenance.
+\item \textbf{Reused as concepts/formulas.} Sign convention (negative inside),
+  conservative heightfield distance bound, Lipschitz combination rules,
+  typed DAG + validation + versioned serialisation, eight-corner lattice
+  semantics, the exact field-for-field 96-byte raymarch record and 48-byte
+  root layouts (mirrored with \code{static\_assert}s), UTM projection formulas,
+  Makefile/glslc/pdflatex workflow.
+\item \textbf{Implemented independently.} All Python learning code, the NumPy
+  autodiff engine, the SDF grammar (Python and C++), TSLM format and C++
+  runtime, conservative raymarcher, neural octree, Vulkan compute inference and
+  studio.
+\item \textbf{Not modified.} The entire original engine repository, including
+  its uncommitted user changes.  No engine-side loader for the bridge table was
+  added (deliberately out of scope to keep the engine untouched).
+\end{itemize}
+
+\section{New architecture implemented}
+
+The system is split into a Python research package (\fpath{python/terrain_learning/})
+and a native C++20 runtime (\fpath{src/}, \fpath{shaders/}), connected only by
+the versioned \code{TSLM} model files and \code{TSLO} neural octree files.
+\begin{itemize}
+\item \textbf{Foundation.} C++ \code{Json}, \code{Sha256}, \code{Config},
+  \code{Math}, \code{Hardware}; Python config/hardware/logging; a NumPy
+  reverse-mode autodiff engine with forward-mode spatial duals giving exact
+  Eikonal/normal gradients; optional PyTorch probe (not installed here; NumPy
+  CPU backend used and recorded).
+\item \textbf{Data pipeline.} Versioned registry manifest (schema validation,
+  checksums, licences, catalogued vs available-local status),
+  GDAL CLI/TSLH reprojection pipeline, local UTM grid, numpy bilinear sampling,
+  slope-scaled approximate SDF, OSM vector projection/rasterisation with width
+  uncertainty, LAS reader (formats 0--3; LAZ rejected explicitly), OBJ/PLY mesh
+  IO and voxelisation, occupancy-to-SDF, geographic splits with leak checks.
+\item \textbf{Neural SDF.} Fourier features (diagonal or seeded Gaussian),
+  optional multi-resolution hash grid, configurable MLP/activation, bounded
+  residual output $A\tanh(f/A)$, Adam/cosine schedule, checkpoints, validation
+  selection, analytic Lipschitz bound.
+\item \textbf{SDF grammar and discovery.} Typed DAG with 15 primitives and 11
+  operators, parameter specs/ranges, AABB bounds, conservative Lipschitz
+  propagation, canonical structure hashing, differentiable tensor evaluation,
+  Adam fitting with per-parameter step scales, greedy recurring-subgraph
+  mining, macro extraction with exact-preservation checks, versioned
+  \code{MacroLibrary} with lineage/usage statistics.
+\item \textbf{Hybrid.} Symbolic base + bounded neural residual with the base
+  gradient included in Eikonal/normal losses.
+\item \textbf{Evolution.} Genomes, structural and architectural genetic
+  operators, compatible subtree grafting crossover, NSGA-II sorting/crowding,
+  novelty scoring, weakly-dominance Pareto archive, five champions,
+  catastrophic-regression constraints, failure recovery, generation
+  checkpoints, resume and safe stop.
+\item \textbf{Active learning.} Sampler strategies (uniform/surface/error/
+  uncertainty/feature/mixed), coverage floor, equal-budget uniform vs adaptive
+  comparison.
+\item \textbf{Topology.} Voxel components/cavities/Euler/tunnels (C++ and
+  Python identical), river connectivity, optional cubical persistent homology,
+  simulated cave topology study.
+\item \textbf{Neural octree and LoD.} Adaptive octree, interior-verified
+  deduplication, \code{.tslo} serialisation, teacher+real-data distillation,
+  feature preservation, topology agreement, transition consistency, per-level
+  \code{TSLM} files.
+\item \textbf{Native runtime and Vulkan.} Strict TSLM validation, CPU neural
+  and graph inference, conservative raymarcher with fallback/bisection, octree
+  builder/dedup and engine raymarch-table bridge; headless Vulkan 1.3 compute
+  shader/pipeline for Fourier MLPs.
+\item \textbf{Studio.} CLI + offscreen synchronized comparison renderer,
+  evolution monitor, discovery viewer, benchmark dashboard and optional PyQt6
+  shell.
+\end{itemize}
+
+\section{Build and execution instructions}
+
+\begin{verbatim}
+make -j8 all                      # native library, tsl-data/inspect/run, shaders
+make test                         # C++ suite + Python unittest suite
+PYTHONPATH=python python3 scripts/import_datasets.py
+PYTHONPATH=python python3 -m terrain_learning benchmark run \
+    --config configs/benchmark_full.json
+make docs                         # compile all docs/*.tex
+\end{verbatim}
+Python dependencies are NumPy (required), Pillow and matplotlib (studio), and
+optional PyQt6.  PyTorch, CUDA and ROCm are not required.  The native build
+probes \code{pkg-config} for Vulkan and GDAL; system Vulkan C headers are
+vendored under \fpath{third_party/vulkan_c/} because the host's
+\fpath{/usr/local/include/vulkan} installation was incomplete.
+
+\section{Datasets successfully processed}
+
+\begin{table}[htbp]\centering\small
+\begin{tabularx}{\linewidth}{@{}L{2.9cm}L{1.3cm}L{1.3cm}L{1.4cm}L{2.4cm}Y@{}}
+\toprule
+Region & Split & Source & EPSG & Range (m) & Mean / std (m) \\
+\midrule
+madeira\_central & train & GLO-30 DSM & 32628 & 395.8--1,846.8 & 1,216.9 / 287.2 \\
+madeira\_west & validation & GLO-30 DSM & 32628 & 401.4--1,636.2 & 1,282.6 / 275.1 \\
+madeira\_east & test & GLO-30 DSM & 32628 & -0.4--831.6 & 259.4 / 228.4 \\
+porto\_santo & test\_unseen & GLO-30 DSM & 32628 & -0.9--425.5 & 52.4 / 61.8 \\
+lisbon\_nw & test\_source & EU-DEM v1.1 & 32629 & 107.8--340.0 & 250.1 / 39.0 \\
+\bottomrule
+\end{tabularx}
+\caption{Real elevation regions prepared as 200$\times$200 TSLH heightfields at
+30\,m (6\,km $\times$ 6\,km).  Madeira is a DSM (vegetation/buildings
+included); Lisbon is EU-DEM v1.1 resampled cubically from 25\,m to 30\,m and
+is a different source and UTM zone.  Checksums, licences and attribution are
+recorded in \fpath{datasets/registry.json} and each tile's JSON sidecar.}
+\end{table}
+
+\paragraph{Ground-truth conversion.} On the planarity test the
+slope-scaled field equals the exact plane distance to within
+$10^{-3}$\,m with unit gradient.  Real heightfield samples use the
+\code{approx_heightfield} target type (derived from observed elevation);
+no sample is labelled exact SDF and underground geometry is not inferred.
+
+\section{Neural SDF baseline results}
+
+The baseline is a Fourier-encoded MLP
+(6 frequencies,
+width 64, depth
+3,
+activation silu) with
+10,945 parameters trained for 1400 steps on
+Madeira central (excluding a 900\,m $\times$ 900\,m held-out block with a
+100\,m buffer) with SDF, Eikonal and normal losses.  Best validation
+weighted MAE 83.98\,m at step
+899.  The analytic Lipschitz bound is
+10,835.7 (valid but loose).
+\begin{table}[htbp]\centering\small
+\begin{tabularx}{\linewidth}{@{}L{5.6cm}Y@{}}
+\toprule
+Metric & Value \\
+\midrule
+Validation-block sample weighted MAE / RMSE & 84.17 m / 112.80 m \\
+Validation-block surface-sample MAE & 65.58 m \\
+Validation-block mean normal angle error & 36.3 deg \\
+Validation-block Eikonal residual (mean $(|\nabla D|-1)^2$) & 0.205 (grad norm mean 0.93) \\
+Held-out block surface height MAE / RMSE / P95 & 116.46 / 140.54 / 258.67 m \\
+Held-out block normal angle error (mean) & 32.9 deg \\
+Held-out block Chamfer distance (estimated) & 99.48 m \\
+Held-out block relative volume difference & 0.0741 \\
+Whole-region surface height MAE / RMSE & 26.44 / 40.17 m \\
+Whole-region normal angle error (mean) & 20.5 deg \\
+Topology violations (whole region, 12x6x12 grid) & 0 \\
+CPU inference cost & 6.46 us/point \\
+Training time & 333.6 s \\
+\bottomrule
+\end{tabularx}
+\caption{Baseline neural SDF metrics on the spatially held-out block and the
+full training region (real Madeira elevation).}
+\end{table}
+
+\paragraph{Zero-shot geographic transfer (memorisation check).}
+Evaluating the same unconditional coordinate network on other regions without
+any training samples from them gives:
+\begin{center}\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Region & sample MAE (m) & surface MAE (m) \\
+\midrule
+madeira\_west & 220.8 & 211.3 \\
+madeira\_east & 772.3 & 765.9 \\
+porto\_santo & 925.7 & 917.5 \\
+lisbon\_nw & 766.9 & 767.0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+These large errors are expected: a plain coordinate field contains no
+mechanism to generalise to a different geographic location.  The benchmark
+therefore reports transfer separately from in-region reconstruction and does
+not present it as successful transfer learning.  Genuine transfer requires
+region-conditioned or few-shot adapted models (next steps).
+\paragraph{River feature connectivity (derived OSM corridors).}
+At the 900 compared river-corridor cells the baseline
+surface height differs from the observed heightfield by
+30.13\\,m on average; 692
+cells stay within 45.0\\,m (recall 0.867,
+reference components 531, predicted
+433, connectivity preserved:
+False).  Widths of these OSM corridors are
+inferred, not measured.
+
+\section{Symbolic grammar and hybrid model}
+
+The symbolic model was built from the training heightfield as a
+smooth union of a base half-space and ridge segments, smooth-subtracted
+channel/valley cuts and a bilinear heightfield patch, then fitted by Adam.
+It has 13 graph nodes, 7 primitives,
+6 operators and 75 continuous parameters
+(structure hash \code{67f92ad4d1651dd0}).  Sample-level weighted MAE on
+the held-out block is 102.54\,m and the
+held-out-block surface height MAE is 107.69\,m
+(RMSE 135.64\,m), with topology violations
+0.
+The hybrid model adds a bounded residual network
+(amplitude 25.0\\,m,
+6,385 neural parameters,
+6,460 total parameters) on top of the fitted graph,
+trained with SDF, Eikonal, normal and residual penalties while
+\code{BaseGradient} contributions are included in the field gradient.  Its
+sample weighted MAE on the held-out block is
+100.57\\,m, held-out-block surface height MAE
+108.60\\,m (RMSE 132.96\\,m),
+normal angle error 40.0 deg, topology
+violations 0.
+\begin{table}[htbp]\centering\small
+\begin{tabularx}{\linewidth}{@{}L{2.6cm}rrrrY@{}}
+\toprule
+Model & held-out height MAE (m) & height RMSE (m) & val wMAE (m) & topology viol. & parameters / size \\
+\midrule
+Neural baseline & 116.46 & 140.54 & 84.17 & 0 & 10945 params / 49.2 KB \\
+Symbolic graph & 107.69 & 135.64 & 102.54 & 0 & 75 params / 7.7 KB \\
+Hybrid & 108.60 & 132.96 & 100.57 & 0 & 6460 params / 36.5 KB \\
+\bottomrule
+\end{tabularx}
+\caption{Comparison of the three representation families on the same real
+data and the same held-out block.  Every objective is reported separately;
+no composite score hides regressions.}
+\end{table}
+
+\paragraph{Primitive discovery.} Running macro mining over
+8 fitted/evolved graphs (sources:
+grammar:madeira\_central, grammar:madeira\_west, evolution:g00-i02, evolution:g00-i03, evolution:g00-i05, evolution:g01-i00, evolution:g01-i01, evolution:g01-i02) accepted
+1 macros and changed total graph nodes from
+82 to 58 and parameters from
+476 to 476.
+Accepted macro \code{macro_smooth_u_ridgeunion} (pattern \code{smooth_union(ridge_segment,smooth_union(plane,ridge_segment))},
+occurrences 6, saved 24 nodes, max
+preservation difference 0.000000000\,m).  
+
+\section{Active learning comparison (equal budget)}
+
+Both arms used identical initialisation seeds, 480
+gradient steps, batch size 1024, learning-rate
+schedule and validation set; only the sampler differed.  The adaptive arm
+refreshed error and inverse-density uncertainty signals each round and mixed
+a guaranteed spatial coverage-floor minibatch (cells of
+300\,m) into every batch.
+
+\begin{center}\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Arm & final val wMAE (m) & best val wMAE (m) & final surface MAE (m) \\
+\midrule
+Uniform & 101.85 & 101.85 & 65.12 \\
+Adaptive & 103.39 & 103.39 & 61.63 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Final improvement of adaptive over uniform: -1.54\,m
+(-1.5\%), area-under-curve
+improvement -9.3\%.  Adaptive
+sampling was better on the final validation objective:
+\textbf{False}.  This result is reported as
+measured, including the possibility that the improvement is modest or
+negative in a given run.
+
+\section{Topology evaluation and simulated cave failure study}
+
+All volumetric cave results use \textbf{simulated} geometry (an
+analytic union of capsules/ellipsoids, provenance \code{simulated}); no
+measured cave dataset is present locally.  Reference topology on a
+48x24x40 occupancy grid: components
+1, cavities 0, tunnels 0, Euler
+characteristic 1 (3155 occupied voxels).
+
+\begin{center}\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Variant & params & sample MAE (m) & components & cavities & tunnels & thin passage open \\
+\midrule
+full & 10561 & 2.519 & 3 & 0 & 0 & 1.00 (ref 1.00) \\
+compressed & 273 & 2.454 & 23 & 0 & 24 & 0.00 (ref 1.00) \\
+\bottomrule
+\end{tabular}
+\end{center}
+The benchmark detected a topological failure invisible to geometric
+error alone: the \textbf{compressed} variant reaches a sample MAE of
+2.454\,m (only 0.97$\times$ the full model's
+2.519\,m) yet changes the tunnel count
+(\{'components\_delta': 22, 'cavities\_delta': 0, 'tunnels\_delta': 24, 'euler\_delta': -2\}) and closes the thin passage
+(open fraction 0.00 vs reference
+1.00).  A benchmark reporting only geometric
+error would treat this candidate as nearly equivalent.
+\paragraph{River connectivity.} The river-connectivity metric
+(components, recall, precision, IoU, fragmentation of the largest component)
+is verified by unit tests: removing a 6-cell bridge on a synthetic 60$\times$60
+network keeps cell recall above 0.8 while changing the component count, so
+geometric overlap alone hides the break.  Real OSM river corridors are
+evaluated as derived context with inferred widths; connectivity results are
+reported with the baseline metrics above.
+
+\section{Evolutionary experiment}
+
+The evolutionary run used 6 individuals
+per generation for 3 generations (seed
+7), with structural graph mutation, compatible
+subtree crossover and architectural mutation; continuous parameters were
+always optimised by gradient descent (graph Adam fit plus residual-network
+Adam training).  NSGA-II selected survivors over the objective vector
+(validation MAE, topology violations, graph nodes, serialised size, inference
+time, constraint violations).  The run finished with 9
+non-dominated archive entries and 0 recorded
+candidate failures (failed candidates were excluded without disturbing the
+archive).  Total time 30.0\,s.
+\begin{table}[htbp]\centering\small
+\begin{tabularx}{\linewidth}{@{}L{2.4cm}L{1.7cm}rrrrY@{}}
+\toprule
+Champion & id & val wMAE (m) & size (KB) & inference (us/pt) & graph nodes & topology violations \\
+\midrule
+max\_accuracy & g01-i02 & 122.57 & 16.3 & 3.47 & 7 & 0 \\
+max\_compression & g00-i05 & 158.22 & 9.1 & 2.01 & 7 & 0 \\
+fastest\_inference & g00-i05 & 158.22 & 9.1 & 2.01 & 7 & 0 \\
+best\_topology & g00-i02 & 156.21 & 25.8 & 10.77 & 11 & 0 \\
+best\_balanced & g00-i03 & 139.43 & 20.9 & 3.81 & 13 & 0 \\
+\bottomrule
+\end{tabularx}
+\caption{Separate champions preserved by the Pareto archive (accuracy,
+compression, speed, topology and balanced).}
+\end{table}
+
+\begin{center}\small
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+generation & best val wMAE (m) & archive & diversity & fronts & failures \\
+\midrule
+0 & 138.14 & 5 & 5 & 2 & 0 \\
+1 & 122.57 & 7 & 3 & 2 & 0 \\
+2 & 122.58 & 9 & 5 & 2 & 0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Population diversity is the number of distinct canonical graph structure
+hashes among the generation's evaluated members.  Generation checkpoints
+(\fpath{generations/gen_XXXX/state.json}), a separate champions snapshot,
+lineage in each genome and \fpath{summary.json} allow pause/resume, safe stop
+at generation boundaries, comparison and deterministic reruns (all verified by
+the automated tests).
+
+\section{Neural octree, LoD hierarchy and compression}
+
+A LoD ladder was distilled from the neural baseline teacher on
+Madeira central: every student received teacher guidance on probe points
+\emph{and} real-data supervision (SDF, Eikonal, normal losses), so teacher
+errors cannot propagate alone.  Each level was exported as its own TSLM file
+with a shared \code{lod_levels} manifest used by the runtime for projected
+error selection.
+\begin{table}[htbp]\centering\small
+\begin{tabularx}{\linewidth}{@{}L{0.5cm}L{1.1cm}rrrrrrY@{}}
+\toprule
+ & & & & & & & & critical \\
+level & name & params & KB & surf err (m) & height MAE (m) & normals (deg) & topo viol & features ok \\
+\midrule
+0 & full & 10945 & 47.4 & 144.65 & 120.65 & 36.2 & 0 & False \\
+1 & high & 6385 & 29.8 & 204.77 & 172.02 & 65.1 & 0 & False \\
+2 & medium & 1985 & 12.0 & 473.34 & 453.27 & 56.5 & 0 & False \\
+3 & low & 1153 & 8.7 & 225.65 & 193.28 & 40.2 & 0 & False \\
+4 & minimal & 273 & 4.8 & 181.95 & 152.86 & 33.1 & 0 & False \\
+\bottomrule
+\end{tabularx}
+\caption{LoD hierarchy on real Madeira data.  Surface error is the held-out
+block height RMSE; critical feature preservation combines ridge, peak and
+river-corridor height tolerance fractions.}
+\end{table}
+
+\begin{center}\small
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+level (vs previous) & near-surface field diff mean (m) & column height diff mean (m) & column height diff P95 (m) \\
+\midrule
+1 & 59.46 & 132.45 & 378.16 \\
+2 & 184.04 & 195.51 & 479.91 \\
+3 & 134.65 & 160.29 & 373.19 \\
+4 & 134.12 & 164.37 & 414.51 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\paragraph{Neural octree.} Adaptive octrees were built from selected
+LoD fields and deduplicated with the interior-verification rule
+ (level 0: 497 nodes, 435 leaves, depth
+3, 62.5\,KB, dedup candidates
+435, merged 0, interior-mismatch
+rejections 0, unique representations
+435) (level 2: 497 nodes, 435 leaves, depth
+3, 62.5\,KB, dedup candidates
+435, merged 0, interior-mismatch
+rejections 0, unique representations
+435).  The octree stores evaluated eight-corner samples plus compact
+representation references; a unit test confirms that two leaves with
+identical corners but different interiors are never merged.
+\paragraph{Compression.} The baseline FP32 TSLM is the reference;
+measured compression comes from the LoD ladder (parameters and bytes vs
+error) and from the octree (structural sharing).  FP16/quantisation were not
+enabled and are not claimed; any future quantisation must pass the same
+geometric/topological checks before being enabled by default.
+
+\section{Native runtime and Vulkan performance}
+
+\begin{table}[htbp]\centering\small
+\begin{tabularx}{\linewidth}{@{}L{2.5cm}rrrrY@{}}
+\toprule
+Model & CPU (us/pt) & Vulkan (us/pt) & speedup & max $|\Delta|$ vs CPU (m) & Vulkan device \\
+\midrule
+neural\_baseline & 12.02 & 0.37 & 32.81$\times$ & 0.0007 & AMD Radeon Graphics (RADV REMBRANDT) \\
+symbolic\_graph & 0.84 & --- & ---$\times$ & --- & model has no neural component \\
+hybrid & 12.44 & 0.29 & 35.83$\times$ & 0.0002 & AMD Radeon Graphics (RADV REMBRANDT) \\
+lod0\_full & 15.20 & 0.50 & 30.67$\times$ & 0.0007 & AMD Radeon Graphics (RADV REMBRANDT) \\
+lod1\_high & 7.68 & 0.50 & 15.36$\times$ & 0.0010 & AMD Radeon Graphics (RADV REMBRANDT) \\
+lod2\_medium & 2.25 & 0.10 & 22.24$\times$ & 0.0009 & AMD Radeon Graphics (RADV REMBRANDT) \\
+lod3\_low & 2.36 & 0.15 & 16.09$\times$ & 0.0005 & AMD Radeon Graphics (RADV REMBRANDT) \\
+lod4\_minimal & 0.33 & 0.13 & 2.49$\times$ & 0.0000 & AMD Radeon Graphics (RADV REMBRANDT) \\
+\bottomrule
+\end{tabularx}
+\caption{CPU vs Vulkan compute inference (best of 5 repeats after warm-up,
+4096 random points inside the model bounds, model parameters in storage
+buffers, output read back to the host; the timing therefore includes command
+submission and readback).  Timings on the integrated Radeon 680M were taken
+on a shared machine where another Vulkan application was concurrently using
+the same GPU; the table reports the best (minimum) of several invocations and
+\fpath{benchmark_native.json} keeps every run.  Sub-microsecond dispatch
+times are queue/submit dominated and represent upper bounds on per-point GPU
+work rather than pure shader throughput.}
+\end{table}
+
+On the CPU Vulkan fallback device \code{llvmpipe} the baseline
+reaches 2.79\,us/point
+(3.39$\times$ vs native CPU) with maximum
+absolute difference 0.0005\,m against CPU,
+confirming the Vulkan path works on a portable software device as well as on
+the AMD Radeon 680M (RADV).
+\paragraph{Python $\leftrightarrow$ C++ parity.} Evaluating exported TSLM
+files through the independent Python reference evaluator and the native C++
+runtime on 256 random points gives: neural\_baseline: max abs diff 0.00036\,m (range 2,468.6\,m); hybrid: max abs diff 0.00037\,m (range 2,441.5\,m); symbolic\_graph: max abs diff 0.00037\,m (range 2,476.5\,m); .
+\paragraph{Conservative raymarching.} On 12 vertical rays
+through the symbolic\_graph surface, conservative marching found
+12 hits with mean absolute height deviation from the
+observed heightfield of 202.70\,m
+(dominated by the model's own approximation error, not by the marcher);
+naive $|D|$ stepping (which assumes a 1-Lipschitz field without bisection)
+found 12 and missed 0 rays on this model.  The unit fixture with an intentionally
+non-1-Lipschitz field shows 16/16 rays where naive stepping is wrong and the
+conservative marcher + bisection recovers the crossing (with ~2--3k steps
+because the analytic Lipschitz bound is loose).
+\paragraph{Neural octree build and engine table.} The native
+adaptive octree built from the baseline model has 497 nodes,
+435 leaves, depth 3; dedup considered
+435 leaves, merged 0, rejected
+0 interior mismatches, leaving
+435 unique representations.  The bridge
+exported 126
+surface nodes and 1
+root into a layout-compatible 96-byte-record table
+(96 B
+nodes, 48 B roots).
+
+\section{Tests executed and outcomes}
+
+\begin{itemize}
+\item C++20 suite (\code{make test-cpp}): 386 checks,
+0 failures, 0 skipped.
+\item Python suite (\code{make test-python}): 49 tests,
+0 failures/errors, 0 skipped.
+\end{itemize}
+
+Tests requiring the real dataset cache skip with an explicit message if the
+cache has not been imported; the full runs reported here had the cache
+present and no real-data test skipped.
+
+\section{Known limitations and incomplete features}
+
+\begin{enumerate}
+\item \textbf{Approximate SDF targets.} DEM/DTM elevation yields an
+  approximate (slope-scaled) SDF, not the exact Euclidean distance; errors are
+  reported against both the approximate target and reference surface samples.
+\item \textbf{Loose analytic Lipschitz bound.} The product-of-norms bound is
+  valid but very conservative for trained networks (thousands), so
+  conservative marching on neural fields takes thousands of steps; the
+  symbolic/hybrid graph bounds are not marked validated
+  (\code{guaranteed=false}) and use the runtime fallback + bisection.
+\item \textbf{Persistent homology} is implemented for dims 0/1 at bounded grid
+  size and is not a differentiable loss.
+\item \textbf{Measured cave data.} No measured cave scan exists locally; the
+  cave branch and the topology-failure experiment use simulated geometry and
+  are labelled as such.  LAS LAZ decompression needs an external tool.
+\item \textbf{Geographic transfer.} The benchmark measures zero-shot transfer
+  and shows it fails for unconditional coordinate fields; region-conditioned
+  latents/few-shot adaptation are interfaces/designs but the full multi-region
+  transfer-learning study is left to future work.
+\item \textbf{Vulkan coverage.} The compute shader supports Fourier-encoded
+  MLPs (and the residual MLP of hybrid models via CPU base evaluation); hash
+  grids, symbolic graphs and hybrid base graphs are rejected explicitly and
+  evaluated on CPU.  No engine-side loader consumes the bridge table yet.
+\item \textbf{Evolution scale.} Experiments use small populations/generations
+  and few gradient steps per individual so they complete reproducibly on CPU;
+  the engine supports larger budgets but longer runs were not executed here.
+\item \textbf{Quantisation.} FP16/quantisation/parameter-sharing are not
+  implemented/enabled; only FP32 and structural sharing (LoD/octree/macros)
+  are measured.
+\item \textbf{Semantic heads, roads, erosion, hydrological simulation,
+  uncertainty heads.} Semantic/biome prediction, road SDF fitting from
+  real road data, terrain-evolution learning, hydrological erosion simulation
+  consistency and trained heteroscedastic uncertainty heads were not
+  implemented as trained components (only interfaces/context masks and
+  explicit metadata exist).  They remain optional research directions.
+\item \textbf{Studio.} The CLI + offscreen synchronized comparison renderer
+  and dashboards are the working interface; the PyQt6 shell is a thin optional
+  viewer, not a full interactive editor.
+\item \textbf{LiDAR/3DEP/other sources.} Ingestion interfaces exist and are
+  unit-tested on synthetic LAS/meshes, but no USGS 3DEP or national LiDAR
+  dataset was downloaded; these sources remain catalogued only.
+\end{enumerate}
+
+\section{Recommended next research steps}
+
+\begin{enumerate}
+\item Tighten the Lipschitz bound (certified Lipschitz networks, interval
+  bounds, or per-region bound tables) to make conservative raymarching cheap
+  while remaining provably safe; evaluate step-count/quality trade-offs.
+\item Region-conditioned or few-shot transfer: shared geometry encoder with a
+  region latent, and sample-efficiency comparisons against training from
+  scratch on \code{madeira\_west}/\code{madeira\_east}/\code{porto\_santo}/\code{lisbon\_nw}.
+\item Acquire a licensed volumetric cave/tunnel scan, run the existing cave
+  branch on measured data, and validate the topology-failure benchmark on it.
+\item Larger evolutionary runs (more generations, active-learning inside
+  individuals, macro introduction after discovery) and a systematic study of
+  discovered primitive reuse across regions.
+\item Load the bridge table into the unchanged engine via an isolated loader
+  pass (new file only outside the original repo or in a future fork), test
+  rendered pixels against the CPU raymarcher and measure GPU step counts.
+\item Quantisation-aware training and FP16/INT8 export evaluated against FP32
+  on geometry, topology and Vulkan cost.
+\item Add semantic/biome heads and road/water consistency constraints as
+  optional objectives, and measured erosion-series learning when temporal
+  data are available.
+\end{enumerate}
+
+\section{Reproducibility}
+
+The benchmark was produced by
+\code{python -m terrain_learning benchmark run --config configs/benchmark_full.json}
+with the dataset manifests in \fpath{datasets/registry.json} and
+\fpath{datasets/splits.json}, resolved configuration stored in
+\fpath{results/benchmark_full/config_resolved.json}, per-stage metrics,
+checkpoints, exported models, champion snapshots and generation state under
+the same run directory (all excluded from Git).  The report itself was
+generated by \fpath{scripts/write_final_report.py} from those artefacts.
+
+\end{document}

@@ -1,0 +1,564 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.5em}
+\setlist[enumerate]{leftmargin=1.8em}
+
+\title{Terrain SDF Learning\\\large System Architecture}
+\author{terrain-sdf-learning project}
+\date{19 December 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Architectural overview}
+
+The project is an independent repository at \fpath{~/terrain-sdf-learning}.  It
+has two cooperating halves connected only through data files and a portable
+model format:
+
+\begin{itemize}
+\item \textbf{Research side (Python, \fpath{python/terrain_learning/}).}
+  Dataset management, geospatial normalisation, ground-truth generation,
+  neural/symbolic/hybrid model definitions, automatic differentiation,
+  training, evolutionary search, active learning, topology evaluation, LoD
+  distillation and model export.
+\item \textbf{Native side (C++20, \fpath{src/}, \fpath{shaders/}).}
+  Geospatial import helpers, SDF graph evaluation, model loading, CPU
+  inference, conservative raymarching, neural octree serialisation, an
+  engine-compatible raymarch-table bridge and a Vulkan 1.3 compute inference
+  backend.
+\end{itemize}
+
+The runtime never invokes Python; the Python side has a pure-NumPy
+differentiable engine as guaranteed CPU fallback and an optional PyTorch
+backend when the package is importable.  No CUDA or ROCm assumption is made:
+\code{hardware.py} probes devices and records which backend was actually used
+in every experiment record.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners=2pt,align=center,font=\small,inner sep=4pt,minimum height=1.05cm},
+  grp/.style={draw,dashed,rounded corners=4pt,inner sep=7pt},
+  arr/.style={-{Latex[length=2mm]},thick},
+  node distance=5mm and 7mm]
+\node[box] (src) {Raw sources\\DEM/DTM/DSM, LiDAR, OSM,\\meshes/volumes};
+\node[box,right=of src] (reg) {Dataset registry\\manifest + checksums\\licence, CRS, status};
+\node[box,right=of reg] (prep) {Geospatial pipeline\\reproject, crop, nodata,\\resample, splits};
+\node[box,right=of prep] (gt) {Ground truth\\samples, targets,\\confidence, provenance};
+\node[box,below=of gt] (train) {Training\\neural / grammar / hybrid\\Adam, losses, active sampling};
+\node[box,left=of train] (evo) {Evolutionary engine\\genomes, NSGA-II,\\Pareto archive, lineage};
+\node[box,left=of evo] (eval) {Benchmark \& topology\\geometric, topological,\\semantic, runtime, compression};
+\node[box,left=of eval] (export) {Export\\\code{.tslm} manifest +\\binary blocks + SHA-256};
+\node[box,below=of export] (cpp) {C++20 runtime\\model load/validate,\\CPU inference, graph eval};
+\node[box,right=of cpp] (vk) {Vulkan compute\\neural inference,\\CPU/GPU compare};
+\node[box,right=of vk] (bridge) {Engine bridge\\NeuralOctree, LoD,\\96-byte raymarch records};
+\node[box,right=of bridge] (studio) {Studio CLI/viewport\\datasets, monitor,\\synchronised compare};
+\draw[arr] (src) -- (reg);
+\draw[arr] (reg) -- (prep);
+\draw[arr] (prep) -- (gt);
+\draw[arr] (gt) -- (train);
+\draw[arr] (train) -- (evo);
+\draw[arr] (evo) -- (eval);
+\draw[arr] (eval) -- (export);
+\draw[arr] (export) -- (cpp);
+\draw[arr] (cpp) -- (vk);
+\draw[arr] (vk) -- (bridge);
+\draw[arr] (bridge) -- (studio);
+\draw[arr] (export) -- (studio);
+\end{tikzpicture}
+\caption{End-to-end architecture.  Arrows show the primary data flow; the
+benchmark feeds metrics back into the evolutionary selection and the studio
+reads all artefacts read-only.}
+\end{figure}
+
+\section{Repository layout}
+
+\begin{verbatim}
+terrain-sdf-learning/
+  Makefile                 build, shaders, tests, docs, benchmarks
+  README.md
+  configs/                 versioned experiment configurations (JSON)
+  datasets/                registry.json, splits.json, README (cache gitignored)
+  docs/                    LaTeX reports + compiled PDFs
+  python/pyproject.toml
+  python/terrain_learning/
+    autodiff/              tensor reverse-mode AD, nn layers, optimisers
+    datasets/              registry, raster/TSLH, GDAL CLI wrapper, vector,
+                           point cloud (LAS), mesh, cave volumes, splits,
+                           groundtruth, provenance
+    models/                neural SDF (Fourier/hash/MLP), optional torch
+                           backend, symbolic wrapper, hybrid
+    training/              losses, trainer, samplers, active learning, metrics
+    grammar/               tensor primitives/operators, graph, fit, discovery,
+                           primitive library, mutation/crossover
+    evolution/             genome, operators, NSGA-II/Pareto, engine, CLI
+    topology/              voxel metrics, cubical persistent homology
+    lod/                   hierarchy builder, distillation
+    export/                TSLM writer (+ reference evaluation)
+    evaluation/            benchmark runner, experiment records
+    studio/                offscreen renderer, studio CLI, optional PyQt6 GUI
+  shaders/neural_sdf.comp  Vulkan compute inference (Fourier MLP)
+  src/
+    core/                  Json, Sha256, Config, Log, Math, Hardware, IO
+    data/                  TSLH heightfield raster, sample sets, provenance
+    geospatial/            UTM projection, GDAL warp helper (optional GDAL)
+    geometry/              lattice helpers, voxel topology, surface sampling
+    grammar/               SdfGraph model, primitives, operators, evaluator,
+                           JSON/binary serialisation, validation, Lipschitz
+    neural/                C++ neural SDF inference (Fourier MLP, hash grid,
+                           bounded residual)
+    runtime/               TSLM loader/validator, Model facade, LoD select,
+                           conservative raymarcher, engine octree bridge
+    octree/                NeuralOctreeNode/NeuralOctree, adaptive division,
+                           safe deduplication, serialisation
+    vulkan/                Vulkan 1.3 compute context and inference
+    tools/                 tsl-data, tsl-inspect, tsl-run
+  scripts/                 dataset import/prepare and experiment drivers
+  tests/cpp/, tests/python/ automated tests
+  benchmarks/              benchmark scripts and recorded result summaries
+  results/                 generated runs (gitignored)
+\end{verbatim}
+
+\section{Data pipeline}
+
+\subsection{Dataset registry and manifest}
+
+\fpath{datasets/registry.json} is versioned (\code{schema_version}) and holds
+one record per dataset source or tile group with: \code{id}, \code{name},
+\code{source_url}, \code{publisher}, \code{licence}, \code{attribution},
+\code{download_date}, \code{acquisition_date}, \code{bounds} (WGS84 and
+projected where known), \code{crs}, \code{vertical_datum},
+\code{resolution_m}, \code{vertical_precision_m}, \code{format},
+\code{classification}, \code{data_type} (DEM/DSM/DTM/lidar/vector/mesh/volume),
+\code{limitations}, \code{checksum_sha256}, \code{local_path} (relative, cache
+only), and \code{processing_status}
+(\code{catalogued}, \code{available_local}, \code{processed}, \code{failed}).
+Large data live under \fpath{datasets/cache/} and never enter Git.
+
+\subsection{Normalisation}
+
+The Python pipeline (\fpath{datasets/raster.py}) invokes \code{gdalwarp} and
+\code{gdal_translate} when available to reproject sources to a local metric
+grid (UTM zone 28N for Madeira, 29N for Lisbon; EPSG:32628/32629), crop to
+explicit bounds, resample with bilinear or cubic convolution and anti-aliasing
+only when the target spacing is coarser than the source, and emit an
+uncompressed ENVI/raw grid.  It then converts to the project's simple TSLH
+heightfield format: magic, version, dimensions, UTM origin, pixel size, EPSG,
+nodata value, attributes, and row-major float32 metres (row 0 = north edge).
+Original CRS, bounds, vertical datum note and the exact GDAL command line are
+stored in the processed tile's JSON sidecar and in the manifest.  The C++
+\fpath{src/geospatial/GdalWarp.cpp} provides the same reprojection through
+libgdal for native users and is covered by a test; \fpath{src/data/Heightfield.cpp}
+reads TSLH without GDAL.
+
+No-data and invalid samples are preserved as NaN or explicit nodata mask;
+sea cells are kept as observed values with a separate sea/water mask so they
+are not confused with missing data.  All coordinates entering models are in
+metres in the local UTM frame, with the domain bounding box stored on the
+model.
+
+\subsection{Ground-truth representation}
+
+\fpath{datasets/groundtruth.py} converts normalised data into sample sets:
+\begin{itemize}
+\item \emph{Surface samples} on the observed heightfield with normal from the
+  gradient of the bilinearly interpolated surface.
+\item \emph{Near-surface, interior and exterior samples} drawn by offsetting
+  along the vertical/normal direction with stratification in cells.
+\item \emph{Targets}: slope-scaled approximate SDF
+  $(y-h)/\sqrt{1+\lVert\nabla h\rVert^2}$ (type \code{approx\_heightfield}),
+  raw vertical residual (diagnostic), unsigned distance to point-cloud
+  samples (type \code{unsigned}), exact/validated SDF from meshes or voxel
+  occupancy (type \code{exact}).
+\item \emph{Confidence} in $[0,1]$ from data density for point clouds / LiDAR
+  (ground classification only), nodata masks, and source resolution; values
+  are stored per sample together with \code{provenance} $\in$
+  \{\code{observed}, \code{derived}, \code{simulated}, \code{missing}\} and
+  \code{source_id}.
+\item \emph{Unknown regions}: sea if excluded, nodata, and all underground
+  cells when only surface data exist, flagged and masked from losses.
+\end{itemize}
+Volumetric sources (\fpath{datasets/pointcloud.py}, \fpath{datasets/mesh.py},
+\fpath{datasets/cave.py}) read LAS (uncompressed formats 0--3, ground class
+filter) and OBJ/PLY meshes or voxel volumes, voxelise with a documented inside
+test (ray parity / winding number / signed distance from oriented mesh), and
+produce occupancy, surface and distance samples.  When only surface
+observations exist, cave training is refused unless the samples are explicitly
+marked simulated or derived.
+
+\subsection{Splits and leakage prevention}
+
+\fpath{datasets/splits.py} defines geographic regions by UTM boxes and
+source.  The shipped split (schema-versioned in \fpath{datasets/splits.json})
+partitions Madeira into disjoint training, validation and test regions and
+adds an external-source Lisbon test region and Porto Santo as an unseen
+island.  Every region has a buffer strip excluded from all splits.  The
+split checker verifies pairwise disjointness and rejects any overlapping
+sample assignment; every sample carries \code{region_id} and \code{split}.
+Spatial leakage tests are part of the automated suite.
+
+\section{Neural models}
+
+\subsection{Neural SDF formulation}
+
+Coordinates are normalised inside the model:
+$q = (p - c) / h$ with box centre $c$ and half-extent $h$ (per-axis physical
+scale, metres), so the domain maps to $[-1,1]^3$ independently of the region.
+The network consumes an encoding of $q$:
+\begin{itemize}
+\item \emph{Fourier features}: $[\sin(2^l\pi B q), \cos(2^l\pi B q)]$ with
+  $l=0..L-1$, diagonal or seeded Gaussian $B$ and optional raw $q$.
+\item \emph{Multi-resolution hash grid}: $L$ levels with resolutions
+  $N_{\min}2^l$, table size $T$, hash $h(i,j,k)=\bigoplus$ primes, trilinear
+  interpolation of learnable feature vectors of width $F$.
+\item \emph{MLP}: configurable width/depth and activation
+  (\code{tanh}, \code{relu}, \code{silu}, \code{sine}), linear output head.
+\end{itemize}
+The network output is in metres directly (a physical output scale is stored
+in the manifest), so all losses and tolerances are in physical units.
+
+\subsection{Differentiable engine}
+
+\fpath{autodiff/tensor.py} implements reverse-mode automatic differentiation on
+NumPy arrays with the operations needed by the project (arithmetic, matmul,
+powers, trig, exp/log, tanh, sigmoid, relu, silu, abs, min/max, sum/mean,
+reshape/transpose, concatenation, indexing and trilinear gather).  Spatial
+gradients $\nabla_p D$ for Eikonal and normal losses are computed by
+forward-mode dual numbers whose four components $(D,\partial_x D,\partial_y
+D,\partial_z D)$ are themselves tensor expressions in the reverse-mode graph;
+a single reverse pass over that graph then yields exact gradients of the
+Eikonal and normal losses with respect to all parameters.  Adam with learning
+rate schedules, gradient clipping, early stopping, deterministic seeding,
+checkpoint save/restore (JSON metadata + NPZ arrays) and validation-based
+model selection are implemented in \fpath{training/}.  The optional PyTorch
+backend mirrors the same configuration, loss definitions and export layout so
+either backend produces the same \code{.tslm} structure.
+
+\subsection{Losses}
+
+\begin{align}
+\mathcal{L}_{\mathrm{sdf}} &= \frac{1}{\sum w_i}\sum_i w_i
+  \bigl(D_\theta(p_i)-t_i\bigr)^2, &
+\mathcal{L}_{\mathrm{eik}} &= \mathbb{E}_{p\sim\mathcal{S}}
+  \bigl(\lVert\nabla_p D_\theta(p)\rVert-1\bigr)^2, \\
+\mathcal{L}_{\mathrm{nrm}} &= \mathbb{E}_{p\in\mathcal{O}}
+  \bigl(1-\cos(\nabla_p D_\theta(p), n_{\mathrm{obs}}(p))\bigr), &
+\mathcal{L}_{\mathrm{reg}} &= \lambda_A\,\mathbb{E}[\lvert R_\theta\rvert^2]
+  + \lambda_g\,\mathbb{E}[\lVert\nabla R_\theta\rVert^2],
+\end{align}
+with confidence weights $w_i$, target-type weighting and unknown-region masks.
+The bounded residual is $R_\theta(p)=A\tanh(f_\theta(p)/A)$, so its amplitude
+never exceeds $A$ by construction.
+
+\subsection{Uncertainty}
+The manifest and runtime carry an explicit \code{uncertainty} metadata block
+(\code{type = empirical}, optional value, \code{guaranteed\_error\_bound =
+false}) and the active-learning sampler uses empirical error and sample-density
+signals as an uncertainty proxy.  The shipped baseline models do not claim a
+trained heteroscedastic uncertainty head; empirical uncertainty is never a
+guaranteed error bound.  The analytic Lipschitz bound is stored separately as
+\code{lipschitz.type = validated\_analytic\_bound} (neural models) or
+\code{conservative\_operator\_bound} with \code{guaranteed = false} (symbolic
+and hybrid models, because approximate terrain primitives are involved).
+
+\section{SDF grammar}
+
+\fpath{grammar/graph.py} defines a typed DAG:
+\begin{itemize}
+\item \textbf{Node kinds}: \code{primitive}, \code{operator}, \code{macro}
+  (expanded through a versioned library entry at export/eval time).
+\item \textbf{Primitives}: \code{plane}, \code{halfspace}, \code{sphere},
+  \code{ellipsoid}, \code{box}, \code{rounded\_box}, \code{capsule},
+  \code{cylinder}, \code{cone}, \code{torus}, \code{heightfield\_patch},
+  \code{ridge\_segment}, \code{valley\_segment}, \code{channel\_segment},
+  \code{cliff\_segment}.
+\item \textbf{Operators}: \code{union}, \code{intersection},
+  \code{subtraction}, \code{smooth\_union}, \code{smooth\_intersection},
+  \code{smooth\_subtraction}, \code{transform}, \code{rotation},
+  \code{scaling}, \code{bounded\_deformation}, \code{repeat}.
+\item \textbf{Typed parameters}: name, type (real/vector/int/enum), range,
+  unit and geometric meaning; validation rejects out-of-range, wrong-arity,
+  cyclic or dangling graphs and computes bounds/complexity/Lipschitz bounds.
+\item \textbf{Annotations}: node bounds (AABB), feature labels (ridge,
+  valley, channel, cliff, patch, ...), complexity (node count, parameter
+  count, evaluation cost), provenance.
+\end{itemize}
+The same primitive and operator definitions exist twice: once as tensor
+functions for differentiable fitting and once in C++ for native runtime
+evaluation, with the mathematical formulas shared by both and tested for
+numeric agreement.  Graph JSON serialisation is canonicalised for hashing
+(commutative operands sorted) so that macro discovery and duplicate detection
+work on structure independent of continuous parameters.
+
+\section{Evolutionary engine}
+
+\paragraph{Genome.}  \fpath{evolution/genome.py} defines an immutable
+\code{Genome}: stable id, creation index, parent ids, neural architecture
+configuration (encoding, frequencies, width, depth, activation, residual
+settings), SDF grammar (or grammar template + parameters), primitive/macro
+references, sampling strategy, loss weights, LoD configuration, optional
+semantic head flag, optimisation budget and seed.  Content hash identifies
+trained artefacts and enables caching.
+
+\paragraph{Training inside individuals.}  Continuous parameters (network
+weights and graph parameters) are optimised by gradient descent with the
+configured budget; the best validation checkpoint is kept.  Structural
+choices are never mutated by the gradient step.
+
+\paragraph{Operators.}  Mutations: add/remove/replace primitive, change
+operator, change connection, change transform parameters, introduce discovered
+macro, replace subgraph, modify bounded deformation, change architecture
+hyperparameters, change sampling/loss strategy.  Crossover: exchange compatible
+subgraphs between parents (type/dimension compatible roots, re-validated) and
+combine compatible neural configurations.  Every offspring is validated;
+invalid offspring are rejected with a recorded reason.
+
+\paragraph{Selection.}  Objective vector:
+(validation geometric error, topology violation count, semantic error if
+available, graph complexity, parameter count, serialised size, inference cost,
+training cost, generalisation gap).  NSGA-II non-dominated sorting and
+crowding distance select survivors; elites are stored by stable id in an
+archive separate from the working population; a novelty distance (canonical
+graph hash + normalised objective-space distance) can add diversity among
+feasible candidates.  A Pareto archive persists all non-dominated candidates.
+Regional and feature metric ledgers implement catastrophic-regression
+detection: a candidate violating a critical constraint (cave connection, river
+connectivity, major ridge, road intersection, regional error regression)
+carries a constraint violation count and cannot be champion.
+
+\paragraph{Champions and checkpoints.}  Five champions are tracked: accuracy,
+compression, inference speed, balanced score and topology.  Each generation
+writes \fpath{results/<experiment>/generations/gen_XXXX/} containing
+\code{state.json} (population configs, metrics, archive ids, RNG state,
+lineage), model checkpoints, and the resolved config; the engine supports
+resume from the latest complete generation, safe stop via a sentinel file or
+signal, deterministic reruns from seed, and a comparison report between
+generations.
+
+\section{Neural octree}
+
+\fpath{octree/NeuralOctree.hpp} defines \code{NeuralOctreeNode}: bounds,
+parent/child indices, representation kind (\code{corner\_sdf},
+\code{neural\_ref}, \code{graph\_ref}, \code{local\_residual},
+\code{hybrid}), a compact reference (model id + LoD + optional node-local
+block index), eight evaluated corner SDF samples, local error, uncertainty,
+sample count, semantic label, LoD level and subdivision state.
+\code{NeuralOctree} owns the node pool with deduplicated representation blocks
+and a shared-reference table.
+
+\paragraph{Adaptive subdivision.}  Starting from the root cube, a node is
+split when max(error indicator, curvature indicator, uncertainty, feature
+importance weighted scores) exceeds the configured threshold and the node
+count is below the budget and depth below the maximum.  Leaf representations
+are chosen by cost: simple regions use an 8-corner lattice stored directly;
+complex regions reference the global learned model or a local residual block.
+
+\paragraph{Safe deduplication.}  Two subtrees may share a representation only
+if (i) their evaluated corner samples agree within tolerance \emph{and}
+(ii) an interior verification signature agrees: values on an interior sample
+stencil, occupancy bits at those samples, and local topological signature
+(component/cavity bits of the occupancy stencil).  The project includes a
+regression test where two nodes share corners but differ inside and must not
+be merged.
+
+\paragraph{Serialisation and bridge.}  \code{NeuralOctree} serialises to a
+versioned binary (magic, version, header JSON, node records, block table,
+SHA-256).  \fpath{runtime/EngineOctreeBridge} converts nodes into the engine's
+96-byte raymarch records (\code{sdf0}, \code{sdf1}, \code{cubeMinSize},
+\code{meta}, \code{hsv0}, \code{hsv1}) with static size checks and the
+child-mask/childBase layout and 48-byte roots, stored in a documented table
+file.  This preserves the existing engine node and shader conventions without
+modifying the engine.  The Python octree builder produces the same structure
+for export inside \code{TSLM}.
+
+\section{LoD architecture}
+
+LoD levels are a configurable list in the model manifest.  Each level has:
+id (0 = finest), target description, architecture/representation descriptor,
+binary block references, parameter count, serialised size, and validation
+metrics (surface error, volume error, normal error, feature preservation,
+topology agreement, transition consistency, runtime cost).
+
+\paragraph{Distillation.}  A high-quality teacher (usually the full hybrid or
+Fourier MLP) guides a smaller student with
+$\mathcal{L} = \lambda_r \mathcal{L}_{\mathrm{real}}(\text{student}, \text{data})
++ \lambda_t \mathcal{L}_{\mathrm{distill}}(\text{student}, \text{teacher})$.
+Real data is always present so teacher errors do not propagate.  The student
+architecture is chosen from the configured ladder (e.g.\ smaller width/depth,
+fewer Fourier frequencies, reduced hash table, simpler graph) without
+hard-coding the number of levels.
+
+\paragraph{Feature preservation and evaluation.}  Feature masks are computed
+from real data (major ridge lines, valleys, cliffs, water bodies, river
+reaches; cave passages where volumetric data exist).  Each level reports
+whether critical features remain within tolerance and topology counts agree.
+Transition consistency measures the maximum near-surface discrepancy between
+adjacent levels and the crack-free overlap agreement at cell boundaries.
+Runtime LoD selection uses projected error (screen-space error target with
+hysteresis) from the manifest metrics.
+
+\section{Vulkan runtime}
+
+\paragraph{Model format (\code{TSLM}).}  A model file is: 16-byte file header
+(magic \code{TSLM}, version, header length, flags, creation time),
+UTF-8 JSON manifest, 16-byte padding, concatenated binary blocks (float32
+tensors, int32 indices, graph binary), and a trailing 32-byte SHA-256 digest
+of everything before it.  Each block entry lists name, offset, byte length,
+dtype, shape and its own SHA-256.  The loader validates magic/version/size,
+parses the manifest, checks block alignment/bounds/digests and the trailing
+digest, and rejects unknown model kinds or malformed structure.  No
+executable code is ever stored.
+
+\paragraph{Native CPU inference.}  \fpath{src/neural/} evaluates Fourier and
+hash-grid encodings, MLP layers, bounded residual and the symbolic graph in
+float32, matching the Python implementation within documented tolerances.
+\fpath{src/runtime/Model.cpp} exposes \code{eval}, \code{evalBatch},
+\code{normal}, \code{lipschitz()}, \code{uncertaintyMetadata()},
+\code{selectLoD()} and \code{bound}.  CPU inference is the correctness
+reference.
+
+\paragraph{Vulkan compute inference.}  \fpath{shaders/neural_sdf.comp} is a
+GLSL 4.5 compute shader compiled with \code{glslc --target-env=vulkan1.3}.
+It reads packed weight/biase blocks, a layer-descriptor block and a batch of
+query points from storage buffers, builds Fourier features, runs the MLP
+(tanh/relu/silu selected by push constant) and writes distances.  The host
+(\fpath{src/vulkan/VulkanInference.cpp}) creates a headless Vulkan 1.3
+instance/device (no surface), prefers a hardware GPU and falls back to any
+suitable device including \code{llvmpipe}, checks buffer/descriptor limits
+against the model size, uses host-visible coherent buffers for the small
+models, dispatches compute workgroups, synchronises with a fence and reads
+back.  Unsupported architectures (hash-grid, symbolic graphs, oversized
+models) are rejected with an explicit error and the caller falls back to CPU;
+no silent mis-evaluation is allowed.  A test compares Vulkan output against
+the CPU reference within tolerance and a benchmark records both timings with
+device/driver details.
+
+\paragraph{Error-aware conservative raymarching.}
+\fpath{runtime/ConservativeMarch.cpp} implements sphere tracing with a
+conservative step $t\mathrel{+}=\min(\Delta_{\max},\gamma\lvert D(p)\rvert/L)$
+where $L$ is the validated analytic Lipschitz bound from the manifest
+(recomputed and checked against finite differences in tests).  Hit
+acceptance requires $\lvert D(p)\rvert\le\varepsilon$; the march tracks sign
+changes and bisects on a crossing so a missed root is recovered even when an
+empirical bound was violated; results carry flags (\code{hit},
+\code{verified}, \code{sign\_change\_recovered}, \code{budget\_exhausted},
+\code{uncertain}).  When a model carries no validated bound the marcher
+reduces the step factor and uses the bisection fallback; empirical
+uncertainty never justifies a larger step.  A test shows a deliberately
+uncorrected model where naive stepping misses surfaces that conservative
+marching finds.  The raymarcher also renders an uncertainty/error debug
+classification per ray for the studio.
+
+\paragraph{Engine bridge and integration boundary.}  The engine bridge emits
+the 96-byte raymarch records and roots described above; loading them into
+\fpath{/home/hdlrocha/vulkan-engine} is intentionally not performed so the
+original repository stays untouched.
+
+\section{Studio}
+
+\fpath{studio/} provides a command-line Terrain Learning Studio with:
+dataset listing/inspection and preprocessing trigger; training/evolution
+configuration validation from JSON; evolution monitor (generation, population,
+best candidates, Pareto archive, loss/validation/topology/complexity/inference
+metrics, lineage); geometric comparison from synchronised camera views
+(reference heightfield, neural SDF, symbolic graph, neural octree corners,
+selected LoD, error heatmap, uncertainty map) rendered offscreen with a shared
+numpy renderer to PNG; primitive discovery viewer (graph text/list, primitive
+shapes, macros, parameters, reuse statistics, error before/after extraction);
+and a benchmark dashboard that shows every objective separately and the Pareto
+front.  A PyQt6 desktop shell wraps the same functions for interactive use
+when a display (or \code{QT\_QPA\_PLATFORM=offscreen}) is available; the CLI
+is the primary, always-working interface and no decorative non-functional
+controls are included.
+
+\section{Interfaces between subsystems}
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{3.1cm}L{2.4cm}Y@{}}
+\toprule
+Interface & Producer $\rightarrow$ consumer & Contract \\
+\midrule
+Registry manifest & import scripts $\rightarrow$ all & JSON, schema version,
+  checksummed local paths, explicit data\_type/classification/licence. \\
+TSLH heightfield & preprocessing $\rightarrow$ ground truth, C++ tools &
+  binary grid + JSON sidecar (UTM origin, pixel size, EPSG, nodata). \\
+Sample NPZ & ground truth $\rightarrow$ training & arrays \code{points},
+  \code{targets}, \code{target_type}, \code{confidence}, \code{provenance},
+  \code{region}, \code{split}; sign convention documented. \\
+Split manifest & splits $\rightarrow$ training/eval & region boxes,
+  split names, source ids, disjointness proof from checker. \\
+Experiment config & configs $\rightarrow$ all & JSON with seeds, budgets,
+  architecture, losses, sampling, datasets, output dir; resolved config
+  stored with results. \\
+TSLM model & Python export $\rightarrow$ C++ runtime/studio & manifest +
+  blocks + SHA-256; versioned; validated on load. \\
+Neural octree file & Python/C++ builder $\rightarrow$ runtime &
+  versioned binary node records + blocks. \\
+Engine table file & C++ bridge $\rightarrow$ engine (future loader) &
+  96-byte nodes + 48-byte roots matching engine layout, header with counts. \\
+Benchmark record & evaluation $\rightarrow$ evolution/studio &
+  JSON per candidate/generation with all objectives and provenance. \\
+\bottomrule
+\end{tabularx}
+\caption{Inter-system interfaces.}
+\end{table}
+
+\section{Uncertain architectural choices and selections}
+
+\begin{enumerate}
+\item \textbf{PyTorch availability.}  PyTorch is not installed in the
+  development environment and disk space is tight.  Selected: a self-contained
+  NumPy reverse-mode AD engine as the primary guaranteed backend, with an
+  optional PyTorch adapter when importable.  This keeps CPU training working
+  everywhere and avoids an unverifiable backend dependency.
+\item \textbf{Storage format for models.}  Selected: JSON manifest + aligned
+  binary blocks + SHA-256 rather than a flat opaque struct, because it is
+  versionable, inspectable, forward-compatible and still trivial to parse in
+  C++20.  Alternatives (FlatBuffers/Protobuf/ONNX) add dependencies without
+  benefiting the small fixed model classes.
+\item \textbf{GPU inference scope.}  Selected: Vulkan compute for the Fourier
+  MLP family and (when feasible) bounded residual MLP; hash-grid/graph/hybrid
+  evaluation stay CPU in the first release with explicit fallback.  Full
+  shader support for every architecture is deferred rather than risking
+  untested GPU paths.
+\item \textbf{Octree integration.}  Selected: separate \code{NeuralOctree} +
+  bridge to the 96-byte raymarch record, not modifying \code{OctreeNode}.
+  Preserves the engine layout and keeps integration reversible.
+\item \textbf{Topology.}  Selected: voxel cubical metrics ($\beta_0$, cavities,
+  $\chi$-derived tunnels) as primary robust metrics; persistent homology
+  optional behind a flag at limited resolution; differentiable topology not
+  claimed.
+\item \textbf{Volumetric data.}  Selected: full ingestion interface, with
+  explicitly simulated cave geometry for tests/experiments because no
+  measured cave dataset is locally available.
+\item \textbf{Studio.}  Selected: robust CLI with offscreen rendering first,
+  optional PyQt6 shell second, as permitted by the task when a full GUI would
+  delay the training pipeline.
+\end{enumerate}
+
+\end{document}

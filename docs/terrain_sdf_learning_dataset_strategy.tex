@@ -1,0 +1,353 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.5em}
+\setlist[enumerate]{leftmargin=1.8em}
+
+\title{Terrain SDF Learning\\\large Dataset Strategy: Catalogue, Formats, Licensing, Coordinates, Quality and Splits}
+\author{terrain-sdf-learning project}
+\date{19 December 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Principles}
+
+\begin{enumerate}
+\item Only data actually present and verified are reported as available.
+  Catalogued sources are recorded with \code{processing\_status =
+  catalogued} and are not downloaded automatically; large downloads or
+  authenticated sources require explicit user approval.
+\item Every sample carries provenance: \code{observed}, \code{derived},
+  \code{simulated} or \code{missing}.  The four categories are never mixed in
+  losses or metrics without being distinguishable.
+\item Surface-only observations (DEMs, OSM vectors) are never used as
+  evidence for underground geometry.  Caves and tunnels require volumetric
+  observations or explicitly labelled simulated/derived training data.
+\item All model coordinates are metres in a documented local projected frame
+  (UTM zone 28N for Madeira, 29N for Lisbon).  Original CRS, bounds, vertical
+  reference and processing commands are preserved in the manifest and tile
+  sidecars.
+\item No credentials, tokens or private URLs are stored in the repository;
+  \fpath{datasets/registry.json} cites only public source URLs.
+\end{enumerate}
+
+\section{Dataset catalogue}
+
+\subsection{Available locally and processed}
+
+\begin{tabularx}{\linewidth}{@{}L{2.5cm}L{2.9cm}L{4.1cm}Y@{}}
+\toprule
+Dataset id & Type / format & Coverage \& resolution & Licence \& attribution \\
+\midrule
+\code{madeira\_copernicus\_glo30} &
+  DSM elevation; GeoTIFF COG, Float32 metres, 3600$\times$3600 per tile; tiles
+  \code{N32W018}, \code{N32W017}, \code{N33W017} &
+  Madeira, Desertas, Porto Santo; WGS\,84 (EPSG:4326), 1 arc-second
+  ($\approx$30\,m), vertical reference EGM2008 geoid; tile checksums verified
+  (SHA-256 recorded in registry) &
+  Copernicus DEM GLO-30, \copyright\ ESA / Copernicus, free use with
+  attribution via AWS Open Data; state that data were adapted. \\
+\code{lisbon\_eudem\_v11} &
+  DEM (EU-DEM v1.1); 16 zipped 2000$\times$2000 Float32 tiles, 25\,m, nodata
+  $-3.4\times10^{38}$ &
+  Lisbon region; ETRS89-LAEA (EPSG:3035); vertical reference per EU-DEM
+  product documentation (recorded as declared, not re-derived); 16 tiles
+  present locally &
+  EU-DEM v1.1, produced using Copernicus data and information funded by the
+  EU; free use with attribution via opendem.info; state adaptation. \\
+\code{osm\_water\_madeira}, \code{osm\_water\_lisbon} &
+  Vector; GeoJSON FeatureCollection (WGS\,84 / CRS84), clipped to scene crops,
+  rounded to 6 decimals &
+  Madeira 1\,082 features (58 lake polygons, 1\,024 river/stream/canal
+  centrelines); Lisbon 1\,463 features; query timestamps
+  \code{2026-12-07T22:24:45Z} / \code{2026-12-07T22:20:48Z} &
+  \copyright\ OpenStreetMap contributors, ODbL 1.0.  Adapted: rings joined,
+  clipped, rounded.  Attribution link recorded. \\
+\code{osm\_forest\_madeira}, \code{osm\_forest\_lisbon} &
+  Vector; GeoJSON polygon woodland extracts &
+  Madeira 749 polygons; Lisbon 2.9\,MB extract &
+  \copyright\ OpenStreetMap contributors, ODbL 1.0. \\
+\bottomrule
+\end{tabularx}
+
+\noindent These files live in \fpath{/home/hdlrocha/vulkan-engine/assets/osm/}
+and are read once by \fpath{scripts/import_datasets.py} into
+\fpath{datasets/cache/raw/} (gitignored) with SHA-256 verification.  The
+original repository is never modified.
+
+\subsection{Catalogued sources (not downloaded)}
+
+\begin{tabularx}{\linewidth}{@{}L{2.6cm}L{2.5cm}L{4.0cm}Y@{}}
+\toprule
+Source & Type / format & Access \& licence & Role / limitation \\
+\midrule
+USGS 3DEP elevation
+  (\url{https://www.usgs.gov/3d-elevation-program}) &
+  3DEP seamless 1/3 arc-second ($\approx$10\,m) and 1 arc-second DEMs;
+  GeoTIFF/IMG; also LiDAR point clouds (LAZ) &
+  Public domain (US Government work); downloadable via The National Map. &
+  Generic GeoTIFF/LAS ingestion supports it; not downloaded here (large,
+  US-only). 1/3 arc-second seamless is a bare-earth DEM derived from LiDAR. \\
+USGS elevation format FAQ
+  (\url{https://www.usgs.gov/faqs/what-types-elevation-datasets-are-available-what-formats-do-they-come-and-where-can-i-download}) &
+  Documentation of DEM/DTM/DSM, LiDAR formats &
+  Reference documentation. &
+  Defines terminology used in our registry (DTM bare earth vs DSM surface). \\
+Copernicus DEM collection
+  (\url{https://dataspace.copernicus.eu/.../COP-DEM}) &
+  GLO-30 / GLO-90 DSM; GeoTIFF/COG &
+  Copernicus DEM licence, free with attribution. &
+  Same family as the locally present Madeira tiles; other tiles can be
+  imported with the same pipeline. \\
+OpenTopography / national LiDAR (illustrative) &
+  Classified LiDAR point clouds; LAS/LAZ &
+  Varies per dataset (often CC-BY); many require an API key or account. &
+  Interface supports LAS 0--3 and ground filtering (class 2); LAZ requires
+  external decompression.  Credentials never stored; not used here. \\
+Cave / tunnel scans (illustrative: agency or survey archives) &
+  Terrestrial LiDAR / photogrammetry; PLY, OBJ, LAS, XYZ, voxel volumes &
+  Varies; many cave datasets are restricted or request-based. &
+  No file present locally.  Ingestion and voxelisation are implemented and
+  tested with explicitly \emph{simulated} cave geometry. \\
+Historical DEM / erosion series (illustrative) &
+  Multi-epoch DEM GeoTIFF; simulation outputs &
+  Varies. &
+  Interface only; no measured series present; simulation outputs would be
+  labelled \code{simulated}. \\
+OpenStreetMap (all regions)
+  (\url{https://www.openstreetmap.org/copyright}) &
+  Vector: roads, rivers, lakes, land cover &
+  ODbL 1.0; attribution required; share-alike for derived databases. &
+  Roads/water/land-cover context; centreline never treated as measured 3D
+  channel geometry. \\
+\bottomrule
+\end{tabularx}
+
+\section{Formats}
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{2.7cm}L{2.4cm}Y@{}}
+\toprule
+Format & Reader / writer & Notes \\
+\midrule
+GeoTIFF / COG & GDAL CLI (Python), libgdal (C++ optional) & Metadata:
+  CRS, geotransform, nodata, band type, compression.  Copernicus tiles are
+  DEFLATE COGs; Lisbon tiles are zipped GeoTIFFs read via \code{/vsizip/}
+  and a VRT. \\
+ENVI raw & GDAL CLI \code{gdal\_translate -of ENVI} & Intermediate for a
+  dependency-free NumPy read of warped grids (raw float32 + \code{.hdr}). \\
+TSLH (project) & \fpath{datasets/raster.py},
+  \fpath{src/data/Heightfield.cpp} & Native grid: magic \code{TSLH}, version,
+  width, height, UTM origin, pixel size, EPSG, nodata, min/max/valid count,
+  row-major float32 metres.  Sidecar JSON records provenance. \\
+Sample NPZ (project) & ground truth $\rightarrow$ training & Arrays: points
+  $(N,3)$, targets, target\_type, confidence, provenance, region, split,
+  normals. \\
+GeoJSON & \fpath{datasets/vector.py} & WGS\,84 coordinates; projected to UTM
+  by the project's Transverse Mercator implementation for rasterisation. \\
+LAS & \fpath{datasets/pointcloud.py} & Uncompressed LAS 1.0--1.4 point
+  formats 0--3 parsed directly (scaled integer coordinates, classification,
+  intensity, returns, GPS time); LAZ rejected with an explicit message
+  requiring an external decompressor. \\
+OBJ / PLY & \fpath{datasets/mesh.py} & ASCII OBJ, ASCII/binary little-endian
+  PLY (vertices/faces); used for mesh surface sampling and voxelisation. \\
+TSLM (project) & \fpath{export/tslm.py}, \fpath{src/runtime/ModelFormat.cpp}
+  & Model manifest JSON + aligned binary blocks + SHA-256. \\
+Neural octree (project) & \fpath{src/octree/},
+  \fpath{python/terrain_learning/octree} & Versioned binary node records,
+  reference blocks, header JSON, SHA-256. \\
+\bottomrule
+\end{tabularx}
+\caption{Supported formats and their implementation location.}
+\end{table}
+
+\section{Coordinate systems and units}
+
+\begin{itemize}
+\item \textbf{Horizontal.}  Sources are WGS\,84 (EPSG:4326) or ETRS89-LAEA
+  (EPSG:3035).  Models use local UTM metric frames: EPSG:32628 (UTM 28N) for
+  Madeira and EPSG:32629 (UTM 29N) for Lisbon.  Reprojection is done by GDAL
+  (\code{gdalwarp}) in the Python pipeline and by \code{GDALCreateGenImgProjTransformer2}
+  / \code{GDALWarp} in the C++ helper.  The engine's forward Transverse
+  Mercator formulas are mirrored in Python for GeoJSON vectors and verified
+  against GDAL to sub-centimetre agreement.
+\item \textbf{Vertical.}  Copernicus GLO-30 is referenced to the EGM2008
+  geoid; EU-DEM v1.1 declares its own vertical reference; both are recorded
+  as declared.  Heights are metres above the declared reference.  No attempt
+  is made to silently mix datums: within a dataset the datum is consistent and
+  recorded; cross-dataset comparisons (Lisbon vs Madeira) treat the vertical
+  offset as part of the domain normalisation and report it.  The local domain
+  box $[z_{\min}, z_{\max}]$ is stored on each model; networks consume
+  normalised coordinates and distances in metres.
+\item \textbf{Axes.}  Following the source engine: $x$ east, $z$ south, $y$
+  elevation (up).  Raster row 0 is the north edge.  A UTM point
+  $(E,N)$ maps to local $(x,z)=(E-E_0, N_0-N)$ with a chosen grid origin
+  $(E_0,N_0)$ so that $z$ increases southward; the mapping is invertible and
+  stored in the tile metadata.
+\item \textbf{Units.}  Everything geometric is in metres.  Fourier
+  frequencies are expressed per normalised unit $[-1,1]$; model metadata
+  records the physical half-extent so gradients and Lipschitz constants are
+  converted to metres correctly.
+\end{itemize}
+
+\section{Data quality, nodata and uncertainty}
+
+\begin{itemize}
+\item \textbf{DEM vs DTM vs DSM.}  Copernicus GLO-30 is a DSM: buildings,
+  infrastructure and vegetation are in the height.  On Madeira the scene is
+  mostly natural terrain so the difference from a bare-earth DTM is modest at
+  regional scale, but it is not zero and is documented.  EU-DEM v1.1 is a
+  \emph{hybrid} DEM (fused from multiple sources); its metadata is recorded as
+  declared by the product.  The system never labels a DSM as bare-earth.
+\item \textbf{No-data and sea.}  GDAL nodata is converted to NaN and excluded
+  from training targets; an explicit valid mask is stored.  Copernicus sea
+  cells read $0$\,m; they are valid observations of sea level, not missing
+  data, and are labelled as water/sea context rather than treated as land
+  relief.  Regions used for terrain training are inland or include coastline
+  with the sea mask recorded.
+\item \textbf{Outliers and resampling.}  Values are range-checked
+  ($-500$ to $9000$\,m); suspicious nodata-like sentinels are rejected.
+  Resampling uses GDAL bilinear interpolation; anti-aliasing (cubic/average)
+  is selected when target spacing exceeds source spacing (e.g.\ EU-DEM 25\,m
+  to 30\,m is a mild downsample and uses cubic convolution plus explicit
+  documentation).  No resampling is applied when crop and spacing match.
+\item \textbf{OSM vectors.}  Polygons are lakes/water bodies; centrelines are
+  rivers/streams/canals.  Width tags appear only on a minority of features;
+  the majority lack measured width, depth and water surface.  The pipeline
+  therefore stores the vector geometry as \emph{derived context} with an
+  explicit half-width uncertainty range (recorded), uses it for hydrographic
+  consistency masks and semantic conditioning, and never converts it into a
+  measured 3D channel target.
+\item \textbf{LiDAR / point clouds.}  LAS ingestion keeps classification,
+  intensity, return number and density.  Ground surfaces use only class 2
+  (ground) after filtering; non-ground points are kept separately for
+  surface/vegetation context.  Confidence is derived from local point density
+  and scan quality, not assumed uniform.
+\item \textbf{Volumetric data.}  Meshes are voxelised with an inside test
+  (ray-parity/winding) at a documented resolution; point clouds without
+  reliable orientation yield unsigned targets only; sign is assigned only
+  when a closed oriented surface or occupancy volume exists.  Regions outside
+  the observed volume are \code{missing}.
+\end{itemize}
+
+\section{Geographic splits and leakage prevention}
+
+\fpath{datasets/splits.json} (schema version 1) defines the following regions
+in local UTM coordinates (all boxes 6\,km $\times$ 6\,km, sampled at 30\,m to
+$200\times200$ grids, so each region is a genuinely separate landscape):
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{1.9cm}L{1.5cm}L{1.5cm}L{2.5cm}L{1.7cm}Y@{}}
+\toprule
+Region id & Source & EPSG & Box (E, N) (m) & Split & Observed range and role \\
+\midrule
+\code{madeira\_central} & GLO-30 & 32628 &
+  E 315000--321000, N 3623000--3629000 & train &
+  396--1847\,m; high central massif (ridges, cliffs, valleys). \\
+\code{madeira\_west} & GLO-30 & 32628 &
+  E 303000--309000, N 3623000--3629000 & validation &
+  401--1636\,m; western highlands/plateau, disjoint from central by
+  $\ge 6$\,km. \\
+\code{madeira\_east} & GLO-30 & 32628 &
+  E 328000--334000, N 3615000--3621000 & test &
+  0--832\,m; eastern hills and coast, disjoint by $\ge 7$\,km; unseen
+  geographic region. \\
+\code{porto\_santo} & GLO-30 & 32628 &
+  E 370000--376000, N 3655000--3661000 & test\_unseen &
+  0--426\,m; separate island $\approx$50\,km away; unseen geography, lower
+  relief. \\
+\code{lisbon\_nw} & EU-DEM v1.1 & 32629 &
+  E 474000--480000, N 4294000--4300000 & test\_source &
+  109--340\,m; different source, different UTM zone, 25\,m$\rightarrow$30\,m
+  resample; external-source generalisation. \\
+\bottomrule
+\end{tabularx}
+\caption{Geographic splits.  No box overlaps another; regions are separated
+by tens of kilometres and belong to different islands or sources.}
+\end{table}
+
+\paragraph{Rules and the model-selection protocol.}  (i) Samples inherit the
+region and split; a split checker verifies that no sample id appears in two
+splits and no two region boxes overlap.  (ii) No random redistribution of
+neighbouring samples is permitted: splits are whole-region.  (iii) A plain
+coordinate neural field cannot generalise zero-shot to a different geographic
+region (the coordinates of one region say nothing about another); the
+benchmark therefore makes this explicit with two complementary protocols.
+\emph{In-region reconstruction:} a spatially contiguous held-out block
+(default $900\times900$\,m inside the training region, surrounded by a 100\,m
+buffer excluded from training) supplies the validation samples used for model
+selection and checkpointing; all evaluation samples are generated inside that
+block, so no neighbouring sample leaks across the split.  \emph{Geographic
+transfer:} the separate regions \code{madeira\_west} (validation region),
+\code{madeira\_east}, \code{porto\_santo} and \code{lisbon\_nw} are used for
+zero-shot transfer tests (expected to fail for unconditional fields), few-shot
+adaptation experiments and region-specific reconstruction checks, reported
+separately from in-region results.  (iv) The external-source Lisbon region and
+the unseen island are reported separately from in-source test results.
+(v) Normalisation statistics (height ranges) come from the shared region
+domain box computed from the training region and are stored in model metadata.
+
+\section{Limitations of each source}
+
+\begin{itemize}
+\item \textbf{Copernicus GLO-30 (Madeira).}  DSM includes vegetation and
+  buildings; 30\,m posting smooths cliffs and small ridges; geoid-based
+  vertical reference differs from ellipsoidal heights; coastal pixels mix land
+  and sea; no underground information; no measured change over time.
+\item \textbf{EU-DEM v1.1 (Lisbon).}  Hybrid DEM, 25\,m, LAEA grid resampled
+  to UTM; urban structures and vegetation may bias heights; the locally
+  available 16-tile subset does not cover the western Atlantic coast; the
+  product's interpolation smooths narrow valleys; no underground information.
+\item \textbf{OSM water.}  Centreline rivers lack measured width/depth/water
+  surface; completeness varies; lake polygons are 2D; heights must be
+  inferred from the DEM (uncertain) and the estuary/ocean are not in the
+  extract; ODbL attribution and share-alike obligations apply to derived
+  databases.
+\item \textbf{OSM forest.}  Woodland polygons are land-cover context, not
+  geometry; boundaries are approximate; no height information.
+\item \textbf{LiDAR / point clouds (interface only).}  Classification errors,
+  scan shadows under vegetation, varying density; LAZ compression not
+  decoded natively; no national dataset is present locally.
+\item \textbf{Cave / volumetric scans (interface only).}  No measured data
+  locally; simulated cave geometry is synthetic and cannot support claims
+  about real caves; scan registration and closure errors are not modelled.
+\end{itemize}
+
+\section{Manifest schema}
+
+The registry entry fields are: \code{id}, \code{name}, \code{source\_url},
+\code{publisher}, \code{licence}, \code{attribution}, \code{download\_date},
+\code{acquisition\_date}, \code{bounds\_wgs84}, \code{bounds\_utm},
+\code{crs}, \code{vertical\_reference}, \code{resolution\_m},
+\code{vertical\_precision\_m}, \code{format}, \code{classification},
+\code{data\_type}, \code{limitations}, \code{checksum\_sha256},
+\code{files} (path, bytes, sha256), \code{local\_path},
+\code{processing\_status}, and \code{notes}.  The registry has
+\code{schema\_version = 1}; the processing pipeline writes per-region
+sidecars recording source ids, checksums, GDAL commands, split assignment and
+target types so every training sample can be traced back to the raw file.
+
+\end{document}

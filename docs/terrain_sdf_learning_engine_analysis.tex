@@ -1,0 +1,379 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cleveref}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\fpath}[1]{\texttt{\detokenize{#1}}}
+\setlist[itemize]{leftmargin=1.5em}
+\setlist[enumerate]{leftmargin=1.8em}
+
+\title{Source Engine Analysis and Reuse Strategy\\\large Vulkan Engine $\rightarrow$ Terrain SDF Learning}
+\author{terrain-sdf-learning project}
+\date{19 December 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{Scope and method}
+
+This report documents the inspection of the existing \code{vulkan-engine}
+repository at \fpath{/home/hdlrocha/vulkan-engine}, performed before any code
+was written for the independent \code{terrain-sdf-learning} project.  The
+inspection covered the SDF subsystem, the octree subsystem, the terrain
+subsystem, the octree raymarch renderer and its shaders, and the real-world
+geographic assets.  The source repository was treated as read-only: its Git
+state (branch \code{master}, HEAD \code{08384fbaee9d7a33e0f5efd5099eef2fcdf4cfeb},
+with pre-existing uncommitted user modifications) was recorded before work
+began and re-verified at the end of the project.
+
+The goal is to identify what can be reused directly, what needs an adapter,
+what must be implemented independently, what must not be modified, and which
+integration points are technically safe.
+
+\section{Repository-level observations}
+
+\begin{itemize}
+\item \textbf{Language and build.} The engine is C++23 built with a hand-written
+  \fpath{Makefile} (\code{g++ -std=c++23 -pthread}), GLSL shaders compiled with
+  \code{glslc --target-env=vulkan1.3}, and a layered \code{src/} tree
+  (\code{core}, \code{geometry}, \code{world}, \code{commands}, \code{events},
+  \code{render}, \code{ui}, \code{app}, \code{server}).  Dependencies are
+  discovered through \code{pkg-config} (glfw3, vulkan, stb, jpeg, gdal, zlib,
+  FreeType/HarfBuzz).  The new project prefers C++20 as required by the task,
+  keeps the Makefile workflow, and links only what it needs.
+\item \textbf{Git state.} The original repository has 120 modified/untracked
+  entries (user work in progress), 81 files changed.  No destructive Git
+  commands were used; the new project never writes into the engine tree.
+\item \textbf{Documentation.} The engine keeps a LaTeX handbook under
+  \fpath{docs/handbook/} and technical reports such as
+  \fpath{docs/advanced_sdf_compression.tex}; the new project adopts the same
+  LaTeX-only reporting convention under its own \fpath{docs/}.
+\item \textbf{Target hardware.} The host exposes an AMD Radeon 680M-class
+  integrated GPU through RADV (Vulkan 1.4.318) plus \code{llvmpipe} as a CPU
+  Vulkan fallback, 16 CPU cores, 27\,GiB RAM and no CUDA device.  ROCm binaries
+  exist under \fpath{/opt/rocm} but no supported PyTorch GPU backend may be
+  assumed; CPU training is the guaranteed path.
+\end{itemize}
+
+\section{SDF subsystem (\fpath{src/geometry/sdf/})}
+
+\subsection{Core contracts}
+
+\code{SignedDistanceFunction} (\fpath{core/SignedDistanceFunction.hpp}) is the
+abstract placed field: \code{virtual float distance(const glm::vec3\& p) const}
+returns a signed distance in world units, negative inside the solid, positive
+outside, zero on the surface.  It carries a conservative \code{BoundingSphere},
+a \code{Transformation} model (position, quaternion, scale), optional
+\code{isInfinite()} semantics and containment tests against the octree's
+\code{BoundingCube}.  The contract states explicitly that wrappers which cannot
+be exact must return a conservative, 1-Lipschitz-normalised distance so octree
+classification and sphere tracing remain valid.
+
+\code{HeightFieldSurface} (\fpath{core/HeightFieldSurface.hpp}) is the
+capability interface for heightfield-backed fields: \code{sampleColumn(x,z)}
+returns an expensive \code{HeightFieldColumn} (height and normal), and
+\code{distanceFromColumn(p, column)} applies the cheap vertical term, enabling
+the octree's per-apply \code{ShapeSdfCache} to cache one column per
+\code{(x,z)}.
+
+\code{SDF} (\fpath{core/SDF.hpp}) provides shape-agnostic lattice helpers
+shared by the octree, tessellator and offline exporter:
+\code{getChildSDF}, \code{interpolate}, \code{eval} (\code{Empty},
+\code{Surface}, \code{Solid}) and Surface-Nets mass-point helpers.  Corner
+numbering is bit2=x, bit1=y, bit0=z; \code{INFINITY} marks unknown corners.
+
+\subsection{Primitives, operations, effects}
+
+The primitive library under \fpath{primitives/} is broad: analytic shapes
+(box, rounded box, sphere, capsule, tapered capsule, cylinder, tapered
+cylinder, cone, torus, capped torus, chain link, revolved vesica, prisms,
+polyhedra), mesh/vector shapes (OBJ, SVG polygons, text glyphs), and
+terrain-related shapes (\code{HeightMapDistanceFunction},
+\code{SatelliteDistance}, \code{RoadDistanceFunction} over \code{RoadSpline}).
+The operations under \fpath{operations/} split into per-corner CSG combine
+operations (\code{AddSignedDistanceOperation} = union, \code{Delete} =
+subtraction, \code{Paint}) and composable \code{SignedDistanceFunction}
+wrappers: \code{Interpolated}, \code{Intersected}, \code{Subtracted},
+\code{United}, \code{MultiUnion}, plus domain deformations
+(\code{Bend}, \code{Twist}, \code{Extrude}, \code{Revolve}, \code{Sweep}).
+Effects under \fpath{effects/} add Perlin/Voronoi/ridged-noise carve and
+distort wrappers and \code{RockChop}.
+
+\subsection{Composition, GPU mirror and serialization}
+
+\fpath{composition/} defines the authoritative recursive brush composition:
+\code{CompositeBrush} stores primitives and \code{OperationNode}s
+(Union, Intersection, Subtraction, SmoothUnion, SmoothIntersection,
+SmoothSubtraction, Blend) with typed parameters, validation
+(\code{validateCompositeBrush}: depth $\le$ 64, slots $\le$ 256, cycle and
+arity checks), a CPU evaluator, a compiler to a flat post-order GPU program
+(\code{CompositeInstruction} 20\,B, \code{CompositePrimitiveGpu} 160\,B in
+\fpath{gpu_types/}), and a binary versioned serializer
+(\code{serializeCompositeBrush}/\code{deserializeCompositeBrush}).
+\code{static_assert}s pin CPU/GLSL mirror sizes.
+
+The GLSL side under \fpath{shaders/includes/sdf/} mirrors the same primitives
+and operations (\code{SdfPrimitives.glsl}, \code{SdfOps.glsl},
+\code{operations/SmoothUnion.glsl}, etc.).  The procedural-material subsystem
+adds conservative Lipschitz-bound arithmetic
+(\fpath{shaders/includes/procedural/common/ProceduralSdfLipschitz.glsl}) with
+explicit algebraic combination rules (min/max, sums, scalar scale, convex
+smooth-min blends, chain rule), which directly informs the new project's
+Lipschitz metadata.
+
+\paragraph{Reuse decision.}  The composition concepts (typed DAG, validation,
+post-order flat program, versioned serialization, Lipschitz bookkeeping) are
+reused as \emph{design patterns}.  The concrete C++ classes depend on GLM, the
+engine's \code{Transformation}/\code{BoundingCube} types and a brush-oriented
+primitive record; they are not linked into the new project.  The new
+\fpath{src/grammar/} implements a standalone, typed SDF graph with
+terrain-oriented primitives and operators, reusing the mathematical
+conventions, the \code{CompositeInstruction}/DAG idea and the Lipschitz rules.
+
+\section{Octree subsystem (\fpath{src/geometry/octree/})}
+
+\subsection{Node representation}
+
+\code{OctreeNode} (\fpath{OctreeNode.hpp}) stores:
+\code{float sdf[8]} (eight corner SDF samples), material fields
+(\code{brushIndex}, \code{textureType}, \code{data}, \code{hsv}),
+\code{uint blockId}, \code{uint8\_t bits}, \code{lod}/\code{chunkLod}
+(+1-shifted so 0 means unset), and \code{version}.  Children live in a
+\code{ChildBlock} of eight node indices, allocated from pooled
+\code{OctreeAllocator}s (1024-element blocks).  \code{Octree} owns the root
+\code{BoundingCube}, a \code{chunkSize}, the allocator, a cooperative
+\code{ThreadPool} and a \code{shared\_mutex}.
+
+\code{Octree::apply} combines an operation, a \code{SignedDistanceFunction},
+conditioning painters and a \code{Simplifier} into a recursive
+\code{shape()} traversal using per-thread \code{OctreeThreadContext} and a
+generation-tagged \code{ShapeSdfCache} for lattice samples and heightfield
+columns.  \code{SDF::getChildSDF} interpolates child corners from the parent's
+eight samples; \code{Simplifier} collapses eight children when re-interpolation
+stays within \code{cube.getLengthX() * toleranceMultiplier} and material rules
+allow it.
+
+On-disk records are packed: \code{OctreeNodeSerialized} (\code{sdf[8]},
+\code{children[8]}, material fields, \code{bits}, \code{lod},
+\code{chunkLod}, \code{\#pragma pack(16)}) and \code{OctreeSerialized}
+(\code{min}, \code{length}, \code{chunkSize}).  \code{OctreeFile} and
+\code{OctreeNodeFile} handle whole-tree and per-chunk streams.
+
+\subsection{Raymarch table and topology}
+
+\fpath{octree/raymarch/} defines the GPU-facing table.  The 96-byte
+\code{OctreeRaymarchNode} holds \code{sdf0}/\code{sdf1} (8 corner samples),
+\code{cubeMinSize}, \code{meta} (lod/material, childBase, brushIndex, flags),
+\code{hsv0} and \code{hsv1} (data.xy, $1/\text{Lipschitz}$, child mask).
+Children are stored contiguously with an 8-bit presence mask resolved by
+popcount.  The 48-byte \code{OctreeRaymarchRoot} carries node index, layer id,
+kind (0 solid, 1 water) and a conservative surface AABB.  The GLSL mirror is
+\fpath{shaders/types/RaymarchNodeRecord.glsl} and
+\fpath{shaders/includes/octree/RaymarchTable.glsl}; \code{SdfCell.glsl}
+bit-matches the CPU cell solver.
+
+\fpath{octree/topology/} holds GPU topology records (\code{OctreeGpuNode},
+capacity/demand/input/target types) consumed by \code{OctreeTopologyCompute}.
+
+\paragraph{Neural-compatibility conclusion.}  \code{OctreeNode} stores exactly
+eight floats per cell and cannot hold arbitrary neural parameters.  The new
+project therefore does \emph{not} modify the engine node layout.  It defines a
+separate \code{NeuralOctreeNode} (bounds, representation kind and compact
+model/graph/block reference, eight evaluated corner samples, local error,
+uncertainty, sampling statistics, semantic metadata, LoD and subdivision
+state) and a bridge that evaluates any learned representation at a node's
+eight corners to produce a standard 96-byte raymarch record.  This keeps the
+existing lattice semantics, trilinear reconstruction and raymarch shaders
+valid for learned models while adding neural capacity only in the new project.
+
+\section{Terrain subsystem}
+
+\code{OpenWorldSurface} (\fpath{src/world/terrain/}) implements Inigo
+Quilez's fBM SDF construction: a random-radius corner-primitive lattice
+clipped against a host plane with smooth union/max, rotated and doubled per
+octave; the default \code{CappedCylinder} mode extrudes the baked top surface
+downward through \code{TerrainColumnGrid} so columns are watertight.  It adds
+biome-gated flattening and ridged erosion-mimic mountains.  The README states
+the key mathematical caveat: the bounded surface scales the vertical gap by
+$1/\sqrt{1+s_{\max}^2}$ and clamps to a four-cell probe radius, which is a
+\emph{conservative lower bound, not an exact Euclidean SDF}.  This is exactly
+the distinction the new project must preserve between exact/validated SDFs and
+approximate heightfield fields.
+
+\code{LandBrush} (\fpath{src/geometry/octree/terrain/}) is the CPU twin of
+\fpath{shaders/includes/octree/LandBrush.glsl}: a material classifier mapping
+world position and surface normal to material indices (rock, sand, shore, wet
+rock, etc.) using Perlin biome fields and height bands.  It is a useful
+reference for the optional \emph{semantic/biome prediction} head, though the
+new project treats semantics as optional and never as a prerequisite for
+geometry.
+
+\code{SatelliteDistance} and \code{RasterHeightFunction}
+(\fpath{src/geometry/sdf/primitives/}, \fpath{src/core/math/}) load GeoTIFF or
+EU-DEM \code{/vsizip/} tiles through GDAL, build a VRT, warp to a target SRS
+and grid, and expose a heightfield with \code{HeightFieldSurface} caching.
+\code{RoadDistanceFunction}/\code{RoadSpline} and \code{InlandWaterStamp}
+provide road/water SDF primitives.  \code{WaterMask}, \code{ForestMask} and
+\code{UtmProjection} under \fpath{src/geometry/geodata/} implement OSM vector
+rasterisation and WGS84$\rightarrow$UTM projection.
+
+\section{GPUr renderer and shaders}
+
+\fpath{src/render/passes/octree/} contains \code{OctreeRaymarchRenderer} and
+\code{OctreeTopologyCompute}.  The renderer owns set-2 descriptors for the
+node/root buffers, builds per-frame device-local buffers from the CPU
+\code{OctreeRaymarchTable} on revision change, and runs the split
+\code{OctreeRaymarchTrace.frag} / \code{OctreeRaymarchShade.frag} (and the
+water variant) fullscreen passes.  \code{RaymarchPrelude.glsl} implements the
+hierarchical descent, trilinear finite-corner evaluation (renormalising
+weights across unknown corners), distance LOD, Lipschitz-bounded displacement
+logic, and conservative stepping.  The node cap is \code{7,340,032} nodes
+($\approx 672$\,MiB per frame slot), the shader root limit is 32; the table
+stores surface nodes only and packs non-surface child types into the parent's
+flags.
+
+\paragraph{Reuse decision.}  The new project implements an independent Vulkan
+1.3 compute inference path (\fpath{shaders/neural_sdf.comp},
+\fpath{src/vulkan/}) for neural and hybrid fields, not a fork of the engine's
+raymarcher.  The engine-facing deliverable is a \emph{format-compatible bridge}:
+a C++20 runtime that evaluates exported models into 96-byte raymarch node
+records and 48-byte roots, plus an explicit \code{ConservativeRaymarcher}
+that exercises the safe-stepping contract.  Loading these tables in the
+engine is a small, isolated follow-up that does not alter engine node layouts
+or shader semantics.
+
+\section{Existing real-world assets}
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{3.6cm}L{2.6cm}Y@{}}
+\toprule
+Asset & Location & Content and licence \\
+\midrule
+Madeira elevation & \fpath{assets/osm/heightmaps/madeira/} &
+  Copernicus DEM GLO-30 DSM, 30\,m, WGS\,84, three GeoTIFF tiles
+  (\code{N32W018}, \code{N32W017}, \code{N33W017}; 3600$\times$3600 each,
+  $\approx$4.1\,MB total, present locally, checksums verified).
+  Attribution: ``Generated using Copernicus DEM GLO-30 data \copyright\ ESA /
+  Copernicus''. \\
+Lisbon elevation & \fpath{assets/osm/heightmaps/lisbon/} &
+  EU-DEM v1.1, 25\,m, ETRS89-LAEA (EPSG:3035), 16 zipped 2000$\times$2000
+  tiles (150\,MB, present locally, \code{/vsizip/} members). Free use with
+  attribution. \\
+OSM inland water & \fpath{assets/osm/water/} &
+  GeoJSON FeatureCollections, WGS\,84, clipped to scene crops:
+  Madeira 1\,082 features (58 lake polygons, 1\,024 river/stream lines);
+  Lisbon 1\,463 features. \copyright\ OpenStreetMap contributors, ODbL 1.0. \\
+OSM forest & \fpath{assets/osm/forest/} &
+  GeoJSON woodland polygons (Madeira 749, Lisbon), ODbL 1.0. \\
+Download scripts & \fpath{scripts/fetch_madeira_dem.sh},
+  \fpath{scripts/fetch_osm_water.py}, \fpath{scripts/fetch_osm_forest.py} &
+  Reproducible source pipelines with checksum verification and site crops. \\
+\bottomrule
+\end{tabularx}
+\caption{Real-world data staged in the source repository.  Only the files
+actually present on disk were assumed; every other dataset mentioned in the
+catalogue is treated as unavailable until fetched with user approval.}
+\end{table}
+
+The Madeira tiles and the Lisbon zips are real elevation observations
+available locally and are reused as the initial integration targets.  The OSM
+extracts are vector descriptions, not measured 3D ground truth (a river
+centreline has no measured width, depth or water surface); the new dataset
+manager records them as vector/derived context with uncertainty.
+
+\section{Reuse matrix}
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}L{3.4cm}L{2.1cm}Y@{}}
+\toprule
+Component & Decision & Rationale and integration point \\
+\midrule
+SDF conventions (negative inside, conservative fields, $\infty$ sentinel) &
+Reuse directly (concept) & Same sign convention and heightfield caveats in
+  \fpath{src/grammar/} and all Python losses. \\
+Lipschitz algebra rules & Reuse (concept) & \fpath{ProceduralSdfLipschitz.glsl}
+  rules encoded in \fpath{python/.../grammar} and \fpath{src/runtime/}. \\
+Composite DAG + validation + post-order program + versioned serialization &
+Reuse (design) & Standalone typed SDF graph in \fpath{src/grammar/}; JSON and
+  binary blocks in the \code{TSLM} model format. \\
+Primitive/operator math & Reuse (formulas) & Plane, sphere, ellipsoid, box,
+  rounded box, capsule, cylinder, cone, torus, smooth min/max; new
+  terrain-oriented ridge/valley/channel/cliff/heightfield-patch primitives. \\
+Octree eight-corner representation, simplifier rule, 96-byte raymarch record &
+Adapter & \fpath{NeuralOctreeNode} stores model references plus evaluated
+  corners; \fpath{src/runtime/EngineOctreeBridge} emits layout-compatible
+  records without touching engine headers. \\
+\code{OctreeNode}/\code{OctreeAllocator}/\code{OctreeFile} &
+Do not modify & Not compiled in the new project; layout preserved. \\
+\code{OctreeRaymarchRenderer}, TLAS/shaders & Do not modify & Optional
+  follow-up loader for the bridge output; none of the new inference depends
+  on it. \\
+\code{CompositeBrush}, \code{CompositeBrushSerializer} &
+Implement independently & Engine classes depend on GLM/engine types and brush
+  records; new grammar is standalone and terrain-oriented. \\
+GDAL elevation loading and UTM projection & Reuse (method) & Python pipeline
+  shells out to \code{gdalwarp}/\code{gdal_translate}; C++ helper links
+  libgdal when available; \code{UtmProjection} formulas mirrored in Python. \\
+OSM water/forest GeoJSON + fetch scripts & Reuse data (read-only) & Read from
+  the engine assets into the new dataset cache with provenance; licences and
+  attribution recorded in the registry. \\
+Procedural fBM terrain, LandBrush, Fibonacci terrain, material system &
+Do not reuse & Procedural/simulation content; the project targets measured
+  real-world geometry (simulated data only as explicitly labelled tests). \\
+Engine build/Makefile & Reuse workflow & New independent Makefile; C++20,
+  \code{pkg-config} probes, \code{glslc}, \code{pdflatex}. \\
+\bottomrule
+\end{tabularx}
+\caption{Reuse matrix.  ``Reuse (concept/formula)'' means the mathematics or
+interface contract is adopted while the code is written independently inside
+\fpath{terrain-sdf-learning}.}
+\end{table}
+
+\section{Technically safe integration points}
+
+\begin{enumerate}
+\item \textbf{Data level.}  The Madeira GeoTIFF tiles, Lisbon EU-DEM zips and
+  OSM GeoJSON are copied/hard-linked read-only into the new project's cache
+  through an explicit import script.  Nothing in the engine tree changes.
+\item \textbf{Model level.}  The \code{TSLM} portable format (manifest +
+  binary blocks + checksums) is the single interface between Python training
+  and the C++/Vulkan runtime.
+\item \textbf{Octree level.}  The runtime can convert a learned model or
+  \code{NeuralOctree} LoD into the engine's 96-byte raymarch node records and
+  48-byte roots (field-for-field mirrors with \code{static\_assert}s on
+  size).  A future engine-side loader only needs to read the table file.
+\item \textbf{Renderer-independent verification.}  Conservative raymarching
+  over learned fields is implemented and tested in the new project, so safety
+  claims do not depend on modifying engine shaders.
+\item \textbf{Optional.}  A dedicated engine scene or \fpath{src/render/} pass
+  that consumes the bridge output can be added later; it is deliberately out
+  of scope here to keep the original engine untouched.
+\end{enumerate}
+
+\section{What must not be modified}
+
+The entire \fpath{/home/hdlrocha/vulkan-engine} tree, including its
+uncommitted user changes, build outputs, logs, Git history and remotes.  No
+commits, pushes, resets or file writes are made there.  Dataset copies are
+one-way reads from engine assets into the new project.
+
+\end{document}
