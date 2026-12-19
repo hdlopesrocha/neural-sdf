@@ -22,7 +22,7 @@ namespace {
 
 void usage() {
     std::printf(
-        "tsl-data %s - terrain-sdf-learning native data tools\n"
+        "tsl-data %s - neural-sdf native data tools\n"
         "Usage:\n"
         "  tsl-data info <file.tslh>\n"
         "  tsl-data warp --sources a.tif[,b.tif...] --epsg <code> --bounds e0,n0,e1,n1\n"

@@ -70,7 +70,7 @@ def save_obj(path: str | Path, mesh: TriangleMesh) -> Path:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("w", encoding="utf-8") as f:
-        f.write("# terrain-sdf-learning mesh export\n")
+        f.write("# neural-sdf mesh export\n")
         for v in mesh.vertices:
             f.write(f"v {v[0]:.9g} {v[1]:.9g} {v[2]:.9g}\n")
         for t in mesh.faces:

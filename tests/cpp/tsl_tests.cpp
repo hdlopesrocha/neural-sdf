@@ -1,4 +1,4 @@
-// Native C++20 test suite for terrain-sdf-learning: core utilities, TSLM
+// Native C++20 test suite for neural-sdf: core utilities, TSLM
 // loading/validation, Python<->C++ numerical parity (neural, hash-grid,
 // symbolic graph, hybrid), conservative raymarching, voxel topology, neural
 // octree + safe dedup, engine raymarch-table bridge, optional Vulkan parity
@@ -967,7 +967,7 @@ void testGdalWarpOptional() {
 }  // namespace
 
 int main() {
-    std::printf("terrain-sdf-learning C++ tests\n");
+    std::printf("neural-sdf C++ tests\n");
     testJson();
     testSha256();
     testHeightfieldRoundtrip();

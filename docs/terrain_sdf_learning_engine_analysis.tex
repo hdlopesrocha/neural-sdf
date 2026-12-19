@@ -24,7 +24,7 @@
 \setlist[enumerate]{leftmargin=1.8em}
 
 \title{Source Engine Analysis and Reuse Strategy\\\large Vulkan Engine $\rightarrow$ Terrain SDF Learning}
-\author{terrain-sdf-learning project}
+\author{neural-sdf project}
 \date{19 December 2026}
 
 \begin{document}
@@ -35,7 +35,7 @@
 
 This report documents the inspection of the existing \code{vulkan-engine}
 repository at \fpath{/home/hdlrocha/vulkan-engine}, performed before any code
-was written for the independent \code{terrain-sdf-learning} project.  The
+was written for the independent \code{neural-sdf} project.  The
 inspection covered the SDF subsystem, the octree subsystem, the terrain
 subsystem, the octree raymarch renderer and its shaders, and the real-world
 geographic assets.  The source repository was treated as read-only: its Git
@@ -345,7 +345,7 @@ Engine build/Makefile & Reuse workflow & New independent Makefile; C++20,
 \end{tabularx}
 \caption{Reuse matrix.  ``Reuse (concept/formula)'' means the mathematics or
 interface contract is adopted while the code is written independently inside
-\fpath{terrain-sdf-learning}.}
+\fpath{neural-sdf}.}
 \end{table}
 
 \section{Technically safe integration points}

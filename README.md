@@ -1,4 +1,6 @@
-# terrain-sdf-learning
+# neural-sdf
+
+The repository is `neural-sdf` (all source, datasets metadata, benchmarks, renders and reports live together here). The Python package keeps the import name `terrain_learning` for backward compatibility with previous scripts and tests.
 
 Research system for **learning compact signed-distance representations of
 real-world terrain**: dataset management and geospatial normalisation, a

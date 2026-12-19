@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Import real geospatial assets from the existing vulkan-engine repository
-(read-only) into terrain-sdf-learning's cache and prepare all regions.
+(read-only) into neural-sdf's cache and prepare all regions.
 
 Usage:
     PYTHONPATH=python python3 scripts/import_datasets.py [--force] [--engine-dir PATH]

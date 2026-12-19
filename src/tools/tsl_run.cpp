@@ -544,7 +544,7 @@ int cmdEvalOctree(int argc, char** argv) {
 
 void usage() {
     std::printf(
-        "tsl-run %s - terrain-sdf-learning native runtime\n"
+        "tsl-run %s - neural-sdf native runtime\n"
         "Usage:\n"
         "  tsl-run eval <model.tslm> (--points file | --random N [--seed S]) [--out file]\n"
         "  tsl-run march <model.tslm> --origin x,y,z --dir dx,dy,dz [--epsilon 0.05] [--naive]\n"

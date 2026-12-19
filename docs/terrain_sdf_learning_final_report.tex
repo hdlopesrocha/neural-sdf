@@ -22,7 +22,7 @@
 \setlist[itemize]{leftmargin=1.5em}
 \setlist[enumerate]{leftmargin=1.8em}
 \title{Terrain SDF Learning\\\large Final Technical Report: Implementation, Experiments, Results and Limitations}
-\author{terrain-sdf-learning project}
+\author{neural-sdf project}
 \date{19 December 2026}
 \begin{document}
 \maketitle
@@ -31,7 +31,7 @@
 \section{Scope and status of this report}
 
 This report records what was actually built, executed and measured for the
-independent \fpath{~/terrain-sdf-learning} project.  It was generated from the
+independent \fpath{~/neural-sdf} project.  It was generated from the
 recorded benchmark artefacts under \fpath{results/} rather than from memory.
 The original \fpath{~/vulkan-engine} repository was inspected read-only;
 no command of this project writes to that tree (dataset imports are read-only
@@ -519,9 +519,9 @@ nodes, 48 B roots).
 \section{Tests executed and outcomes}
 
 \begin{itemize}
-\item C++20 suite (\code{make test-cpp}): 386 checks,
+\item C++20 suite (\code{make test-cpp}): 403 checks,
 0 failures, 0 skipped.
-\item Python suite (\code{make test-python}): 49 tests,
+\item Python suite (\code{make test-python}): 98 tests,
 0 failures/errors, 0 skipped.
 \end{itemize}
 

@@ -102,7 +102,7 @@ def main() -> int:
 This report accompanies the Phase~1 audit (\fpath{docs/neural_sdf_deep_audit.tex})
 and documents the implementation stages A--F and the benchmark/final-evaluation
 work of Stage~G.  The repository was developed directly in
-\fpath{/home/hdlrocha/terrain-sdf-learning} (remote
+\fpath{/home/hdlrocha/neural-sdf} (remote
 \code{git@github.com:hdlopesrocha/neural-sdf.git}).  Every stage was kept
 buildable and tested; the figures below are read from recorded artefacts, not
 from memory.  Work is explicitly classified as \textbf{completed},

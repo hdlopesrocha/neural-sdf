@@ -328,7 +328,7 @@ def default_registry() -> dict[str, Any]:
     entries = catalog_entries()
     return {
         "schema_version": SCHEMA_VERSION,
-        "name": "terrain-sdf-learning dataset registry",
+        "name": "neural-sdf dataset registry",
         "generated": _dt.date.today().isoformat(),
         "entries": entries,
     }

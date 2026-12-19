@@ -49,7 +49,7 @@ std::vector<VulkanDeviceInfo> enumerateVulkanDevices(std::string* error) {
 #if defined(TSL_HAVE_VULKAN)
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app.pApplicationName = "terrain-sdf-learning";
+    app.pApplicationName = "neural-sdf";
     app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;

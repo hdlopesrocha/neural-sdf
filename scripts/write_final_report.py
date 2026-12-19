@@ -90,7 +90,7 @@ def main() -> int:
 \setlist[itemize]{leftmargin=1.5em}
 \setlist[enumerate]{leftmargin=1.8em}
 \title{Terrain SDF Learning\\\large Final Technical Report: Implementation, Experiments, Results and Limitations}
-\author{terrain-sdf-learning project}
+\author{neural-sdf project}
 \date{19 December 2026}
 \begin{document}
 \maketitle
@@ -102,7 +102,7 @@ def main() -> int:
 \section{Scope and status of this report}
 
 This report records what was actually built, executed and measured for the
-independent \fpath{~/terrain-sdf-learning} project.  It was generated from the
+independent \fpath{~/neural-sdf} project.  It was generated from the
 recorded benchmark artefacts under \fpath{results/} rather than from memory.
 The original \fpath{~/vulkan-engine} repository was inspected read-only;
 no command of this project writes to that tree (dataset imports are read-only
