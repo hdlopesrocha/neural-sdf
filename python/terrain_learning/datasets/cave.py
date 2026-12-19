@@ -16,7 +16,12 @@ from typing import Any
 
 import numpy as np
 
-from .groundtruth import SampleSet, TARGET_WEIGHT
+from .field_types import APPROXIMATE_SDF, TARGET_TYPE_WEIGHT
+from .groundtruth import SampleSet
+
+# Cave targets are generated from an analytic union of approximate ellipsoid and
+# tapered-capsule fields; they are NOT exact Euclidean signed distances.
+CAVE_TARGET_TYPE = "approx_sdf"
 
 
 @dataclass
@@ -130,7 +135,7 @@ def simulated_cave_ground_truth(
         sel = sel[:take]
         pts.append(sel)
         tgts.append(np.zeros(take))
-        ttypes.extend(["exact_sdf"] * take)
+        ttypes.extend([CAVE_TARGET_TYPE] * take)
         conf.append(np.ones(take))
         prov.extend(["simulated"] * take)
         eik.append(np.ones(take))
@@ -144,13 +149,13 @@ def simulated_cave_ground_truth(
     sel = cand[(np.abs(d) < band) & (np.abs(d) > 0.1)][:n]
     dsel = cave_sdf(sel, prims)
     k = sel.shape[0]
-    pts.append(sel); tgts.append(dsel); ttypes.extend(["exact_sdf"] * k)
+    pts.append(sel); tgts.append(dsel); ttypes.extend([CAVE_TARGET_TYPE] * k)
     conf.append(np.full(k, 0.95)); prov.extend(["simulated"] * k)
     eik.append(np.full(k, 0.8)); nw.append(np.full(k, 0.7)); nrms.append(numeric_gradient(sel))
     # uniform
     cand = rng.uniform(box_min, box_max, size=(n_uniform, 3))
     d = cave_sdf(cand, prims)
-    pts.append(cand); tgts.append(d); ttypes.extend(["exact_sdf"] * n_uniform)
+    pts.append(cand); tgts.append(d); ttypes.extend([CAVE_TARGET_TYPE] * n_uniform)
     conf.append(np.full(n_uniform, 0.85)); prov.extend(["simulated"] * n_uniform)
     eik.append(np.full(n_uniform, 0.1)); nw.append(np.zeros(n_uniform)); nrms.append(np.zeros((n_uniform, 3)))
     # interior (inside cave air) and exterior (rock)
@@ -158,12 +163,12 @@ def simulated_cave_ground_truth(
     d = cave_sdf(cand, prims)
     ins = cand[d < -0.05][:n_interior]
     di = cave_sdf(ins, prims)
-    pts.append(ins); tgts.append(di); ttypes.extend(["exact_sdf"] * len(ins))
+    pts.append(ins); tgts.append(di); ttypes.extend([CAVE_TARGET_TYPE] * len(ins))
     conf.append(np.full(len(ins), 0.9)); prov.extend(["simulated"] * len(ins))
     eik.append(np.full(len(ins), 0.1)); nw.append(np.zeros(len(ins))); nrms.append(np.zeros((len(ins), 3)))
     out = cand[d > 0.05][:n_exterior]
     do = cave_sdf(out, prims)
-    pts.append(out); tgts.append(do); ttypes.extend(["exact_sdf"] * len(out))
+    pts.append(out); tgts.append(do); ttypes.extend([CAVE_TARGET_TYPE] * len(out))
     conf.append(np.full(len(out), 0.9)); prov.extend(["simulated"] * len(out))
     eik.append(np.full(len(out), 0.1)); nw.append(np.zeros(len(out))); nrms.append(np.zeros((len(out), 3)))
 
@@ -187,6 +192,17 @@ def simulated_cave_ground_truth(
             "sign_convention": "negative inside cave air void, positive in rock",
             "note": "SIMULATED cave geometry (analytic union of capsules/ellipsoids); not measured data.",
             "primitives": [{"kind": p.kind, "params": p.params} for p in prims],
+            "field_classification": {
+                "dominant_field_class": APPROXIMATE_SDF,
+                "is_exact_sdf": False,
+                "target_type": CAVE_TARGET_TYPE,
+                "per_primitive": {
+                    "capsule_tapered": APPROXIMATE_SDF,
+                    "ellipsoid": APPROXIMATE_SDF,
+                    "union_min": APPROXIMATE_SDF,
+                },
+                "note": "Intersection of variable-radius capsules (tapered approximation) and approximate ellipsoid distance formula; analytic min-union of approximate fields is not an exact Euclidean SDF.",
+            },
         },
     )
     field = cave_field_data(prims, origin, extent, voxel_size=0.5)
@@ -228,4 +244,5 @@ def cave_point_cloud(samples: SampleSet, n: int = 20000, noise_std: float = 0.04
     return pts
 
 
-TARGET_WEIGHT.setdefault("exact_sdf", 1.0)
+# compatibility registry lives in datasets.field_types.TARGET_TYPE_WEIGHT
+TARGET_TYPE_WEIGHT.setdefault(CAVE_TARGET_TYPE, 1.0)

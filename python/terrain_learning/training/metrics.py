@@ -101,6 +101,7 @@ def evaluate_samples(model, samples: SampleSet, max_points: int | None = 20000,
         prov_out[str(pv)] = {"samples": int(m.sum()), "mae_m": float(np.mean(np.abs(e))),
                              "rmse_m": float(math.sqrt(np.mean(e ** 2)))}
     out["by_provenance"] = prov_out
+    out["field_classification"] = sub.field_classification()
     return out
 
 

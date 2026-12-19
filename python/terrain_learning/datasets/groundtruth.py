@@ -25,18 +25,17 @@ from typing import Any
 
 import numpy as np
 
+from .field_types import (
+    APPROXIMATE_SDF, EXACT_SDF, FIELD_CLASS_DTYPE, IMPLICIT_FIELD, TARGET_TYPE_TO_FIELD_CLASS,
+    TARGET_TYPE_WEIGHT, UNKNOWN_DISTANCE_FIELD, classify_target_type, field_classification_summary,
+    infer_field_classes,
+)
 from .mesh import TriangleMesh, sample_surface, signed_distance_from_occupancy, voxelize_mesh
 from .raster import Heightfield
 
-TARGET_WEIGHT = {
-    "exact_sdf": 1.0,
-    "approx_heightfield": 1.0,
-    "voxel_sdf": 0.8,
-    "vertical_residual": 0.0,
-    "unsigned_distance": 0.0,
-    "occupancy": 0.0,
-    "missing": 0.0,
-}
+# Kept as a module-level mapping for backwards compatibility with existing
+# callers; values now live in field_types.TARGET_TYPE_WEIGHT.
+TARGET_WEIGHT = dict(TARGET_TYPE_WEIGHT)
 
 
 @dataclass
@@ -52,6 +51,29 @@ class SampleSet:
     normal_weight: np.ndarray     # (N,) float32 > 0 when normals are measurable
     normals: np.ndarray           # (N, 3) float32 unit normals (outward), zeros when unknown
     metadata: dict[str, Any] = field(default_factory=dict)
+    field_class: np.ndarray | None = None  # (N,) canonical field classification (derived if omitted)
+
+    def __post_init__(self) -> None:
+        n = int(np.asarray(self.points).shape[0])
+        if self.field_class is None:
+            self.field_class = infer_field_classes(self.target_type)
+        else:
+            fc = np.asarray(self.field_class, dtype=FIELD_CLASS_DTYPE)
+            if fc.shape[0] != n:
+                raise ValueError(f"field_class length {fc.shape[0]} != sample count {n}")
+            self.field_class = fc
+
+    def field_classification(self) -> dict[str, Any]:
+        """Summary of canonical field classes present in this sample set."""
+        meta = self.metadata.get("field_classification") if isinstance(self.metadata, dict) else None
+        summary = field_classification_summary(self.field_class, self.target_type)
+        if isinstance(meta, dict):
+            # preserve explicit generator notes alongside the computed counts
+            merged = dict(meta)
+            merged.update(summary)
+            merged.setdefault("class_counts", summary["class_counts"])
+            return merged
+        return summary
 
     def __len__(self) -> int:
         return int(self.points.shape[0])
@@ -67,7 +89,7 @@ class SampleSet:
             self.points[mask], self.targets[mask], self.target_type[mask],
             self.confidence[mask], self.provenance[mask], self.region[mask], self.split[mask],
             self.eikonal_weight[mask], self.normal_weight[mask], self.normals[mask],
-            dict(self.metadata),
+            dict(self.metadata), self.field_class[mask],
         )
 
     def save(self, path: str | Path, metadata: dict[str, Any] | None = None) -> Path:
@@ -83,6 +105,7 @@ class SampleSet:
             split=self.split.astype("U16"), eikonal_weight=self.eikonal_weight.astype(np.float32),
             normal_weight=self.normal_weight.astype(np.float32), normals=self.normals.astype(np.float32),
             metadata_json=np.array(json.dumps(meta)),
+            field_class=np.asarray(self.field_class, dtype=FIELD_CLASS_DTYPE),
         )
         return p
 
@@ -98,6 +121,7 @@ class SampleSet:
             normal_weight=d["normal_weight"].astype(np.float32),
             normals=d["normals"].astype(np.float32) if "normals" in d.files else np.zeros((len(d["points"]), 3)),
             metadata=meta,
+            field_class=d["field_class"].astype(str) if "field_class" in d.files else None,
         )
 
     @staticmethod
@@ -116,6 +140,7 @@ class SampleSet:
             np.concatenate([s.normal_weight for s in sets], axis=0),
             np.concatenate([s.normals for s in sets], axis=0),
             dict(sets[0].metadata),
+            np.concatenate([s.field_class for s in sets], axis=0),
         )
 
 
@@ -350,6 +375,13 @@ def heightfield_ground_truth(
             "epsg": hf.epsg,
             "provenance": "observed heightfield samples; approx_heightfield target is DERIVED",
             "unknown_note": "Underground geometry beyond the terrain surface is not observed; samples only encode the heightfield solid below the surface.",
+            "field_classification": {
+                "dominant_field_class": APPROXIMATE_SDF,
+                "is_exact_sdf": False,
+                "formula": "(y - h(x,z)) / sqrt(1 + |grad h|^2)",
+                "note": "Slope-scaled heightfield approximate SDF: exact only for a planar slope; approximate for curved terrain. Not an exact Euclidean distance and not evidence about caves or overhangs.",
+                "approximation_error_estimate": None,
+            },
         },
     )
     s.metadata["counts"] = {
@@ -559,6 +591,12 @@ def mesh_ground_truth(
             "voxel_size_m": h, "voxel_dims": list(dims),
             "sign_convention": "negative inside the closed mesh, positive outside",
             "note": "Volumetric mesh source. Volume samples use a voxel SDF field (approximate distance, reliable sign).",
+            "field_classification": {
+                "dominant_field_class": APPROXIMATE_SDF,
+                "is_exact_sdf": False,
+                "class_counts": {"EXACT_SDF": int(n_surface), "APPROXIMATE_SDF": int(n - n_surface)},
+                "note": "Mesh surface samples carry exact zero targets and measured normals; volume samples use an approximate voxel SDF field.",
+            },
         },
     )
     return s, field_data

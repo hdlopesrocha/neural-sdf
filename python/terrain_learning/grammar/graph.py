@@ -342,6 +342,88 @@ class SdfGraph:
             "eval_cost_estimate": float(cost),
         }
 
+    def field_classification(self, library=None) -> dict[str, Any]:
+        """Propagate an explicit mathematical field class through the DAG.
+
+        Exact primitives stay EXACT_SDF under rigid/uniform-scale transforms;
+        approximate primitives/terrain fields and smooth/blended or CSG
+        combinations are APPROXIMATE_SDF (hard min/max of exact SDFs is not an
+        exact Euclidean distance around creases); implicit/unknown nodes
+        degrade the result accordingly.
+        """
+        from ..datasets.field_types import (
+            APPROXIMATE_SDF, EXACT_SDF, IMPLICIT_FIELD, PRIMITIVE_FIELD_CLASS,
+            UNKNOWN_DISTANCE_FIELD, field_classification_summary,
+        )
+        exact = {EXACT_SDF}
+        approx = {APPROXIMATE_SDF}
+        implicit = {IMPLICIT_FIELD}
+        unknown = {UNKNOWN_DISTANCE_FIELD}
+        classes: list[str] = [UNKNOWN_DISTANCE_FIELD] * len(self.nodes)
+        for node in self.nodes:
+            if node.kind in ("primitive", "operator") and node.op in ALL_SPECS:
+                if node.kind == "primitive":
+                    cls = PRIMITIVE_FIELD_CLASS.get(node.op, APPROXIMATE_SDF)
+                    if node.op == "plane":
+                        n = np.asarray(node.params.get("n", [0, 1, 0]), dtype=np.float64)
+                        if abs(float(np.linalg.norm(n)) - 1.0) > 1e-6:
+                            # non-unit normal scales the signed scalar, preserving
+                            # the zero set but not the distance magnitude
+                            cls = APPROXIMATE_SDF
+                    classes[node.id] = cls
+                else:
+                    child = [classes[i] for i in node.inputs]
+                    if node.op in ("rotation", "transform", "scaling") and len(child) == 1:
+                        c = child[0]
+                        # uniform positive scaling/rotation of an exact SDF remains exact
+                        if c == EXACT_SDF:
+                            if node.op == "scaling":
+                                sc = np.asarray(node.params.get("scale", [1, 1, 1]), dtype=np.float64).reshape(-1)
+                                if sc.size == 1:
+                                    sc = np.repeat(sc, 3)
+                                if not np.all(np.isfinite(sc)) or np.any(sc <= 0) or not np.allclose(sc, sc[0]):
+                                    c = APPROXIMATE_SDF
+                            elif node.op == "transform":
+                                sc = np.asarray(node.params.get("scale", [1, 1, 1]), dtype=np.float64).reshape(-1)
+                                if sc.size == 1:
+                                    sc = np.repeat(sc, 3)
+                                if not np.all(np.isfinite(sc)) or np.any(sc <= 0) or not np.allclose(sc, sc[0]):
+                                    c = APPROXIMATE_SDF
+                        classes[node.id] = c
+                    elif node.op == "bounded_deformation":
+                        classes[node.id] = APPROXIMATE_SDF if child and child[0] != UNKNOWN_DISTANCE_FIELD else UNKNOWN_DISTANCE_FIELD
+                    else:
+                        # CSG / smooth blending / repeat: distance profile is an
+                        # approximation of the exact Euclidean distance near
+                        # creases/blends/replicated boundaries.
+                        if any(c == UNKNOWN_DISTANCE_FIELD for c in child):
+                            classes[node.id] = UNKNOWN_DISTANCE_FIELD
+                        elif any(c == IMPLICIT_FIELD for c in child):
+                            classes[node.id] = IMPLICIT_FIELD
+                        elif node.op in ("union", "intersection", "subtraction") and all(c == EXACT_SDF for c in child):
+                            classes[node.id] = APPROXIMATE_SDF
+                        else:
+                            classes[node.id] = APPROXIMATE_SDF
+            elif node.kind == "macro":
+                if library is not None and node.op in library.items:
+                    expanded = library.instantiate(node) if hasattr(library, "instantiate") else None
+                    classes[node.id] = APPROXIMATE_SDF
+                else:
+                    classes[node.id] = APPROXIMATE_SDF
+            else:
+                classes[node.id] = UNKNOWN_DISTANCE_FIELD
+        root_cls = classes[self.root] if classes and 0 <= self.root < len(classes) else UNKNOWN_DISTANCE_FIELD
+        per_op: dict[str, str] = {}
+        for n in self.nodes:
+            per_op[n.op] = classes[n.id]
+        return {
+            "dominant_field_class": root_cls,
+            "is_exact_sdf": bool(root_cls == EXACT_SDF),
+            "node_classes": per_op,
+            "note": ("Exact SDF classification is claimed only for exact primitives under rigid/uniform-scale "
+                     "transforms; CSG, smooth blending, terrain primitives and learned fields are approximate."),
+        }
+
     def infer_lipschitz(self, library=None) -> tuple[float, list[float]]:
         bounds = [0.0] * len(self.nodes)
         for node in self.nodes:

@@ -20,6 +20,7 @@ class Batch:
     normal_weight: np.ndarray
     normals: np.ndarray
     indices: np.ndarray
+    field_class: np.ndarray | None = None
 
 
 def _normalize(w: np.ndarray) -> np.ndarray:
@@ -144,4 +145,5 @@ class Sampler:
             normal_weight=s.normal_weight[idx].astype(np.float64),
             normals=s.normals[idx].astype(np.float64),
             indices=idx,
+            field_class=np.asarray(s.field_class[idx], dtype=str),
         )

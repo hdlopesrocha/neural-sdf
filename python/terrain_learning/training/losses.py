@@ -9,6 +9,7 @@ import numpy as np
 
 from ..autodiff import tensor as T
 from ..autodiff.tensor import Tensor
+from ..datasets.field_types import APPROXIMATE_SDF, EXACT_SDF
 from .sampler import Batch
 
 
@@ -20,6 +21,28 @@ class LossConfig:
     lambda_residual_amp: float = 0.0
     distance_scale: float = 1.0  # divide targets/distances by this before squaring (normalisation)
     huber_delta: float | None = None
+    # Field-aware Eikonal semantics:
+    #   "auto" (default): unit-Eikonal only on EXACT_SDF samples;
+    #       APPROXIMATE_SDF samples get multiplier lambda_eikonal_approx;
+    #       IMPLICIT/UNKNOWN or absent field_class samples get zero unit-Eikonal.
+    #       Legacy batches without field_class fall back to the old behaviour
+    #       (all samples) for backward compatibility.
+    #   "unit": old field-agnostic behaviour (apply to every weighted sample).
+    #   "off": no Eikonal term.
+    eikonal_mode: str = "auto"
+    lambda_eikonal_approx: float = 0.0
+    eikonal_surface_band_m: float | None = None
+    eikonal_adaptive_weight: float = 0.0
+
+    def __post_init__(self) -> None:
+        mode = str(self.eikonal_mode).lower()
+        if mode not in ("auto", "unit", "off"):
+            raise ValueError(f"unknown eikonal_mode: {self.eikonal_mode}")
+        self.eikonal_mode = mode
+        if self.lambda_eikonal_approx < 0 or self.eikonal_adaptive_weight < 0:
+            raise ValueError("Eikonal weights must be non-negative")
+        if self.eikonal_surface_band_m is not None and self.eikonal_surface_band_m <= 0:
+            raise ValueError("eikonal_surface_band_m must be positive")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any] | None) -> "LossConfig":
@@ -31,7 +54,34 @@ class LossConfig:
             lambda_residual_amp=float(d.get("lambda_residual_amp", 0.0)),
             distance_scale=float(d.get("distance_scale", 1.0)),
             huber_delta=d.get("huber_delta"),
+            eikonal_mode=str(d.get("eikonal_mode", "auto")),
+            lambda_eikonal_approx=float(d.get("lambda_eikonal_approx", 0.0)),
+            eikonal_surface_band_m=(None if d.get("eikonal_surface_band_m") is None
+                                    else float(d.get("eikonal_surface_band_m"))),
+            eikonal_adaptive_weight=float(d.get("eikonal_adaptive_weight", 0.0)),
         )
+
+
+def eikonal_field_multipliers(field_class, cfg: LossConfig) -> np.ndarray | None:
+    """Per-sample multiplier for the unit-Eikonal penalty under ``cfg``.
+
+    Returns None when no field-class information is available and the legacy
+    behaviour should be used (only possible in ``auto`` mode).
+    """
+    if field_class is None:
+        return None
+    fc = np.asarray(field_class, dtype=str)
+    mult = np.zeros(fc.shape[0], dtype=np.float64)
+    if cfg.eikonal_mode == "unit":
+        mult[:] = 1.0
+        return mult
+    if cfg.eikonal_mode == "off":
+        return mult
+    # auto: unit gradient is appropriate only for EXACT_SDF targets
+    mult[fc == EXACT_SDF] = 1.0
+    if cfg.lambda_eikonal_approx > 0.0:
+        mult[fc == APPROXIMATE_SDF] = float(cfg.lambda_eikonal_approx)
+    return mult
 
 
 @dataclass
@@ -70,12 +120,35 @@ def compute_losses(model, batch: Batch, cfg: LossConfig, need_grad: bool = True)
         g2 = (grad * grad).sum(axis=1)
         gnorm = T.sqrt(g2 + 1e-12)
         if cfg.lambda_eikonal > 0.0:
-            ew = T.tensor(batch.eikonal_weight, requires_grad=False)
-            ew_sum = T.tensor(max(float(batch.eikonal_weight.sum()), 1e-12), requires_grad=False)
-            eik = (ew * (gnorm - 1.0) ** 2).sum() / ew_sum
-            total = total + eik * float(cfg.lambda_eikonal)
-            values["eikonal"] = float(eik.data)
-            values["grad_norm_mean"] = float((ew * gnorm).sum().data / ew_sum.data)
+            ew_np = np.asarray(batch.eikonal_weight, dtype=np.float64).copy()
+            mult = eikonal_field_multipliers(getattr(batch, "field_class", None), cfg)
+            if mult is not None:
+                ew_np = ew_np * mult
+            if cfg.eikonal_surface_band_m is not None:
+                band = float(cfg.eikonal_surface_band_m)
+                ew_np = ew_np * np.exp(-np.abs(np.asarray(batch.targets, dtype=np.float64)) / band)
+            if cfg.eikonal_adaptive_weight > 0.0:
+                # Detached residual magnitude weight: large errors near the surface
+                # get more gradient-consistency pressure without altering the SDF loss.
+                res = np.abs(np.asarray(d.data, dtype=np.float64) - np.asarray(batch.targets, dtype=np.float64)) / scale
+                ew_np = ew_np * (1.0 + float(cfg.eikonal_adaptive_weight) * np.minimum(res, 1.0))
+            ew_sum_val = float(ew_np.sum())
+            if ew_sum_val > 1e-12:
+                ew = T.tensor(ew_np, requires_grad=False)
+                ew_sum = T.tensor(ew_sum_val, requires_grad=False)
+                eik = (ew * (gnorm - 1.0) ** 2).sum() / ew_sum
+                total = total + eik * float(cfg.lambda_eikonal)
+                values["eikonal"] = float(eik.data)
+                values["grad_norm_mean"] = float((ew * gnorm).sum().data / ew_sum.data)
+                values["eikonal_weight_sum"] = ew_sum_val
+                if mult is not None:
+                    base_ew = np.asarray(batch.eikonal_weight, dtype=np.float64)
+                    exact_mask = np.asarray(batch.field_class, dtype=str) == EXACT_SDF
+                    values["eikonal_exact_weight_fraction"] = float(
+                        base_ew[exact_mask].sum() / max(float(base_ew.sum()), 1e-12))
+            else:
+                values["eikonal"] = 0.0
+                values["eikonal_weight_sum"] = 0.0
         if cfg.lambda_normal > 0.0:
             nw = T.tensor(batch.normal_weight, requires_grad=False)
             nw_sum = T.tensor(max(float(batch.normal_weight.sum()), 1e-12), requires_grad=False)

@@ -73,6 +73,24 @@ bool Model::load(const std::string& path, std::string* error) {
     if (unc.isObject() && unc["value"].isNumber()) {
         uncertaintyValue_ = unc["value"].asFloat();
     }
+    fieldClass_ = "UNKNOWN_DISTANCE_FIELD";
+    isExactSdf_ = false;
+    distanceValidity_ = Json::object();
+    const Json& fcls = m["field_classification"];
+    if (fcls.isObject()) {
+        const std::string fc = fcls["dominant_field_class"].asString("");
+        if (!fc.empty()) fieldClass_ = fc;
+        if (fcls["is_exact_sdf"].isBool()) isExactSdf_ = fcls["is_exact_sdf"].asBool(false);
+    }
+    const Json& dv = m["distance_validity"];
+    if (dv.isObject()) {
+        distanceValidity_ = dv;
+        if (!fcls.isObject()) {
+            const std::string fc = dv["field_class"].asString("");
+            if (!fc.empty()) fieldClass_ = fc;
+            if (dv["is_exact_sdf"].isBool()) isExactSdf_ = dv["is_exact_sdf"].asBool(false);
+        }
+    }
     loaded_ = true;
     return true;
 }

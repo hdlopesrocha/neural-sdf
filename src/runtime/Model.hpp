@@ -49,6 +49,13 @@ public:
     float empiricalUncertainty() const { return uncertaintyValue_; }
     const Json& uncertaintyMetadata() const { return file_.manifest["uncertainty"]; }
 
+    // Explicit mathematical field classification and distance-validity metadata.
+    // Separate from the Lipschitz upper bound: a Lipschitz bound does not prove
+    // that a field is an exact Euclidean SDF.
+    const std::string& fieldClass() const { return fieldClass_; }
+    bool isExactSdf() const { return isExactSdf_; }
+    const Json& distanceValidity() const { return distanceValidity_; }
+
     // Returns the LoD level index to use at a camera distance with the given
     // pixel angular size (radians) and target projected error (pixels).
     // Falls back to level 0 when no LoD metadata is present.
@@ -72,6 +79,9 @@ private:
     bool lipschitzGuaranteed_ = false;
     float lipschitzValue_ = 1.0f;
     float uncertaintyValue_ = 0.0f;  // NaN when absent
+    std::string fieldClass_ = "UNKNOWN_DISTANCE_FIELD";
+    bool isExactSdf_ = false;
+    Json distanceValidity_{};
 };
 
 }  // namespace tsl

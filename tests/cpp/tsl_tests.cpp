@@ -163,6 +163,9 @@ void testTslmAndParity(const Json& fixtures) {
     check(neural.load(fixturePath("tiny_neural.tslm"), &err), "load tiny_neural.tslm: " + err);
     check(neural.kind() == "neural_mlp" && neural.hasNeural() && !neural.hasGraph(), "neural model kind/flags");
     check(neural.validatedLipschitz(), "neural model carries a validated Lipschitz bound");
+    check(neural.fieldClass() == "APPROXIMATE_SDF", "neural manifest carries explicit approximate field classification");
+    check(!neural.isExactSdf(), "learned neural field is not claimed as exact SDF");
+    check(neural.distanceValidity().isObject(), "distance validity metadata parsed separately from Lipschitz bound");
     auto pts = pointsFromJson(fixtures["neural"]["points"]);
     std::vector<float> vals(pts.size());
     neural.evalBatch(pts.data(), pts.size(), vals.data());

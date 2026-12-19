@@ -23,7 +23,7 @@ from ..grammar.evaluate import eval_graph_dict
 from ..logging_util import get_logger
 from ..models.neural_sdf import NeuralSdf, merge_neural_config
 from ..topology.metrics import topology_of_field
-from ..training.losses import LossConfig
+from ..training.losses import LossConfig, compute_losses
 from ..training.metrics import (
     eval_model, evaluate_heightfield_field, evaluate_samples, extract_surface_height,
     finite_difference_gradient,
@@ -84,7 +84,11 @@ def train_student(teacher, student_cfg: dict[str, Any], train, val,
     teacher_vals = eval_model(teacher, probes).astype(np.float64)
 
     lc = LossConfig(lambda_sdf=float(cfg["lambda_sdf"]), lambda_eikonal=float(cfg["lambda_eikonal"]),
-                    lambda_normal=float(cfg["lambda_normal"]), distance_scale=float(cfg["distance_scale"]))
+                    lambda_normal=float(cfg["lambda_normal"]), distance_scale=float(cfg["distance_scale"]),
+                    eikonal_mode=str(cfg.get("eikonal_mode", "auto")),
+                    lambda_eikonal_approx=float(cfg.get("lambda_eikonal_approx", 0.0)),
+                    eikonal_surface_band_m=cfg.get("eikonal_surface_band_m"),
+                    eikonal_adaptive_weight=float(cfg.get("eikonal_adaptive_weight", 0.0)))
     opt = Adam(student.parameters(), lr=float(cfg["lr"]), weight_decay=1e-4, clip_norm=20.0)
     sampler = Sampler(train, strategy="mixed", seed=int(cfg["seed"]) + 3)
     scale = max(float(cfg["distance_scale"]), 1e-9)
@@ -98,27 +102,15 @@ def train_student(teacher, student_cfg: dict[str, Any], train, val,
         frac = step / max(steps - 1, 1)
         lr_now = float(cfg["lr"]) * (float(cfg["lr_final_factor"]) + (1 - float(cfg["lr_final_factor"])) * 0.5 * (1 + math.cos(math.pi * frac)))
         batch = sampler.draw(int(cfg["batch_size"]))
-        d, grad = student.forward(batch.points, need_grad=True)
-        w = T.tensor(batch.weights, requires_grad=False)
-        wsum = T.tensor(max(float(batch.weights.sum()), 1e-12), requires_grad=False)
-        tgt = T.tensor(batch.targets, requires_grad=False)
-        diff = (d - tgt) / scale
-        loss = (w * diff * diff).sum() / wsum
-        g2 = (grad * grad).sum(axis=1)
-        gn = T.sqrt(g2 + 1e-12)
-        ew = T.tensor(batch.eikonal_weight, requires_grad=False)
-        ew_sum = T.tensor(max(float(batch.eikonal_weight.sum()), 1e-12), requires_grad=False)
-        loss = loss + ((ew * (gn - 1.0) ** 2).sum() / ew_sum) * float(cfg["lambda_eikonal"])
-        nw = T.tensor(batch.normal_weight, requires_grad=False)
-        nw_sum = T.tensor(max(float(batch.normal_weight.sum()), 1e-12), requires_grad=False)
-        if float(batch.normal_weight.sum()) > 1e-9:
-            nrm = T.tensor(batch.normals, requires_grad=False)
-            cos = T.clip((grad * nrm).sum(axis=1) / T.sqrt(g2 + 1e-12), -1.0, 1.0)
-            loss = loss + ((nw * (1.0 - cos)).sum() / nw_sum) * float(cfg["lambda_normal"])
+        # Shared field-aware loss implementation (SDF + Eikonal + normal).
+        breakdown = compute_losses(student, batch, lc, need_grad=True)
+        loss = breakdown.total
+        dloss_value = 0.0
         if lt > 0:
             dp, _ = student.forward(probes, need_grad=False)
             dloss = ((dp - tgt_probe) ** 2).mean() / (scale * scale)
             loss = loss + dloss * lt
+            dloss_value = float(dloss.data)
         loss.backward()
         opt.lr = lr_now
         opt.step(lr_now)
@@ -129,7 +121,9 @@ def train_student(teacher, student_cfg: dict[str, Any], train, val,
             if metric < best["metric"]:
                 best = {"metric": metric, "params": {k: v.copy() for k, v in student.param_state().items()}, "step": step}
             history.append({"step": step, "loss": float(loss.data), "val_weighted_mae_m": metric,
-                            "teacher_distill_loss": float(dloss.data) if lt > 0 else 0.0})
+                            "teacher_distill_loss": dloss_value,
+                            "sdf": breakdown.values.get("sdf"),
+                            "eikonal": breakdown.values.get("eikonal")})
             log.info("  student step %d/%d loss=%.4g val_wmae=%.2f m", step, steps, float(loss.data), metric)
     if best["params"] is not None:
         student.load_param_state(best["params"])

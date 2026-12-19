@@ -120,12 +120,16 @@ def run_active_arm(
 
 def _merge_batches(a, b):
     from .sampler import Batch
-    n = 2
+    fc_a = getattr(a, "field_class", None)
+    fc_b = getattr(b, "field_class", None)
+    fc = None
+    if fc_a is not None and fc_b is not None:
+        fc = np.concatenate([np.asarray(fc_a, dtype=str), np.asarray(fc_b, dtype=str)], axis=0)
     return Batch(
         np.concatenate([a.points, b.points], axis=0), np.concatenate([a.targets, b.targets]),
         np.concatenate([a.weights, b.weights]), np.concatenate([a.eikonal_weight, b.eikonal_weight]),
         np.concatenate([a.normal_weight, b.normal_weight]), np.concatenate([a.normals, b.normals], axis=0),
-        np.concatenate([a.indices, b.indices]),
+        np.concatenate([a.indices, b.indices]), field_class=fc,
     )
 
 

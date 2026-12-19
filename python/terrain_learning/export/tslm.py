@@ -25,6 +25,8 @@ from typing import Any
 
 import numpy as np
 
+from ..datasets.field_types import APPROXIMATE_SDF, model_distance_validity_metadata
+
 MAGIC = b"TSLM"
 FORMAT_VERSION = 1
 FILE_HEADER = struct.Struct("<4sIIIQ")  # 24 bytes
@@ -321,6 +323,14 @@ def build_neural_manifest(model, model_id: str, extra: dict[str, Any] | None = N
         },
         "error_metadata": {"validated_error_bound_m": None,
                            "note": "no proven global error bound is claimed for learned fields"},
+        "field_classification": {
+            "dominant_field_class": APPROXIMATE_SDF,
+            "is_exact_sdf": False,
+            "output_field": "learned signed-distance approximation",
+            "note": "Learned neural fields approximate signed distance; they are not exact Euclidean SDFs.",
+        },
+        "distance_validity": model_distance_validity_metadata(
+            "neural_mlp", (extra or {}).get("validation_metrics")),
         "lod_levels": [],
         "checksums": {},
     }
@@ -368,6 +378,10 @@ def export_symbolic_model(model, path: str | Path, model_id: str, extra: dict[st
         "uncertainty": {"type": "empirical", "value": None, "guaranteed_error_bound": False,
                         "note": "no empirical uncertainty stored"},
         "error_metadata": {"validated_error_bound_m": None},
+        "field_classification": g.field_classification(),
+        "distance_validity": model_distance_validity_metadata(
+            "symbolic_graph", (extra or {}).get("validation_metrics"),
+            bound_validation_method="graph_operator_bound_unvalidated"),
         "lod_levels": [],
         "macro_refs": list(getattr(model, "macro_refs", [])),
         "checksums": {},
@@ -411,6 +425,10 @@ def export_hybrid_model(model, path: str | Path, model_id: str, extra: dict[str,
         "uncertainty": {"type": "empirical", "value": None, "guaranteed_error_bound": False,
                         "note": "empirical uncertainty is not a guaranteed error bound"},
         "error_metadata": {"validated_error_bound_m": None},
+        "field_classification": g.field_classification(),
+        "distance_validity": model_distance_validity_metadata(
+            "hybrid", (extra or {}).get("validation_metrics"),
+            bound_validation_method="mixed_bound_unvalidated"),
         "lod_levels": [],
         "macro_refs": list(getattr(base, "macro_refs", [])),
         "checksums": {},

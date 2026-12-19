@@ -252,7 +252,12 @@ class TestDatasets(unittest.TestCase):
         samples, field = simulated_cave_ground_truth(seed=0, n_surface=400, n_near=200, n_uniform=100,
                                                      n_interior=80, n_exterior=80)
         self.assertTrue(np.all(samples.provenance == "simulated"))
-        self.assertTrue(np.all(samples.target_type == "exact_sdf"))
+        # Simulated cave targets come from approximate ellipsoid/tapered-capsule
+        # primitives and must not be labelled exact_sdf.
+        self.assertTrue(np.all(samples.target_type == "approx_sdf"))
+        self.assertTrue(np.all(samples.field_class == "APPROXIMATE_SDF"))
+        self.assertEqual(samples.metadata["field_classification"]["dominant_field_class"], "APPROXIMATE_SDF")
+        self.assertFalse(samples.metadata["field_classification"]["is_exact_sdf"])
         self.assertEqual(samples.metadata["provenance"], "simulated")
         self.assertTrue(field["occupancy"].any())
         self.assertTrue(field["occupancy"].any())
