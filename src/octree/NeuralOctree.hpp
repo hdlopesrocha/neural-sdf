@@ -70,6 +70,8 @@ struct DedupStats {
     int rejectedInteriorMismatch = 0;
     int uniqueRepresentations = 0;
     double maxMergedInteriorDifference = 0.0;
+    int buckets = 0;
+    int bucketLookups = 0;
 };
 
 class NeuralOctree {

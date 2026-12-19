@@ -524,6 +524,8 @@ void testNeuralOctreeAndBridge() {
     t.nodes()[1].flags = 0; t.nodes()[2].flags = 0;
     DedupStats ds2 = t.deduplicateRepresentations(flatField, 1e-5f, 1e-3f);
     check(ds2.merged == 1 && ds2.uniqueRepresentations == 1, "dedup merges truly identical leaves");
+    check(ds.buckets >= 1 && ds2.buckets >= 1, "dedup uses bucketed candidate index");
+    check(ds2.bucketLookups >= 1, "dedup performs bucket lookup for candidates");
     check((t.nodes()[2].flags & 2u) != 0 && t.nodes()[2].repRef == t.nodes()[1].repRef, "merged leaf shares representation reference");
 
     // ---- engine bridge ----

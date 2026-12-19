@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
 #include <fstream>
 #include <map>
 #include <set>
+#include <unordered_map>
 
 #include "src/core/Json.hpp"
 #include "src/core/Sha256.hpp"
@@ -228,6 +230,18 @@ DedupStats NeuralOctree::deduplicateRepresentations(const std::function<float(co
     };
     std::vector<RepEntry> reps;
     std::set<int> alreadyShared;
+    // Bucketed candidate lookup: hash the quantised corner vector; full
+    // geometric verification decides merges (hash only proposes candidates).
+    std::unordered_map<std::string, std::vector<size_t>> buckets;
+    const float bucketStep = std::max(cornerTolerance * 4.0f, 1e-9f);
+    auto bucketKey = [&](const float corners[8]) {
+        std::string key(sizeof(int64_t) * 8, '\0');
+        for (int c = 0; c < 8; ++c) {
+            const int64_t q = static_cast<int64_t>(std::llround(corners[c] / bucketStep));
+            std::memcpy(&key[static_cast<size_t>(c) * sizeof(int64_t)], &q, sizeof(q));
+        }
+        return key;
+    };
     for (auto& node : nodes_) {
         if (!node.leaf()) continue;
         if (node.flags & 2u) continue;  // already shared
@@ -271,7 +285,12 @@ DedupStats NeuralOctree::deduplicateRepresentations(const std::function<float(co
         }
         bool cornersMatch = false;
         int matchRep = -1;
-        for (int r = 0; r < static_cast<int>(reps.size()); ++r) {
+        const std::string bucketKeyValue = bucketKey(node.corners);
+        auto bit = buckets.find(bucketKeyValue);
+        static const std::vector<size_t> kEmptyBucket;
+        const std::vector<size_t>& candidates = (bit == buckets.end()) ? kEmptyBucket : bit->second;
+        for (size_t r : candidates) {
+            ++stats.bucketLookups;
             bool cm = true;
             for (int c = 0; c < 8; ++c) {
                 if (std::fabs(reps[r].corners[c] - node.corners[c]) > cornerTolerance) { cm = false; break; }
@@ -315,10 +334,12 @@ DedupStats NeuralOctree::deduplicateRepresentations(const std::function<float(co
             e.signature = std::move(sig);
             e.occupancy = std::move(occ);
             reps.push_back(std::move(e));
+            buckets[bucketKeyValue].push_back(static_cast<size_t>(newRef));
             node.repRef = newRef;
         }
     }
     stats.uniqueRepresentations = static_cast<int>(reps.size());
+    stats.buckets = static_cast<int>(buckets.size());
     return stats;
 }
 

@@ -119,6 +119,7 @@ class NeuralOctree:
         self.lipschitz = 1.0
         self.dedup_stats: dict[str, Any] = {}
         self.build_stats: dict[str, Any] = {}
+        self.shared_instances: list[dict[str, Any]] = []
 
     # ---- construction ----------------------------------------------------
     @staticmethod
@@ -347,15 +348,121 @@ class NeuralOctree:
         return self
 
     # ---- safe deduplication ---------------------------------------------
-    def _interior_signature(self, node: OctreeNode, field) -> tuple[np.ndarray, np.ndarray]:
-        S = 4
+    @staticmethod
+    def _stencil_points(node: OctreeNode, S: int = 4) -> np.ndarray:
         lin = (np.arange(S) + 0.5) / S
         gx, gy, gz = np.meshgrid(lin, lin, lin, indexing="ij")
         local = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)
-        pts = node.mn + local * node.size
+        return node.mn + local * node.size
+
+    def _canonical_descriptor(self, node: OctreeNode, field) -> dict[str, Any]:
+        """Normalised geometric fingerprint used for candidate bucketing.
+
+        Values are divided by node size (translation and uniform-scale
+        invariant); gradient/curvature statistics, occupancy topology, radial
+        distribution and bounding volume are included.  The descriptor only
+        proposes candidates; full geometric verification decides merges.
+        """
+        S = 4
+        pts = self._stencil_points(node, S)
         vals = np.asarray(field(pts), dtype=np.float64).reshape(S, S, S)
+        size = max(float(node.size), 1e-12)
+        norm_vals = vals / size
         occ = vals < 0.0
-        return vals, occ
+        neg, trans = self._topology_signature(occ)
+        # normalised gradient and curvature proxies from the stencil
+        gy, gx, gz = np.gradient(norm_vals)
+        gnorm = np.sqrt(gx * gx + gy * gy + gz * gz)
+        lap = (np.gradient(gx, axis=0) + np.gradient(gy, axis=1) + np.gradient(gz, axis=2))
+        # radial distribution of normalised |D| (rotation-invariant)
+        grid = np.meshgrid(*[(np.arange(S) + 0.5) / S - 0.5] * 3, indexing="ij")
+        radius = np.sqrt(grid[0] ** 2 + grid[1] ** 2 + grid[2] ** 2).reshape(-1)
+        absn = np.abs(norm_vals).reshape(-1)
+        order = np.argsort(radius)
+        radial = absn[order]
+        bins = np.array_split(radial, 4)
+        radial_stats = np.array([float(np.mean(b)) if b.size else 0.0 for b in bins] +
+                                [float(np.mean(gnorm)), float(np.std(gnorm)),
+                                 float(np.mean(np.abs(lap))), float(np.mean(occ))], dtype=np.float64)
+        vector = np.concatenate([norm_vals.reshape(-1), radial_stats,
+                                 np.array([float(neg), float(trans), float(size)], dtype=np.float64)])
+        return {"vals": vals, "norm_vals": norm_vals, "occ": occ, "topo": (neg, trans),
+                "radial": radial_stats, "grad_norm": gnorm, "curvature": lap,
+                "points": pts, "size": size, "vector": vector}
+
+    @staticmethod
+    def _rotation_group() -> list[np.ndarray]:
+        """24 orientation-preserving cubic rotations (signed permutations)."""
+        mats = []
+        import itertools
+        for perm in itertools.permutations(range(3)):
+            for signs in itertools.product((-1, 1), repeat=3):
+                P = np.zeros((3, 3), dtype=np.float64)
+                for i, (j, sgn) in enumerate(zip(perm, signs)):
+                    P[i, j] = float(sgn)
+                if round(float(np.linalg.det(P))) == 1:
+                    mats.append(P)
+        return mats
+
+    def _verify_candidate(self, node: OctreeNode, rep: dict[str, Any], field,
+                          corner_tolerance: float, interior_tolerance: float,
+                          allow_rotation: bool) -> tuple[bool, float, np.ndarray | None]:
+        """Full geometric verification of a candidate bucket match.
+
+        Supports exact translation/scale-normalised geometry and (optionally)
+        cubic rotation equivalence.  Returns (matched, max_abs_diff, rotation).
+        """
+        size_a = max(float(node.size), 1e-12)
+        size_b = max(float(rep["size"]), 1e-12)
+        if abs(size_a - size_b) / max(size_a, size_b) > 1e-9:
+            # scale equivalence: compare fields in physical metres on stencil
+            # points of node evaluated against rep stencil in its own frame
+            pass
+        # corner values normalised by size (translation + uniform-scale invariant)
+        corners_a = node.corners / size_a
+        corners_b = rep["corners_norm"]
+        if float(np.max(np.abs(corners_a - corners_b))) > corner_tolerance / max(size_a, size_b):
+            if not allow_rotation:
+                return False, float("inf"), None
+        # interior values normalised by size (physical tolerance mapped to norm units)
+        tol_norm = interior_tolerance / max(size_a, size_b) if interior_tolerance > 0 else 0.0
+        diff_direct = float(np.max(np.abs(node_vals_norm := self._eval_stencil_norm(node, field) -
+                                       rep["norm_vals"])))
+        if rep["topo"] == self._topology_signature((self._eval_stencil(node, field) < 0.0)):
+            if diff_direct <= tol_norm:
+                return True, diff_direct * max(size_a, size_b), np.eye(3)
+        if not allow_rotation:
+            return False, diff_direct * max(size_a, size_b), None
+        # try cubic rotations: rotate query stencil points about node centre and
+        # compare against rep stencil points about rep centre (normalised field)
+        S = 4
+        lin = (np.arange(S) + 0.5) / S - 0.5
+        gx, gy, gz = np.meshgrid(lin, lin, lin, indexing="ij")
+        local = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)  # in [-0.5, 0.5]
+        center_a = node.mn + 0.5 * node.size
+        center_b = rep["center"]
+        # sample rep field on its local stencil in rep coordinates (world field)
+        rep_pts = rep["center"] + local * rep["size"]
+        rep_norm = np.asarray(field(rep_pts), dtype=np.float64).reshape(-1) / size_b
+        best_diff = float("inf")
+        best_R = None
+        for R in self._rotation_group():
+            # node local point -> world; rotate normalized local offset by R
+            world = center_a + (local @ R.T) * node.size
+            vals = np.asarray(field(world), dtype=np.float64).reshape(-1) / size_a
+            d = float(np.max(np.abs(vals - rep_norm)))
+            if d < best_diff:
+                best_diff = d
+                best_R = R
+        if best_diff <= tol_norm:
+            return True, best_diff * max(size_a, size_b), best_R
+        return False, min(diff_direct, best_diff) * max(size_a, size_b), None
+
+    def _eval_stencil(self, node: OctreeNode, field, S: int = 4) -> np.ndarray:
+        return np.asarray(field(self._stencil_points(node, S)), dtype=np.float64).reshape(S, S, S)
+
+    def _eval_stencil_norm(self, node: OctreeNode, field, S: int = 4) -> np.ndarray:
+        return self._eval_stencil(node, field, S) / max(float(node.size), 1e-12)
 
     @staticmethod
     def _topology_signature(occ: np.ndarray) -> tuple[int, int]:
@@ -367,41 +474,145 @@ class NeuralOctree:
         return neg, trans
 
     def deduplicate(self, field: Callable[[np.ndarray], np.ndarray], corner_tolerance: float = 1e-4,
-                    interior_tolerance: float = 1e-3) -> dict[str, Any]:
+                    interior_tolerance: float = 1e-3, *, descriptor_mode: str = "corner",
+                    allow_rotation: bool = False, bucket_tolerance: float | None = None) -> dict[str, Any]:
+        """Deduplicate leaf representations with bucketed candidate lookup.
+
+        ``descriptor_mode="corner"`` (default, backward compatible) buckets by
+        quantised corner samples and verifies interior stencil values/topology.
+        ``descriptor_mode="canonical"`` uses translation/scale-normalised
+        geometric descriptors (and optional cubic rotation verification).
+        Hash buckets only propose candidates; full geometric verification
+        decides merges.  No dataclass field or TSLO record is broken: shared
+        instances are recorded in the TSLO header metadata.
+        """
+        if descriptor_mode not in ("corner", "canonical"):
+            raise ValueError(f"unknown descriptor_mode: {descriptor_mode}")
         reps: list[dict[str, Any]] = []
-        candidates = merged = rejected_interior = 0
+        buckets: dict[tuple, list[int]] = {}
+        self.shared_instances = []
+        candidates = merged = rejected_interior = bucket_lookups = bucket_false = 0
         max_diff_merged = 0.0
-        for node in self.nodes:
-            if not node.is_leaf() or (node.flags & 2):
+        max_geom_error = 0.0
+        tol_c = max(float(corner_tolerance), 1e-12)
+        bucket_step = float(bucket_tolerance) if bucket_tolerance is not None else tol_c * 4.0
+        for node_idx, node in enumerate(self.nodes):
+            if not node.is_leaf() or (node.flags & FLAG_SHARED):
                 continue
             candidates += 1
-            sig, occ = self._interior_signature(node, field)
-            topo = self._topology_signature(occ)
+            desc = self._canonical_descriptor(node, field)
+            sig = desc["vals"]
+            topo = desc["topo"]
+            if descriptor_mode == "corner":
+                # compact bucket key on quantised corners (rounded); candidates
+                # still verified on full stencil + topology.
+                qc = np.round(node.corners / max(bucket_step, 1e-12)).astype(np.int64)
+                key = tuple(int(v) for v in qc.tolist())
+            else:
+                # canonical bucket key: sorted normalised corners (invariant to
+                # translation, uniform scale and cubic rotations).  Interior
+                # values / radial statistics are verified afterwards, so small
+                # interior perturbations still share a bucket.
+                step = max(bucket_step, 1e-12)
+                cn = np.sort(node.corners / max(node.size, 1e-12))
+                q = np.round(cn / step).astype(np.int64)
+                key = tuple(int(v) for v in q.tolist())
+            candidate_indices = buckets.get(key, [])
             matched = -1
-            corners_matched = False
-            for rep in reps:
-                if not np.allclose(rep["corners"], node.corners, atol=corner_tolerance, rtol=0.0):
-                    continue
-                corners_matched = True
-                diff = float(np.max(np.abs(sig - rep["sig"])))
-                if diff <= interior_tolerance and topo == rep["topo"]:
-                    matched = rep["ref"]
-                    max_diff_merged = max(max_diff_merged, diff)
-                    break
+            match_diff = 0.0
+            match_rot = None
+            corners_any = False
+            for ri in candidate_indices:
+                bucket_lookups += 1
+                rep = reps[ri]
+                if descriptor_mode == "corner":
+                    # legacy semantics: physical corner values equal + interior
+                    corners_match = bool(np.allclose(rep["corners"], node.corners, atol=corner_tolerance, rtol=0.0))
+                    if not corners_match:
+                        bucket_false += 1
+                        continue
+                    corners_any = True
+                    diff = float(np.max(np.abs(sig - rep["sig"])))
+                    if diff <= interior_tolerance and topo == rep["topo"]:
+                        matched = rep["ref"]
+                        match_diff = diff
+                        break
+                else:
+                    matched_ok, diff, rot = self._verify_candidate(
+                        node, rep, field, corner_tolerance, interior_tolerance, allow_rotation)
+                    if matched_ok:
+                        matched = rep["ref"]
+                        match_diff = diff
+                        match_rot = rot
+                        break
+                    else:
+                        bucket_false += 1
+                        if np.allclose(rep["corners"], node.corners, atol=corner_tolerance, rtol=0.0):
+                            corners_any = True
             if matched >= 0:
                 node.rep_ref = matched
-                node.flags |= 2
+                node.flags |= FLAG_SHARED
                 merged += 1
+                max_diff_merged = max(max_diff_merged, match_diff)
+                max_geom_error = max(max_geom_error, match_diff)
+                rep = reps[matched]
+                R = np.eye(3) if match_rot is None else np.asarray(match_rot, dtype=np.float64)
+                self.shared_instances.append({
+                    "node_index": int(node_idx), "rep_ref": int(matched),
+                    "rep_node": int(rep["node_index"]),
+                    "translation_m": (node.mn + 0.5 * node.size - (rep["center"])).tolist(),
+                    "scale": float(node.size / max(rep["size"], 1e-12)),
+                    "rotation": R.tolist(),
+                    "geometric_error_m": float(match_diff),
+                })
             else:
-                if corners_matched:
+                if corners_any:
                     rejected_interior += 1
-                node.rep_ref = len(reps)
-                reps.append({"ref": len(reps), "corners": node.corners.copy(), "sig": sig, "topo": topo})
+                ref_index = len(reps)
+                node.rep_ref = ref_index
+                rep = {"ref": ref_index, "node_index": int(node_idx), "corners": node.corners.copy(),
+                       "corners_norm": node.corners / max(float(node.size), 1e-12),
+                       "sig": sig, "vals": desc["vals"], "norm_vals": desc["norm_vals"],
+                       "topo": topo, "radial": desc["radial"], "size": float(node.size),
+                       "center": node.mn + 0.5 * node.size}
+                reps.append(rep)
+                buckets.setdefault(key, []).append(ref_index)
         self.dedup_stats = {
-            "candidates": candidates, "merged": merged, "rejected_interior_mismatch": rejected_interior,
-            "unique_representations": len(reps), "max_merged_interior_difference": max_diff_merged,
+            "candidates": candidates, "merged": merged,
+            "rejected_interior_mismatch": rejected_interior,
+            "unique_representations": len(reps),
+            "max_merged_interior_difference": max_diff_merged,
+            "max_merged_geometric_error_m": max_geom_error,
+            "descriptor_mode": descriptor_mode,
+            "allow_rotation": bool(allow_rotation),
+            "lookup": "bucketed",
+            "bucket_count": len(buckets),
+            "bucket_lookups": bucket_lookups,
+            "bucket_false_candidates": bucket_false,
+            "shared_instances": len(self.shared_instances),
+            "sharing_ratio": float(merged / max(candidates, 1)),
         }
         return self.dedup_stats
+
+    def compression_report(self) -> dict[str, Any]:
+        """Holistic deduplication/compression report (no file format changes)."""
+        leaves = self.leaf_count()
+        unique = int(self.dedup_stats.get("unique_representations", leaves))
+        record_bytes = NODE_RECORD.size + 32  # node record + child index array
+        original = leaves * record_bytes
+        compressed_estimate = unique * record_bytes + len(self.shared_instances) * 8 * 12
+        return {
+            "leaf_count": leaves, "unique_representations": unique,
+            "shared_instances": int(self.dedup_stats.get("shared_instances", 0)),
+            "original_representation_estimate_bytes": int(original),
+            "compressed_representation_estimate_bytes": int(compressed_estimate),
+            "estimated_compression_ratio": float(original / max(compressed_estimate, 1)),
+            "geometric_error": float(self.dedup_stats.get("max_merged_geometric_error_m", 0.0)),
+            "interior_error": float(self.dedup_stats.get("max_merged_interior_difference", 0.0)),
+            "dedup_stats": dict(self.dedup_stats),
+            "note": ("TSLO v1 records remain fully backward compatible; the estimate assumes shared leaves "
+                     "store only rep_ref + instance transform; current to_bytes still serializes all leaf corners."),
+        }
 
     # ---- queries ---------------------------------------------------------
     def leaf_count(self) -> int:
@@ -429,6 +640,7 @@ class NeuralOctree:
             "domain_min": [float(v) for v in self.domain_min], "domain_max": [float(v) for v in self.domain_max],
             "dedup": self.dedup_stats,
             "build": self.build_stats,
+            "shared_instances": self.shared_instances,
         }
         header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
         out = bytearray()
@@ -478,6 +690,9 @@ class NeuralOctree:
         tree.domain_max = np.asarray(header["domain_max"], dtype=np.float64)
         tree.representation = header.get("representation", "neural_ref")
         tree.lipschitz = float(header.get("lipschitz", 1.0))
+        tree.dedup_stats = header.get("dedup", {}) or {}
+        tree.build_stats = header.get("build", {}) or {}
+        tree.shared_instances = list(header.get("shared_instances", []))
         for _ in range(n):
             vals = NODE_RECORD.unpack_from(raw, pos)
             pos += NODE_RECORD.size
