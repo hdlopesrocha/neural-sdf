@@ -11,6 +11,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 from ..config import canonical_json
 
 DEFAULT_TRAINING = {
@@ -26,6 +28,18 @@ DEFAULT_SAMPLING = {
     "mixture": {"uniform": 0.35, "surface": 0.25, "error": 0.20, "uncertainty": 0.10, "feature": 0.10},
     "error_power": 2.0,
 }
+DEFAULT_SPATIAL = {
+    "decomposition": "global",   # "global" | "tiled"
+    "tiles": [],                 # optional spatial cells {bounds_min, bounds_max, lod}
+    "lod_allocation": "uniform",  # "uniform" | "feature_weighted" | "spatial"
+}
+DEFAULT_HIERARCHICAL = {
+    "enabled": False,
+    "octree_levels": 0,          # 0..8 local hierarchical levels
+    "local_residuals": [],       # list of {tile, amplitude, enabled}
+}
+DEFAULT_FEATURE_COMPONENTS: list[dict[str, Any]] = []
+DEFAULT_SHARED_COMPONENTS: list[dict[str, Any]] = []
 
 
 def _canonical(obj: Any) -> Any:
@@ -55,6 +69,12 @@ class Genome:
     seed: int = 0
     macro_refs: list[str] = field(default_factory=list)
     mutation_log: list[str] = field(default_factory=list)
+    # Representation-level genome extensions (spatial/hierarchical/shared/feature
+    # components).  Defaults preserve the original global-model behaviour.
+    spatial: dict[str, Any] = field(default_factory=lambda: copy.deepcopy(DEFAULT_SPATIAL))
+    hierarchical: dict[str, Any] = field(default_factory=lambda: copy.deepcopy(DEFAULT_HIERARCHICAL))
+    shared_components: list[dict[str, Any]] = field(default_factory=lambda: copy.deepcopy(DEFAULT_SHARED_COMPONENTS))
+    feature_components: list[dict[str, Any]] = field(default_factory=lambda: copy.deepcopy(DEFAULT_FEATURE_COMPONENTS))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -65,6 +85,10 @@ class Genome:
             "lod": copy.deepcopy(self.lod), "semantic_head": bool(self.semantic_head),
             "seed": int(self.seed), "macro_refs": list(self.macro_refs),
             "mutation_log": list(self.mutation_log),
+            "spatial": copy.deepcopy(self.spatial),
+            "hierarchical": copy.deepcopy(self.hierarchical),
+            "shared_components": copy.deepcopy(self.shared_components),
+            "feature_components": copy.deepcopy(self.feature_components),
         }
 
     @classmethod
@@ -80,6 +104,10 @@ class Genome:
             lod=copy.deepcopy(d.get("lod", {"levels": 3})),
             semantic_head=bool(d.get("semantic_head", False)), seed=int(d.get("seed", 0)),
             macro_refs=list(d.get("macro_refs", [])), mutation_log=list(d.get("mutation_log", [])),
+            spatial=copy.deepcopy(d.get("spatial", DEFAULT_SPATIAL)),
+            hierarchical=copy.deepcopy(d.get("hierarchical", DEFAULT_HIERARCHICAL)),
+            shared_components=copy.deepcopy(d.get("shared_components", DEFAULT_SHARED_COMPONENTS)),
+            feature_components=copy.deepcopy(d.get("feature_components", DEFAULT_FEATURE_COMPONENTS)),
         )
 
     def config_dict(self) -> dict[str, Any]:
@@ -157,4 +185,68 @@ def validate_genome(genome: Genome, limits: dict[str, Any] | None = None) -> lis
     steps = int(genome.training.get("steps", 0))
     if steps <= 0 or steps > 100000:
         problems.append(f"invalid training steps {steps}")
+    # Representation-level fields (backward compatible with old genomes).
+    sp = genome.spatial or {}
+    if not isinstance(sp, dict):
+        problems.append("spatial must be an object")
+    else:
+        if str(sp.get("decomposition", "global")) not in ("global", "tiled"):
+            problems.append(f"invalid spatial decomposition {sp.get('decomposition')}")
+        if str(sp.get("lod_allocation", "uniform")) not in ("uniform", "feature_weighted", "spatial"):
+            problems.append(f"invalid lod_allocation {sp.get('lod_allocation')}")
+        tiles = sp.get("tiles", [])
+        if not isinstance(tiles, list) or len(tiles) > 64:
+            problems.append("spatial.tiles must be a list of at most 64 tiles")
+        else:
+            for tile in tiles:
+                if not isinstance(tile, dict):
+                    problems.append("spatial tile must be an object")
+                    continue
+                lod_val = tile.get("lod", 0)
+                try:
+                    lod_i = int(lod_val)
+                except Exception:
+                    problems.append("spatial tile lod must be an integer")
+                    continue
+                if not (0 <= lod_i <= 8):
+                    problems.append(f"spatial tile lod {lod_i} outside [0, 8]")
+                for key in ("bounds_min", "bounds_max"):
+                    if key in tile:
+                        arr = np.asarray(tile[key], dtype=np.float64).reshape(-1)
+                        if arr.size != 3 or not np.all(np.isfinite(arr)):
+                            problems.append(f"spatial tile {key} must be a finite 3-vector")
+    hier = genome.hierarchical or {}
+    if not isinstance(hier, dict):
+        problems.append("hierarchical must be an object")
+    else:
+        if not isinstance(hier.get("enabled", False), bool):
+            problems.append("hierarchical.enabled must be bool")
+        try:
+            ol = int(hier.get("octree_levels", 0))
+        except Exception:
+            problems.append("hierarchical.octree_levels must be an integer")
+            ol = 0
+        if not (0 <= ol <= 8):
+            problems.append(f"hierarchical.octree_levels {ol} outside [0, 8]")
+        lr = hier.get("local_residuals", [])
+        if not isinstance(lr, list) or len(lr) > 32:
+            problems.append("hierarchical.local_residuals must be a list of at most 32 entries")
+        else:
+            for item in lr:
+                if not isinstance(item, dict):
+                    problems.append("local residual entry must be an object")
+                    continue
+                amp = float(item.get("amplitude", 0.0))
+                if amp < 0 or amp > 500:
+                    problems.append(f"local residual amplitude {amp} outside [0, 500]")
+    if not isinstance(genome.shared_components, list) or len(genome.shared_components) > 64:
+        problems.append("shared_components must be a list of at most 64 entries")
+    allowed_features = {"ridge", "valley", "cliff", "river", "lake", "cave", "tunnel",
+                        "chamber", "thin_structure", "layer"}
+    if not isinstance(genome.feature_components, list) or len(genome.feature_components) > 32:
+        problems.append("feature_components must be a list of at most 32 entries")
+    else:
+        for item in genome.feature_components:
+            if not isinstance(item, dict) or str(item.get("feature", "")) not in allowed_features:
+                problems.append("feature_components entry requires a known geological feature")
     return problems

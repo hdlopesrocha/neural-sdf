@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -28,6 +29,7 @@ from ..models.hybrid import HybridModel
 from ..models.neural_sdf import NeuralSdf, merge_neural_config
 from ..models.symbolic import SymbolicModel
 from ..topology.metrics import topology_of_field
+from ..export.tslm import eval_tslm
 from ..training.losses import LossConfig
 from ..training.metrics import eval_model, evaluate_samples
 from ..training.sampler import Sampler
@@ -42,6 +44,17 @@ OBJECTIVE_NAMES = [
     "val_mae_m", "topology_violations", "graph_nodes", "serialized_kb",
     "inference_us_per_point", "constraint_violations",
 ]
+
+# Additional objectives supported by the evaluator.  All are minimised (for
+# preservation scores the complement ``geological_feature_error = 1 - score``
+# is used so Pareto dominance and champion selection remain consistent).
+EXTENDED_OBJECTIVE_NAMES = [
+    "volumetric_sdf_error", "normal_angle_deg", "serialized_bytes", "parameter_count",
+    "generalisation_error", "geological_feature_error", "geological_feature_preservation",
+    "gpu_inference_cost", "lod_transition_error", "uncertainty",
+]
+SUPPORTED_OBJECTIVES = list(dict.fromkeys(OBJECTIVE_NAMES + EXTENDED_OBJECTIVE_NAMES))
+CALLBACK_OBJECTIVES = ("gpu_inference_cost", "lod_transition_error", "uncertainty")
 
 DEFAULT_LIMITS = {"max_graph_nodes": 48, "max_graph_parameters": 350}
 
@@ -69,6 +82,16 @@ class EvolutionEngine:
         self.elitism = int(config.get("elitism", 1))
         self.seed = int(config.get("seed", 0))
         self.objectives = list(config.get("objectives", OBJECTIVE_NAMES))
+        unknown = [o for o in self.objectives if o not in SUPPORTED_OBJECTIVES]
+        if unknown:
+            raise ValueError(f"unsupported objective(s): {unknown}; supported: {SUPPORTED_OBJECTIVES}")
+        self.progressive = dict(config.get("progressive", {"enabled": False}))
+        self.progressive_stats = {"screen": 0, "medium": 0, "full": 0}
+        self.extra_objective_measure = None  # optional callable(model, genome, metrics) -> dict
+        self._ref_topology_by_dims: dict[tuple[int, int, int], dict[str, Any]] = {}
+        self._feature_ref = None
+        self._need_feature_objective = any(
+            o in ("geological_feature_error", "geological_feature_preservation") for o in self.objectives)
         self.mutation_rate = float(config.get("mutation_rate", 0.7))
         self.crossover_rate = float(config.get("crossover_rate", 0.3))
         self.topology_dims = tuple(int(v) for v in config.get("topology_dims", [12, 6, 12]))
@@ -131,6 +154,7 @@ class EvolutionEngine:
             "history": self.history,
             "rng_state": self.rng.bit_generator.state,
             "elapsed_seconds": self._elapsed,
+            "progressive_stats": self.progressive_stats,
             "saved_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         write_json(gdir / "state.json", state)
@@ -162,9 +186,122 @@ class EvolutionEngine:
         self.rng = np.random.default_rng()
         self.rng.bit_generator.state = state["rng_state"]
         self._elapsed = float(state.get("elapsed_seconds", 0.0))
+        if isinstance(state.get("progressive_stats"), dict):
+            self.progressive_stats.update(state["progressive_stats"])
         self.resumed = True
         log.info("resumed from %s (generation %d, archive %d entries)", gdir, self.generation,
                  len(self.archive.entries))
+
+    def set_extra_objective_measure(self, fn) -> None:
+        """Register a callable(model, genome, metrics) -> dict for optional
+        objective measurements not available from the default evaluator
+        (gpu_inference_cost, lod_transition_error, uncertainty)."""
+        self.extra_objective_measure = fn
+
+    def _reference_topology_for(self, dims: tuple[int, int, int]) -> dict[str, Any]:
+        dims = tuple(int(v) for v in dims)
+        if dims not in self._ref_topology_by_dims:
+            topo, _, _ = _reference_topology(self.region_id, dims)
+            self._ref_topology_by_dims[dims] = topo
+        return self._ref_topology_by_dims[dims]
+
+    def _feature_reference(self):
+        if self._feature_ref is None:
+            from ..lod.hierarchy import build_feature_reference
+            vb = tuple(self.cfg.get("val_box_local", [2550.0, 2550.0, 3450.0, 3450.0]))
+            self._feature_ref = build_feature_reference(
+                self.region_id, n_columns=int(self.cfg.get("feature_objective_columns", 120)),
+                seed=int(self.cfg.get("seed", 0)), exclude_box_local=vb, exclude_buffer_m=100.0)
+        return self._feature_ref
+
+    def _feature_score(self, model) -> dict[str, Any] | None:
+        try:
+            from ..lod.hierarchy import evaluate_feature_preservation
+            ref = self._feature_reference()
+            dmin, dmax = self._domain
+            return evaluate_feature_preservation(model, ref, float(dmin[1]), float(dmax[1]))
+        except Exception as exc:  # pragma: no cover - missing region features
+            log.warning("feature preservation evaluation unavailable: %s", exc)
+            return None
+
+    def _resolve_objective_value(self, name: str, m: dict[str, Any], genome: Genome) -> float:
+        if name == "val_mae_m":
+            value = m.get("val_mae_m")
+        elif name == "topology_violations":
+            value = m.get("topology_violations")
+        elif name == "graph_nodes":
+            value = m.get("graph_nodes")
+        elif name == "serialized_kb":
+            value = m.get("serialized_kb", m.get("serialized_bytes", 0.0) / 1024.0)
+        elif name == "serialized_bytes":
+            value = m.get("serialized_bytes")
+        elif name == "inference_us_per_point":
+            value = m.get("inference_us_per_point")
+        elif name == "constraint_violations":
+            value = len(m.get("constraint_violations", []))
+        elif name == "volumetric_sdf_error":
+            value = m.get("volumetric_sdf_error", m.get("val_rmse_m"))
+        elif name == "normal_angle_deg":
+            value = m.get("val_normal_angle_deg", m.get("normal_angle_deg"))
+        elif name == "parameter_count":
+            value = m.get("parameter_count")
+        elif name == "generalisation_error":
+            value = m.get("generalisation_error")
+        elif name == "geological_feature_error":
+            value = m.get("geological_feature_error", 1.0)
+        elif name == "geological_feature_preservation":
+            # minimised complement of the preservation score
+            value = m.get("geological_feature_error", 1.0)
+        elif name == "gpu_inference_cost":
+            value = m.get("gpu_inference_cost", m.get("gpu_inference_cost_us"))
+        elif name == "lod_transition_error":
+            value = m.get("lod_transition_error", m.get("lod_transition_error_m"))
+        elif name == "uncertainty":
+            value = m.get("uncertainty", m.get("uncertainty_m"))
+        else:
+            raise ValueError(f"unsupported objective: {name}")
+        if value is None:
+            if name in CALLBACK_OBJECTIVES and self.extra_objective_measure is None:
+                raise RuntimeError(
+                    f"objective '{name}' requires a measurement callback; call engine.set_extra_objective_measure(...)")
+            raise ValueError(f"objective '{name}' has no measured value")
+        v = float(value)
+        if not math.isfinite(v):
+            # NaN normal angle etc: use a large finite penalty and record the raw NaN
+            return 1.0e6
+        return v
+
+    def _assemble_objectives(self, m: dict[str, Any], genome: Genome) -> None:
+        old = {
+            "val_mae_m": m["val_mae_m"],
+            "topology_violations": m["topology_violations"],
+            "graph_nodes": m["graph_nodes"],
+            "serialized_kb": m["serialized_bytes"] / 1024.0,
+            "inference_us_per_point": m["inference_us_per_point"],
+            "constraint_violations": len(m["constraint_violations"]),
+        }
+        all_metrics = dict(old)
+        all_metrics.update({
+            "volumetric_sdf_error": float(m.get("volumetric_sdf_error", m.get("val_rmse_m", float("nan")))),
+            "normal_angle_deg": float(m.get("val_normal_angle_deg", float("nan"))),
+            "serialized_bytes": int(m.get("serialized_bytes", 0)),
+            "parameter_count": int(m.get("parameter_count", 0)),
+            "generalisation_error": float(m.get("generalisation_error", float("nan"))),
+            "geological_feature_error": float(m.get("geological_feature_error", 1.0)),
+            "geological_feature_preservation": float(1.0 - m.get("geological_feature_error", 1.0)),
+            "gpu_inference_cost": m.get("gpu_inference_cost", m.get("gpu_inference_cost_us")),
+            "lod_transition_error": m.get("lod_transition_error", m.get("lod_transition_error_m")),
+            "uncertainty": m.get("uncertainty", m.get("uncertainty_m")),
+        })
+        m["objectives"] = all_metrics
+        m["objective_vector"] = [self._resolve_objective_value(name, m, genome) for name in self.objectives]
+        m["objective_names"] = list(self.objectives)
+        m["objective_notes"] = {
+            "volumetric_sdf_error": "held-out validation sample RMSE (volumetric SDF target error proxy)",
+            "generalisation_error": "max spatial-quadrant weighted MAE on the held-out block inside the training region (not cross-region transfer)",
+            "geological_feature_error": "1 - critical feature preservation score (ridge/peak/derived water height tolerance)",
+            "gpu_inference_cost/lod_transition_error/uncertainty": "only available when engine.set_extra_objective_measure provides them",
+        }
 
     # ---- data ------------------------------------------------------------
     def _prepare(self) -> None:
@@ -311,15 +448,17 @@ class EvolutionEngine:
         info["train_seconds"] = time.perf_counter() - t0
         return model, info
 
-    def evaluate_genome(self, genome: Genome) -> dict[str, Any]:
-        """Train and score one candidate.  Exceptions are caught by the caller."""
-        model, info = self.train_genome(genome)
+    def _evaluate_model_core(self, genome: Genome, model: Any, info: dict[str, Any], *,
+                             sample_limit: int, topo_dims: tuple[int, int, int],
+                             stage: str = "full", export_model_flag: bool = True) -> dict[str, Any]:
+        """Evaluate a trained candidate at a requested progressive stage."""
         t0 = time.perf_counter()
         val = self._val
-        sm = evaluate_samples(model, val, max_points=1500, seed=7)
+        sm = evaluate_samples(model, val, max_points=sample_limit, seed=7)
         dmin, dmax = self._domain
-        topo = topology_of_field(lambda p: eval_model(model, p), dmin, dmax, self.topology_dims)
-        ref = self._ref_topology
+        topo = topology_of_field(lambda p: eval_model(model, p), dmin, dmax, topo_dims)
+        ref = (self._ref_topology if tuple(topo_dims) == tuple(self.topology_dims)
+               else self._reference_topology_for(tuple(topo_dims)))
         topo_viol = (abs(topo["components"] - ref["components"]) + abs(topo["cavities"] - ref["cavities"]) +
                      abs(topo["tunnels"] - ref["tunnels"]))
         # regional errors (4 quadrants in x,z) vs. ledger
@@ -335,6 +474,8 @@ class EvolutionEngine:
         ]:
             m = mask & (w > 0)
             region_errors[qname] = float(np.sum(w[m] * err[m]) / max(w[m].sum(), 1e-12)) if m.any() else float("nan")
+        finite_regions = [e for e in region_errors.values() if np.isfinite(e)]
+        generalisation_error = float(max(finite_regions)) if finite_regions else float("nan")
         new_region = []
         for q, e in region_errors.items():
             if not np.isfinite(e):
@@ -346,12 +487,13 @@ class EvolutionEngine:
             constraints.append(f"topology_violation:{topo_viol}")
         for q in new_region:
             constraints.append(f"regional_regression:{q}")
-        # inference timing
+        # inference timing (configurable repeats)
         probe = self._probe_points
+        repeats = max(1, int(self.cfg.get("inference_timing_repeats", 2)))
         t1 = time.perf_counter()
-        for _ in range(2):
+        for _ in range(repeats):
             eval_model(model, probe)
-        inf_ms = (time.perf_counter() - t1) / 2.0 * 1000.0
+        inf_ms = (time.perf_counter() - t1) / repeats * 1000.0
         inference_us = inf_ms * 1000.0 / probe.shape[0]
         complexity = {"graph_nodes": 0, "graph_parameters": 0, "neural_parameters": 0}
         if getattr(model, "kind", None) in ("symbolic_graph", "hybrid"):
@@ -364,7 +506,10 @@ class EvolutionEngine:
         elif hasattr(model, "num_parameters") and getattr(model, "kind", "") == "neural_mlp":
             complexity["neural_parameters"] = int(model.num_parameters())
         total_params = complexity["graph_parameters"] + complexity["neural_parameters"]
-        # export model (also yields serialized size)
+        # optional geological feature preservation objective
+        feature_metrics: dict[str, Any] | None = None
+        if self._need_feature_objective or bool(self.cfg.get("compute_feature_metrics", False)):
+            feature_metrics = self._feature_score(model)
         extra = {
             "training": {"genome": genome.to_dict(), "gradient_steps": info["gradient_steps"]},
             "validation_metrics": {"val_weighted_mae_m": sm.get("weighted_mae_m"), "val_mae_m": sm.get("mae_m"),
@@ -373,10 +518,14 @@ class EvolutionEngine:
                                    "val_box_local": val.metadata.get("val_box_local")},
         }
         model_path = self.run_dir / "models" / f"{genome.id}.tslm"
-        export_model(model, model_path, genome.id, extra)
-        model_bytes = model_path.stat().st_size
+        model_bytes: int | None = None
+        if export_model_flag:
+            export_model(model, model_path, genome.id, extra)
+            model_bytes = model_path.stat().st_size
         m: dict[str, Any] = {
             "id": genome.id,
+            "stage": stage,
+            "screening_stage": stage,
             "val_mae_m": float(sm.get("weighted_mae_m", sm["mae_m"])),
             "val_mae_unweighted_m": float(sm["mae_m"]),
             "val_surface_mae_m": float(sm.get("surface_mae_m", float("nan"))),
@@ -384,23 +533,28 @@ class EvolutionEngine:
             "val_normal_angle_deg": float(sm.get("normal_angle_mean_deg", float("nan"))),
             "val_eikonal_residual": float(sm.get("eikonal_residual_mean", float("nan"))),
             "val_grad_norm_mean": float(sm.get("grad_norm_mean", float("nan"))),
+            "volumetric_sdf_error": float(sm["rmse_m"]),
             "topology_violations": int(topo_viol),
+            "topology_dims": [int(v) for v in topo_dims],
             "topology": {"components": topo["components"], "cavities": topo["cavities"],
                          "euler": topo["euler_characteristic"], "tunnels": topo["tunnels"]},
             "reference_topology": {"components": ref["components"], "cavities": ref["cavities"],
                                    "euler": ref["euler_characteristic"], "tunnels": ref["tunnels"]},
             "topology_preserved": bool(topo_viol == 0),
             "region_errors": region_errors,
+            "generalisation_error": generalisation_error,
+            "generalisation_note": "max spatial-quadrant weighted MAE on the held-out block inside the region; not cross-region transfer",
             "constraint_violations": constraints,
             "graph_nodes": complexity["graph_nodes"],
             "graph_parameters": complexity["graph_parameters"],
             "neural_parameters": complexity["neural_parameters"],
             "parameter_count": int(total_params),
-            "serialized_bytes": int(model_bytes),
+            "serialized_bytes": int(model_bytes) if model_bytes is not None else 0,
             "inference_us_per_point": float(inference_us),
+            "inference_repeats": repeats,
             "training_seconds": float(info["train_seconds"]),
             "gradient_steps": int(info["gradient_steps"]),
-            "model_path": str(model_path),
+            "model_path": str(model_path) if model_bytes is not None else None,
             "structure_hash": (model.base.graph if hasattr(model, "base") else getattr(model, "graph", None)).structure_hash()
             if (hasattr(model, "base") or hasattr(model, "graph")) else genome_id_structure(genome),
             "train_seconds_breakdown": {
@@ -408,33 +562,113 @@ class EvolutionEngine:
                 "evaluate": time.perf_counter() - t0,
             },
             "model_kind": getattr(model, "kind", genome.kind),
+            "representation": {
+                "spatial": copy.deepcopy(genome.spatial),
+                "hierarchical": copy.deepcopy(genome.hierarchical),
+                "shared_components": len(genome.shared_components),
+                "feature_components": len(genome.feature_components),
+            },
         }
-        m["objectives"] = {
-            "val_mae_m": m["val_mae_m"],
-            "topology_violations": m["topology_violations"],
-            "graph_nodes": m["graph_nodes"],
-            "serialized_kb": m["serialized_bytes"] / 1024.0,
-            "inference_us_per_point": m["inference_us_per_point"],
-            "constraint_violations": len(constraints),
-        }
-        m["objective_vector"] = [m["objectives"][name] for name in self.objectives]
+        if feature_metrics is not None:
+            score = feature_metrics.get("critical_feature_preservation")
+            if score is None:
+                score = 0.0
+            m["feature_metrics"] = feature_metrics
+            m["geological_feature_preservation"] = float(score)
+            m["geological_feature_error"] = float(1.0 - float(score))
+        else:
+            m["geological_feature_preservation"] = 0.0
+            m["geological_feature_error"] = 1.0
+        if self.extra_objective_measure is not None:
+            try:
+                extra_vals = self.extra_objective_measure(model, genome, m) or {}
+                if isinstance(extra_vals, dict):
+                    m.update(extra_vals)
+            except Exception as exc:
+                log.warning("extra objective measurement failed for %s: %s", genome.id, exc)
+        self._assemble_objectives(m, genome)
         return m
 
+    def evaluate_genome(self, genome: Genome) -> dict[str, Any]:
+        """Train and fully score one candidate (default non-progressive path)."""
+        model, info = self.train_genome(genome)
+        return self._evaluate_model_core(genome, model, info, sample_limit=1500,
+                                         topo_dims=self.topology_dims, stage="full",
+                                         export_model_flag=True)
+
+    def _screen_model(self, genome: Genome, model: Any, info: dict[str, Any]) -> dict[str, Any]:
+        val = self._val
+        screen_points = int(self.progressive.get("screen_samples", 300))
+        sm = evaluate_samples(model, val, max_points=screen_points, seed=7)
+        dims = tuple(int(v) for v in self.progressive.get("screen_topology_dims", [8, 4, 8]))
+        ref = self._reference_topology_for(dims)
+        topo = topology_of_field(lambda p: eval_model(model, p), self._domain[0], self._domain[1], dims)
+        viol = (abs(topo["components"] - ref["components"]) + abs(topo["cavities"] - ref["cavities"]) +
+                abs(topo["tunnels"] - ref["tunnels"]))
+        return {"stage": "screen", "val_mae_m": float(sm.get("weighted_mae_m", sm["mae_m"])),
+                "val_rmse_m": float(sm["rmse_m"]), "topology_violations": int(viol),
+                "topology_dims": list(dims), "topology": {"components": topo["components"],
+                "cavities": topo["cavities"], "euler": topo["euler_characteristic"], "tunnels": topo["tunnels"]},
+                "seconds": float(info.get("train_seconds", 0.0))}
+
+    def _promote_after_screen(self, genome: Genome, screen: dict[str, Any]) -> tuple[bool, list[str]]:
+        """Decide whether a cheap screen warrants medium/full evaluation.
+
+        Candidates with coarse topology changes, geological/shared/hierarchical
+        representation features, novel structure hashes, or errors competitive
+        with the archive are always promoted; low-cost screening therefore does
+        not permanently discard candidates carrying fine-scale structure risk.
+        """
+        reasons: list[str] = []
+        risk = False
+        if int(screen.get("topology_violations", 0)) > 0:
+            risk = True; reasons.append("coarse_topology_change")
+        if genome.feature_components or genome.shared_components:
+            risk = True; reasons.append("feature_or_shared_components")
+        if bool((genome.hierarchical or {}).get("enabled", False)) or str((genome.spatial or {}).get("decomposition", "global")) == "tiled":
+            risk = True; reasons.append("spatial_or_hierarchical_representation")
+        struct = genome_id_structure(genome)
+        arch_structs = {e.structure_hash for e in self.archive.entries.values() if e.structure_hash}
+        if struct not in arch_structs:
+            risk = True; reasons.append("novel_structure")
+        if not self.archive.entries:
+            risk = True; reasons.append("empty_archive")
+        best_arch = min((float(e.metrics.get("val_mae_m", float("inf"))) for e in self.archive.entries.values()),
+                        default=float("inf"))
+        factor = float(self.progressive.get("screen_reject_factor", 3.0))
+        if best_arch == float("inf") or float(screen.get("val_mae_m", float("inf"))) <= best_arch * factor:
+            risk = True; reasons.append("competitive_with_archive")
+        if bool(self.progressive.get("always_promote", False)):
+            return True, reasons + ["always_promote"]
+        if not risk:
+            reasons.append("screened_strictly_dominated_duplicate")
+        return bool(risk), reasons
+
+    def _promote_after_medium(self, m: dict[str, Any], genome: Genome) -> tuple[bool, list[str]]:
+        reasons: list[str] = []
+        if int(m.get("topology_violations", 0)) > 0:
+            return True, ["medium_topology_change"]
+        if not self.archive.entries:
+            return True, ["empty_archive"]
+        arch_structs = {e.structure_hash for e in self.archive.entries.values() if e.structure_hash}
+        if m.get("structure_hash") not in arch_structs:
+            return True, ["novel_structure"]
+        if genome.feature_components or genome.shared_components:
+            return True, ["feature_or_shared_components"]
+        best_arch = min((float(e.metrics.get("val_mae_m", float("inf"))) for e in self.archive.entries.values()),
+                        default=float("inf"))
+        factor = float(self.progressive.get("medium_reject_factor", 2.0))
+        if float(m.get("val_mae_m", float("inf"))) <= best_arch * factor:
+            return True, ["competitive_with_archive"]
+        return False, ["medium_strictly_dominated_duplicate"]
+
     # ---- generation loop -------------------------------------------------
-    def _eval_and_record(self, genome: Genome) -> ArchiveEntry | None:
-        log.info("evaluating %s (gen %d, kind=%s)", genome.id, genome.generation, genome.kind)
-        try:
-            m = self.evaluate_genome(genome)
-        except Exception as exc:  # failed candidate must not kill the run
-            log.error("candidate %s failed: %s", genome.id, exc)
-            self.archive.record_failure(genome.id, genome.generation, repr(exc))
-            self.population_metrics[genome.id] = {"id": genome.id, "failed": True, "error": str(exc)}
-            return None
+    def _archive_candidate(self, genome: Genome, m: dict[str, Any]) -> ArchiveEntry | None:
         self.population_metrics[genome.id] = m
         entry = ArchiveEntry(
             id=genome.id, genome=genome.to_dict(), objectives=list(m["objective_vector"]),
             objective_names=list(self.objectives), metrics=m, generation=genome.generation,
-            model_path=m["model_path"], structure_hash=m.get("structure_hash"),
+            model_path=m.get("model_path"), structure_hash=m.get("structure_hash"),
         )
         status = self.archive.update(entry)
         log.info("  %s: val_mae=%.2f m topo_viol=%d nodes=%d params=%d size=%.1f KB inf=%.2f us/pt constraints=%d -> archive %s",
@@ -447,14 +681,66 @@ class EvolutionEngine:
                     self.region_ledger[q] = min(self.region_ledger.get(q, float("inf")), e)
         return entry if status in ("added", "replaced") else None
 
+    def _eval_and_record(self, genome: Genome) -> ArchiveEntry | None:
+        log.info("evaluating %s (gen %d, kind=%s)", genome.id, genome.generation, genome.kind)
+        try:
+            if bool(self.progressive.get("enabled", False)):
+                model, info = self.train_genome(genome)
+                screen = self._screen_model(genome, model, info)
+                self.progressive_stats["screen"] += 1
+                promote, reasons = self._promote_after_screen(genome, screen)
+                if not promote:
+                    m = {"id": genome.id, "stage": "screen", "screening_stage": "screen",
+                         "screened_only": True, "failed": False, "early_stop_reasons": reasons,
+                         "screen": screen, "val_mae_m": screen["val_mae_m"],
+                         "topology_violations": screen["topology_violations"],
+                         "training_seconds": float(info.get("train_seconds", 0.0))}
+                    self.population_metrics[genome.id] = m
+                    log.info("  %s screened only (stage=screen, val_mae=%.2f m, reasons=%s)",
+                             genome.id, screen["val_mae_m"], ",".join(reasons))
+                    return None
+                medium_samples = int(self.progressive.get("medium_samples", 700))
+                medium_dims = tuple(int(v) for v in self.progressive.get("medium_topology_dims", [16, 8, 16]))
+                medium = self._evaluate_model_core(genome, model, info, sample_limit=medium_samples,
+                                                   topo_dims=medium_dims, stage="medium",
+                                                   export_model_flag=True)
+                self.progressive_stats["medium"] += 1
+                promote2, reasons2 = self._promote_after_medium(medium, genome)
+                if not promote2:
+                    medium["screened_only"] = True
+                    medium["failed"] = False
+                    medium["early_stop_reasons"] = reasons2
+                    self.population_metrics[genome.id] = medium
+                    log.info("  %s stopped at medium (val_mae=%.2f m, reasons=%s)",
+                             genome.id, medium["val_mae_m"], ",".join(reasons2))
+                    return None
+                full_samples = int(self.cfg.get("eval_samples", 1500))
+                m = self._evaluate_model_core(genome, model, info, sample_limit=full_samples,
+                                              topo_dims=self.topology_dims, stage="full",
+                                              export_model_flag=True)
+                self.progressive_stats["full"] += 1
+                m["promotion_reasons"] = {"screen": reasons, "medium": reasons2}
+            else:
+                m = self.evaluate_genome(genome)
+        except Exception as exc:  # failed candidate must not kill the run
+            log.error("candidate %s failed: %s", genome.id, exc)
+            self.archive.record_failure(genome.id, genome.generation, repr(exc))
+            self.population_metrics[genome.id] = {"id": genome.id, "failed": True, "error": str(exc)}
+            return None
+        return self._archive_candidate(genome, m)
+
     def _select_parents(self) -> list[int]:
-        # rank population by objective vector (failed candidates rank last)
-        valid_idx = [i for i, g in enumerate(self.population) if g.id in self.population_metrics
-                     and not self.population_metrics[g.id].get("failed")]
+        # rank population by objective vector (failed/screened-only candidates skipped)
+        valid_idx = [i for i, g in enumerate(self.population)
+                     if g.id in self.population_metrics
+                     and not self.population_metrics[g.id].get("failed")
+                     and not self.population_metrics[g.id].get("screened_only")
+                     and "objective_vector" in self.population_metrics[g.id]]
         if not valid_idx:
             return list(range(len(self.population)))
         objs = [self.population_metrics[self.population[i].id]["objective_vector"] for i in valid_idx]
-        nov = self.archive.novelty_scores(objs)
+        structs = [self.population_metrics[self.population[i].id].get("structure_hash") for i in valid_idx]
+        nov = self.archive.novelty_scores(objs, structure_hashes=structs)
         keep = nsga2_select(objs, max(1, len(valid_idx) // 2), novelty=nov, novelty_weight=0.1)
         return [valid_idx[k] for k in keep]
 
@@ -561,11 +847,56 @@ class EvolutionEngine:
     def _record_generation(self, gen: int) -> None:
         entries = list(self.archive.entries.values())
         gen_metrics = [self.population_metrics[g.id] for g in self.population
-                       if g.id in self.population_metrics and not self.population_metrics[g.id].get("failed")]
+                       if g.id in self.population_metrics and not self.population_metrics[g.id].get("failed")
+                       and not self.population_metrics[g.id].get("screened_only")]
         ids = [g.id for g in self.population]
         objs = [self.population_metrics[i]["objective_vector"] for i in ids
-                if i in self.population_metrics and not self.population_metrics[i].get("failed")]
-        diversity = len({m.get("structure_hash") for m in gen_metrics})
+                if i in self.population_metrics and not self.population_metrics[i].get("failed")
+                and not self.population_metrics[i].get("screened_only")
+                and "objective_vector" in self.population_metrics[i]]
+        # Representation-level diversity: structure hashes, primitive composition
+        # and coarse spatial behaviour (occupancy sign patterns on a probe grid).
+        structure_hashes = {m.get("structure_hash") for m in gen_metrics if m.get("structure_hash")}
+        behaviour_hashes: set[str] = set()
+        behaviour_models = 0
+        primitive_counts: dict[str, int] = {}
+        for g in self.population:
+            m = self.population_metrics.get(g.id, {})
+            if m.get("failed") or m.get("screened_only"):
+                continue
+            path = m.get("model_path")
+            if path and Path(path).exists() and self._domain is not None:
+                try:
+                    dmin, dmax = self._domain
+                    lin = np.linspace(0.2, 0.8, 3)
+                    gx, gy, gz = np.meshgrid(lin, lin, lin, indexing="ij")
+                    probe = dmin + np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1) * (dmax - dmin)
+                    vals = eval_tslm(path, probe)
+                    pattern = "".join("1" if v < 0.0 else "0" for v in vals.tolist())
+                    behaviour_hashes.add(pattern)
+                    behaviour_models += 1
+                except Exception:
+                    pass
+            if g.graph:
+                try:
+                    gr = SdfGraph.from_dict(g.graph)
+                    for n in gr.nodes:
+                        if n.kind == "primitive":
+                            primitive_counts[n.op] = primitive_counts.get(n.op, 0) + 1
+                except Exception:
+                    pass
+        n_valid = max(1, len(gen_metrics))
+        structure_d = len(structure_hashes) / n_valid
+        behaviour_d = len(behaviour_hashes) / max(1, behaviour_models) if behaviour_models else structure_d
+        if primitive_counts:
+            total_prims = sum(primitive_counts.values())
+            ent = -sum((c / total_prims) * math.log(c / total_prims) for c in primitive_counts.values() if c > 0)
+            denom = math.log(len(primitive_counts)) if len(primitive_counts) > 1 else 1.0
+            primitive_d = ent / denom if denom > 0 else 1.0
+        else:
+            primitive_d = 1.0
+        diversity_score = float(np.mean([structure_d, behaviour_d, primitive_d]))
+        screened_only = sum(1 for g in self.population if self.population_metrics.get(g.id, {}).get("screened_only"))
         rec = {
             "generation": gen,
             "population": [g.to_dict() for g in self.population],
@@ -573,7 +904,13 @@ class EvolutionEngine:
             "best_val_mae_m": min((m["val_mae_m"] for m in gen_metrics), default=float("nan")),
             "archive_size": len(self.archive.entries),
             "archive_ids": [e.id for e in entries],
-            "population_diversity": diversity,
+            "population_diversity": len(structure_hashes),
+            "structure_diversity": float(structure_d),
+            "behaviour_diversity": float(behaviour_d),
+            "primitive_composition_diversity": float(primitive_d),
+            "diversity_score": diversity_score,
+            "screened_only_count": int(screened_only),
+            "progressive_stats": dict(self.progressive_stats),
             "fronts": len(fast_non_dominated_sort(objs)) if objs else 0,
             "champions": {k: v.id for k, v in self.archive.champions().items()},
             "failures": len(self.archive.failures),

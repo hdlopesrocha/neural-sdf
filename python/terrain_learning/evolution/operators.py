@@ -331,8 +331,134 @@ def crossover_graphs(ga_dict: dict[str, Any], gb_dict: dict[str, Any], rng: np.r
     return None
 
 
+FEATURE_NAMES = ("ridge", "valley", "cliff", "river", "lake", "cave", "tunnel", "chamber", "thin_structure", "layer")
+
+
+def mutate_encoding_config(genome: Genome, rng: np.random.Generator) -> Genome:
+    """Mutate neural encoding / Fourier features / hash-grid configuration."""
+    out = genome.copy_with()
+    neural = copy.deepcopy(out.neural or {})
+    enc = str(neural.get("encoding", "fourier"))
+    choices = [e for e in ("fourier", "fourier_hash", "hash", "none") if e != enc] or ["fourier"]
+    new_enc = str(rng.choice(choices))
+    neural["encoding"] = new_enc
+    fourier = neural.setdefault("fourier", {"num_frequencies": 4, "include_input": True,
+                                             "sigma": 1.0, "axis_aligned": False, "seed": 0})
+    hc = neural.setdefault("hash", {"num_levels": 3, "base_resolution": 4, "max_resolution": 16,
+                                     "features_per_level": 2, "table_size": 512})
+    if new_enc in ("fourier", "fourier_hash"):
+        fourier["num_frequencies"] = int(rng.integers(2, 7))
+        fourier["sigma"] = float(rng.choice([0.5, 1.0, 1.5]))
+    if new_enc in ("hash", "fourier_hash"):
+        levels = int(rng.integers(2, 5))
+        base = int(rng.choice([4, 6, 8]))
+        hc["num_levels"] = levels
+        hc["base_resolution"] = base
+        hc["max_resolution"] = min(64, base * (2 ** (levels - 1)))
+        hc["features_per_level"] = int(rng.choice([1, 2, 3, 4]))
+        hc["table_size"] = int(rng.choice([256, 512, 1024]))
+    if bool(rng.random() < 0.35):
+        mlp = neural.setdefault("mlp", {"width": 48, "depth_hidden": 2, "activation": "silu", "final_scale": 1.0})
+        mlp["width"] = int(rng.choice([16, 24, 32, 48, 64]))
+    neural["seed"] = int(neural.get("seed", 0)) + int(rng.integers(1, 1000))
+    out.neural = neural
+    out.mutation_log.append(f"encoding:{new_enc}")
+    return out
+
+
+def mutate_spatial_representation(genome: Genome, rng: np.random.Generator) -> Genome:
+    """Mutate spatial decomposition / tile list / LoD allocation policy."""
+    out = genome.copy_with()
+    sp = copy.deepcopy(out.spatial or {})
+    sp.setdefault("decomposition", "global")
+    sp.setdefault("tiles", [])
+    sp.setdefault("lod_allocation", "uniform")
+    mode = int(rng.integers(0, 4))
+    if mode == 0:
+        sp["decomposition"] = "tiled" if sp.get("decomposition") == "global" else "global"
+        if sp["decomposition"] == "tiled" and not sp["tiles"]:
+            n = int(rng.integers(2, 6))
+            for k in range(n):
+                sp["tiles"].append({"tile": k, "lod": int(rng.integers(0, 3))})
+    elif mode == 1:
+        sp["lod_allocation"] = str(rng.choice(["uniform", "feature_weighted", "spatial"]))
+    elif mode == 2 and len(sp["tiles"]) < 64:
+        sp["decomposition"] = "tiled"
+        sp["tiles"].append({"tile": len(sp["tiles"]), "lod": int(rng.integers(0, 3))})
+    elif sp["tiles"]:
+        sp["tiles"].pop(int(rng.integers(0, len(sp["tiles"]))))
+        if not sp["tiles"]:
+            sp["decomposition"] = "global"
+    out.spatial = sp
+    out.mutation_log.append(f"spatial:{mode}")
+    return out
+
+
+def mutate_hierarchical_representation(genome: Genome, rng: np.random.Generator) -> Genome:
+    """Mutate hierarchical representation / local residual allocations."""
+    out = genome.copy_with()
+    hier = copy.deepcopy(out.hierarchical or {})
+    hier.setdefault("enabled", False)
+    hier.setdefault("octree_levels", 0)
+    hier.setdefault("local_residuals", [])
+    mode = int(rng.integers(0, 4))
+    if mode == 0:
+        hier["enabled"] = not bool(hier.get("enabled", False))
+        if hier["enabled"] and int(hier.get("octree_levels", 0)) == 0:
+            hier["octree_levels"] = int(rng.integers(1, 5))
+    elif mode == 1:
+        hier["octree_levels"] = int(np.clip(int(hier.get("octree_levels", 0)) + int(rng.choice([-1, 1])), 0, 8))
+        if hier["octree_levels"] > 0:
+            hier["enabled"] = True
+    elif mode == 2 and len(hier["local_residuals"]) < 32:
+        hier["enabled"] = True
+        hier["local_residuals"].append({
+            "tile": int(rng.integers(0, 8)),
+            "amplitude": float(rng.uniform(0.5, 40.0)),
+            "enabled": True,
+        })
+    elif hier["local_residuals"]:
+        hier["local_residuals"].pop(int(rng.integers(0, len(hier["local_residuals"]))))
+    out.hierarchical = hier
+    out.mutation_log.append(f"hierarchical:{mode}")
+    return out
+
+
+def mutate_feature_and_shared_components(genome: Genome, rng: np.random.Generator) -> Genome:
+    """Add/remove geological feature-specific or shared reusable components."""
+    out = genome.copy_with()
+    fc = copy.deepcopy(out.feature_components or [])
+    sc = copy.deepcopy(out.shared_components or [])
+    mode = int(rng.integers(0, 4))
+    if mode == 0 and len(fc) < 32:
+        feature = str(rng.choice(FEATURE_NAMES))
+        fc.append({
+            "feature": feature,
+            "importance": float(rng.uniform(0.5, 5.0)),
+            "component": {"kind": str(rng.choice(["graph_node", "residual", "octree_ref"])),
+                          "op": str(rng.choice(PRIMITIVE_TERRAIN))},
+        })
+    elif mode == 1 and fc:
+        fc.pop(int(rng.integers(0, len(fc))))
+    elif mode == 2 and len(sc) < 64:
+        sc.append({
+            "kind": str(rng.choice(["graph_subgraph", "primitive_reference", "local_residual_template"])),
+            "op": str(rng.choice(PRIMITIVE_TERRAIN)),
+            "instances": int(rng.integers(1, 9)),
+            "shared": True,
+        })
+    elif sc:
+        sc.pop(int(rng.integers(0, len(sc))))
+    out.feature_components = fc
+    out.shared_components = sc
+    out.mutation_log.append(f"components:{mode}")
+    return out
+
+
 def mutate_architecture(genome: Genome, rng: np.random.Generator) -> Genome:
-    """Mutate neural architecture, residual amplitude, sampling or losses."""
+    """Mutate neural architecture, encoding/hash grid, residual amplitude,
+    sampling, losses and representation-level spatial/hierarchical/feature
+    decomposition fields."""
     out = genome.copy_with()
     neural = copy.deepcopy(out.neural or {})
     mlp = neural.setdefault("mlp", {"width": 48, "depth_hidden": 2, "activation": "silu", "final_scale": 1.0})
@@ -340,7 +466,7 @@ def mutate_architecture(genome: Genome, rng: np.random.Generator) -> Genome:
     neural.setdefault("encoding", "fourier")
     neural.setdefault("seed", int(rng.integers(0, 1 << 30)))
     neural["seed"] = int(neural.get("seed", 0)) + int(rng.integers(1, 1000))
-    choice = int(rng.integers(0, 6))
+    choice = int(rng.integers(0, 10))
     if choice == 0:
         mlp["width"] = int(rng.choice([24, 32, 48, 64, 96]))
     elif choice == 1:
@@ -355,17 +481,29 @@ def mutate_architecture(genome: Genome, rng: np.random.Generator) -> Genome:
         out.residual = {"enabled": True, "amplitude": amp}
         if bool(rng.random() < 0.25):
             out.residual["enabled"] = False
-    else:
+    elif choice == 5:
         mix = copy.deepcopy(out.sampling.get("mixture", {}))
         for k in list(mix.keys()):
             mix[k] = float(max(0.02, mix[k] * float(rng.uniform(0.6, 1.5))))
         s = sum(mix.values())
         out.sampling = {"strategy": "mixed", "mixture": {k: v / s for k, v in mix.items()},
                         "error_power": float(np.clip(out.sampling.get("error_power", 2.0) * float(rng.uniform(0.8, 1.25)), 0.5, 4.0))}
+    elif choice == 6:
+        out = mutate_encoding_config(out, rng)
+        neural = copy.deepcopy(out.neural or neural)
+    elif choice == 7:
+        out = mutate_spatial_representation(out, rng)
+    elif choice == 8:
+        out = mutate_hierarchical_representation(out, rng)
+    else:
+        out = mutate_feature_and_shared_components(out, rng)
     if bool(rng.random() < 0.35):
         out.loss["lambda_eikonal"] = float(np.clip(out.loss.get("lambda_eikonal", 0.08) * float(rng.uniform(0.6, 1.6)), 0.0, 0.5))
     if bool(rng.random() < 0.35):
         out.loss["lambda_normal"] = float(np.clip(out.loss.get("lambda_normal", 0.08) * float(rng.uniform(0.6, 1.6)), 0.0, 0.5))
+    if bool(rng.random() < 0.2):
+        out.loss["eikonal_mode"] = str(rng.choice(["auto", "unit", "off"]))
+        out.loss["eikonal_surface_band_m"] = float(rng.choice([20.0, 50.0, 100.0]))
     out.neural = neural
     out.mutation_log.append(f"architecture:{choice}")
     return out
@@ -434,6 +572,15 @@ def crossover_genomes(parent_a: Genome, parent_b: Genome, rng: np.random.Generat
         child.sampling = copy.deepcopy(parent_b.sampling)
     if rng.random() < 0.5:
         child.loss = copy.deepcopy(parent_b.loss)
+    # representation-level fields
+    if rng.random() < 0.5:
+        child.spatial = copy.deepcopy(parent_b.spatial)
+    if rng.random() < 0.5:
+        child.hierarchical = copy.deepcopy(parent_b.hierarchical)
+    if rng.random() < 0.5:
+        child.shared_components = copy.deepcopy(parent_b.shared_components)
+    if rng.random() < 0.5:
+        child.feature_components = copy.deepcopy(parent_b.feature_components)
     if validate_genome(child, limits):
         return None
     return child
