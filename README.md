@@ -94,6 +94,52 @@ PYTHONPATH=python python3 -m terrain_learning studio compare --region madeira_ce
 make docs
 ```
 
+## Results and visual screenshots
+
+Everything is consolidated into one technical report:
+`docs/neural_sdf_earth_intelligence_report.pdf` (118+ pages, with the visual
+results gallery and detailed historical parts).  Raw benchmark outputs are in
+`results/` and `benchmarks/earth_system_benchmark.json`.
+
+**Controlled real-data A--G comparison (Madeira, 30 m DEM, short budget):**
+
+| Model | val wMAE (m) | height block MAE (m) | height RMSE (m) | size (bytes) |
+|---|---:|---:|---:|---:|
+| A baseline | 126.558 | 333.08 | 388.18 | 13584 |
+| B exact triangulated GT | 126.530 | 214.86 | 250.26 | 13600 |
+| C feature-aware | 128.320 | 291.81 | 328.58 | 13568 |
+| D multiscale neural | 126.207 | 149.30 | 170.19 | 15824 |
+| E hierarchical progressive | 126.463 | 201.68 | 233.37 | 21536 |
+| F hierarchical adaptive | 126.358 | 148.15 | 167.86 | 21552 |
+| G LoD-distilled final | 126.176 | 149.17 | 170.10 | 11200 |
+
+![Controlled realism comparison A-G](docs/figures/realism_comparison.png)
+
+**Studio screenshots for different models on the same camera/region**
+(reference, A baseline, C feature-aware, E hierarchical, G distilled final;
+individual PNGs in `renders/realism_terrain/studio_compare/view_*.png`):
+
+![Synchronized Studio comparison of different models](renders/realism_terrain/studio_compare/comparison.png)
+
+**Direct SDF ray-marched landscape results for different model types**
+(neural baseline, symbolic graph, hybrid graph+residual, evolution champion):
+
+![Landscape model comparison](renders/landscape_comparison.png)
+
+**Vulkan GPU ray-marching screenshots:**
+
+![Vulkan GPU baseline landscape](renders/realism_terrain/vulkan_gpu_baseline_landscape.png)
+
+![Vulkan GPU spatial LoD landscape](renders/realism_terrain/vulkan_gpu_spatial_lod_landscape.png)
+
+![Ray-marching benchmark](docs/figures/raymarch_benchmark.png)
+
+**Earth Intelligence generation and feature-discovery screenshots:**
+
+![Conditional VAE generated synthetic landscapes](docs/figures/earth_generation_samples.png)
+
+![Discovered natural feature prototypes](docs/figures/earth_feature_prototypes.png)
+
 Python requirements: Python ≥ 3.10 and NumPy (Pillow and matplotlib for the
 studio renderer/dashboard, PyQt6 optional for the desktop shell).  PyTorch is
 optional: the package ships its own NumPy reverse-mode autodiff engine

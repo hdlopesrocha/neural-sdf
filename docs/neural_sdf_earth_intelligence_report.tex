@@ -49,10 +49,223 @@ that were previously maintained as separate documents (Parts II onward).  The
 appendices preserve the detailed historical audits and measurements; where an
 older appendix mentions its former standalone filename, it refers to this
 consolidated document.  Report-generator scripts that used to create separate
-documents were retired so that \fpath{consolidated report}
+documents were retired so that \fpath{docs/neural_sdf_earth_intelligence_report.tex}
 (and its compiled PDF) remains the only report source.
 
 
+
+\clearpage
+
+\section{Results and visual comparison screenshots}
+This section puts the measured results and actual rendered screenshots in one
+place (the detailed methods and historical audits follow in the rest of the
+consolidated report).  All figures below are outputs already present in the
+repository under \fpath{docs/figures/} and \fpath{renders/}.
+
+\subsection{Controlled real-data terrain reconstruction A--G (Madeira, 30\,m DEM)}
+A--F use 350 gradient steps and G a separately budgeted 180-step distillation;
+this is a short-budget controlled comparison, not converged production
+training.  Measured validation results:
+
+\begin{center}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Model & val wMAE (m) & height block MAE (m) & height RMSE (m) & normal (deg) & size (bytes) \\
+\midrule
+A baseline & 126.558 & 333.08 & 388.18 & 29.73 & 13584 \\
+B exact triangulated GT & 126.530 & 214.86 & 250.26 & 38.24 & 13600 \\
+C feature-aware & 128.320 & 291.81 & 328.58 & 32.28 & 13568 \\
+D multiscale neural & 126.207 & 149.30 & 170.19 & 34.74 & 15824 \\
+E hierarchical progressive & 126.463 & 201.68 & 233.37 & 33.96 & 21536 \\
+F hierarchical adaptive & 126.358 & 148.15 & 167.86 & 34.95 & 21552 \\
+G LoD-distilled final & 126.176 & 149.17 & 170.10 & 40.02 & 11200 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.96\linewidth]{figures/realism_comparison.png}
+\caption{Controlled real-data comparison A--G: height-block error, normal
+error, feature preservation and curvature error (from recorded artefacts).}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.90\linewidth]{figures/realism_model_sizes.png}
+\caption{Serialized model sizes and reconstruction error across the A--G
+models: G is 11.2\,kB (1.92$\times$ smaller than hierarchical F).}
+\end{figure}
+
+\subsection{Studio synchronized model screenshots (different models, same camera)}
+The following panels show the same camera and held-out region for the observed
+reference, A baseline, C feature-aware, E hierarchical and G distilled final
+models, followed by their error heatmaps.  The complete multi-panel Studio
+comparison is \fpath{renders/realism_terrain/studio_compare/comparison.png}.
+
+\begin{figure}[htbp]\centering
+\begin{minipage}[t]{0.19\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_reference.png}\\\tiny Reference heightfield
+\end{minipage}\hfill
+\begin{minipage}[t]{0.19\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_baseline.png}\\\tiny A baseline
+\end{minipage}\hfill
+\begin{minipage}[t]{0.19\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_feature.png}\\\tiny C feature-aware
+\end{minipage}\hfill
+\begin{minipage}[t]{0.19\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_hierarchical.png}\\\tiny E hierarchical
+\end{minipage}\hfill
+\begin{minipage}[t]{0.19\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_final.png}\\\tiny G distilled final
+\end{minipage}
+\caption{Synchronized Studio surface views for five different models/results
+in the same camera/region.  Individual files:
+\fpath{renders/realism_terrain/studio_compare/view_*.png}.}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\begin{minipage}[t]{0.24\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_baseline_error.png}\\\tiny A baseline error
+\end{minipage}\hfill
+\begin{minipage}[t]{0.24\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_feature_error.png}\\\tiny C feature-aware error
+\end{minipage}\hfill
+\begin{minipage}[t]{0.24\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_hierarchical_error.png}\\\tiny E hierarchical error
+\end{minipage}\hfill
+\begin{minipage}[t]{0.24\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_final_error.png}\\\tiny G distilled final error
+\end{minipage}
+\caption{Studio error heatmaps for A, C, E and G (same camera).}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.90\linewidth]{../renders/realism_terrain/studio_compare/comparison.png}
+\caption{Complete synchronized Studio comparison sheet: reference,
+triangulated surface, geomorphology, sample distribution, baseline, feature,
+hierarchical, final model, error/normal/feature maps, LoD boundaries and
+ray-marching diagnostics.  High-resolution original:
+\fpath{renders/realism_terrain/studio_compare/comparison.png}.}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\begin{minipage}[t]{0.32\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_final_features.png}\\\tiny G feature-preservation classes
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/realism_terrain/studio_compare/view_final_raymarch.png}\\\tiny G raymarched view
+\end{minipage}\hfill
+\begin{minipage}[t]{0.32\linewidth}\centering
+\includegraphics[width=\linewidth]{figures/lod_validation_levels.png}\\\tiny LoD validation levels
+\end{minipage}
+\caption{Feature-preservation classes, raymarched Studio view and
+independent LoD-level validation.}
+\end{figure}
+
+\subsection{Different landscape models rendered directly from SDFs}
+The same camera and procedural lighting were used to render four different
+model types directly by sphere tracing (no height grid): neural baseline
+(10,945 parameters, 41.4\,s), symbolic graph (75 parameters, 1.8\,s), hybrid
+graph + bounded residual (6,460 parameters, 17.3\,s), and evolution champion
+g01-i02 (max accuracy).  Each panel is a different model/result under the same
+camera.
+
+\begin{figure}[htbp]\centering
+\begin{minipage}[t]{0.24\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/comparison/landscape_neural_baseline.png}\\\tiny Neural SDF baseline
+\end{minipage}\hfill
+\begin{minipage}[t]{0.24\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/comparison/landscape_symbolic_graph.png}\\\tiny Symbolic graph
+\end{minipage}\hfill
+\begin{minipage}[t]{0.24\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/comparison/landscape_hybrid.png}\\\tiny Hybrid graph + residual
+\end{minipage}\hfill
+\begin{minipage}[t]{0.24\linewidth}\centering
+\includegraphics[width=\linewidth]{../renders/comparison/landscape_evolution_best.png}\\\tiny Evolution champion
+\end{minipage}
+\caption{Direct SDF ray-marched landscape results for four different model
+representations under identical camera/lighting (contact sheet original:
+\fpath{renders/landscape_comparison.png}).}
+\end{figure}
+
+\subsection{Vulkan GPU ray-marching screenshots and performance}
+The complete Vulkan compute renderer (\code{terrain_render.comp}, single
+dispatch, explicit CPU fallback for unsupported models) renders the trained
+baseline landscape and a fused fine+coarse spatial-octree LoD landscape.
+On the tiny planar fixture benchmark, Vulkan single-model 1280$\times$720 is
+437.6\,ms (2.29\,FPS, 2.11M rays/s) and 1920$\times$1080 is 722.9\,ms; fused
+spatial-octree LoD is 623.4\,ms at 1280$\times$720; Vulkan neural inference is
+0.2265\,$\mu$s/pt vs CPU 0.8279\,$\mu$s/pt (max abs diff $5.72\times10^{-6}$\,m).
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.92\linewidth]{../renders/realism_terrain/vulkan_gpu_baseline_landscape.png}
+\caption{Vulkan GPU screen-space ray-marched baseline neural SDF landscape
+(1280$\times$720; shadows, ambient occlusion, materials, sky/fog, ACES tone
+mapping).}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.72\linewidth]{../renders/realism_terrain/vulkan_gpu_spatial_lod_landscape.png}
+\caption{Vulkan GPU fused fine+coarse spatial-octree-grid LoD landscape
+render (640$\times$360).}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.96\linewidth]{figures/raymarch_benchmark.png}
+\caption{Measured CPU multi-thread and Vulkan GPU ray-marching and inference
+benchmarks (recorded on the shared machine, tiny planar fixture).}
+\end{figure}
+
+\subsection{Earth Intelligence generative and feature-discovery screenshots}
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.96\linewidth]{figures/earth_generation_samples.png}
+\caption{Conditional VAE synthetic landscape samples (two latent draws per
+prescribed condition; synthetic/simulated, not measured terrain).}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=0.90\linewidth]{figures/earth_feature_prototypes.png}
+\caption{Unsupervised natural-feature prototypes from synthetic terrain
+patches (\code{cluster_00}...\code{cluster_05}; motif ids only, not
+authoritative geological classifications).}
+\end{figure}
+
+\subsection{Other measured headline results}
+\begin{itemize}
+\item \textbf{Conditioned/multi-task synthetic equal-budget (300 steps):}
+baseline hierarchical val wMAE 16.635\,m; conditioned 15.715\,m; multi-task
+15.780\,m; condition-swap response 3.12/3.02\,m; multi-task derived MAE:
+slope 6.06$^\circ$, roughness 3.04\,m, curvature 0.0070, ridge 0.272, valley
+0.291, water 0.425.
+\item \textbf{Temporal simulated sequence:} Fourier held-out snapshot wMAE
+1.762$\to$0.961\,m (static baseline 1.020\,m); latent-keyframe held-out
+1.038\,m, all-snapshot mean 0.889\,m; all simulated, no measured-history claim.
+\item \textbf{Fixed-snapshot deployment:} conditioned snapshot 13.1\,kB TSLM,
+2.40\,m mean student-vs-teacher error, Vulkan 1.43 vs CPU 2.12\,$\mu$s/pt;
+temporal snapshot 13.1\,kB, 0.380\,m error, Vulkan 0.286 vs CPU 1.53
+$\mu$s/pt; GPU-CPU max diff $3.8\times10^{-5}$/$3.3\times10^{-6}$\,m.
+\item \textbf{Naturalness (real held-out block):} error A 0.493 vs G 0.489;
+spectral component regressed 0.264$\to$0.119; five optional components
+unavailable without labels/inputs.  Degradation demo aggregate 0.788
+(sensitivity range [0.774,0.804]).
+\item \textbf{Generative VAE ablation:} spectral auxiliary loss regressed
+reconstruction RMSE 17.07$\to$32.93\,m and diversity 23.97$\to$14.81\,m under
+the short ablation; prototype-token
+conditioning reduced synthetic val reconstruction RMSE 20.938$\to$20.300\,m
+(side-information caveat; see ablation table).
+\item \textbf{Evolution with naturalness/memory objectives:} 1 generation, 3
+archive entries, 0 failures; accuracy champion 104.68\,m wMAE / naturalness
+error 0.525 / 7.02\,kB; naturalness-favoured hybrid 0.465 error / 158.23\,m
+wMAE / 39.95\,kB; symbolic 0.176\,kB / 159.30\,m wMAE.
+\item \textbf{Causal NPL interventions (simulated):} precipitation $\times2$
+$-0.041$\,m; weaker rock $0.4$ $-0.116$\,m; uplift $\times2.5$ $+0.600$\,m;
+sea level $+25$\,m flooded fraction $+0.441$; erosion $\times2$ $-0.081$\,m.
+\item \textbf{Transfer:} 85 support samples, 20 steps, 0.031\,s; target
+held-out wMAE 204.976$\to$204.967\,m; other-region zero-shot
+57.641$\to$57.630\,m (local translation alignment; small effects).
+\item \textbf{Tests:} 462 C++ checks and 156 Python tests pass; benchmark has
+11 sections and no errors.
+\end{itemize}
 
 \section{Current architecture and implementation audit}
 The repository \fpath{/home/hdlrocha/neural-sdf} was inspected at source level
