@@ -43,7 +43,8 @@ DEFAULT_LADDER = [
 
 
 def train_student(teacher, student_cfg: dict[str, Any], train, val,
-                  config: dict[str, Any] | None = None) -> tuple[NeuralSdf, dict[str, Any]]:
+                  config: dict[str, Any] | None = None,
+                  feature_weights: np.ndarray | None = None) -> tuple[NeuralSdf, dict[str, Any]]:
     """Distil a student from teacher guidance AND real data.
 
     loss = real SDF/eikonal/normal losses + lambda_teacher * MSE(D_student, D_teacher)
@@ -55,6 +56,8 @@ def train_student(teacher, student_cfg: dict[str, Any], train, val,
         "lambda_teacher": 0.5, "probe_points": 768, "seed": 0,
         "lambda_sdf": 1.0, "lambda_eikonal": 0.06, "lambda_normal": 0.06,
         "distance_scale": 100.0, "eval_every": 100,
+        "eikonal_mode": "auto", "lambda_eikonal_approx": 0.0,
+        "eikonal_surface_band_m": None, "eikonal_adaptive_weight": 0.0,
     }
     cfg.update(config or {})
     rng = np.random.default_rng(int(cfg["seed"]))
@@ -70,18 +73,42 @@ def train_student(teacher, student_cfg: dict[str, Any], train, val,
         raise ValueError("teacher and training domain bounds differ; LoD distillation needs a shared domain")
 
     # Probe set: half uniform volume, half drawn from near-surface samples.
+    # With feature_weights (from ridges/valleys/steep slopes), near-surface
+    # probes are drawn proportionally to importance and the distillation loss
+    # is importance-weighted so students preserve important geology.
     n_probe = int(cfg["probe_points"])
     n_uni = n_probe // 2
     uni = dmin + rng.random((n_uni, 3)) * (dmax - dmin)
     surf_mask = train.normal_weight > 0
     surf_pool = train.points[surf_mask]
-    if surf_pool.shape[0] > 0:
+    probe_weights = np.ones(n_probe, dtype=np.float64)
+    fw_surf = None
+    if feature_weights is not None:
+        fw = np.asarray(feature_weights, dtype=np.float64).reshape(-1)
+        if fw.shape[0] != len(train):
+            raise ValueError(f"feature_weights length {fw.shape[0]} != training samples {len(train)}")
+        fw = np.where(np.isfinite(fw) & (fw > 0), fw, 0.0)
+        if float(fw.sum()) <= 0:
+            fw = np.ones(len(train), dtype=np.float64)
+        fw_surf = fw[surf_mask]
+        if fw_surf.size and float(fw_surf.sum()) > 0:
+            probs = fw_surf / float(fw_surf.sum())
+            pick = rng.choice(surf_pool.shape[0], size=n_probe - n_uni, replace=True, p=probs)
+            near = surf_pool[pick]
+            w_near = fw_surf[pick]
+            w_near = w_near / max(float(w_near.mean()), 1e-12)
+            probe_weights[n_uni:] = w_near
+        else:
+            near = surf_pool[rng.integers(0, surf_pool.shape[0], size=n_probe - n_uni)] if surf_pool.shape[0] else dmin + rng.random((n_probe - n_uni, 3)) * (dmax - dmin)
+    elif surf_pool.shape[0] > 0:
         pick = rng.integers(0, surf_pool.shape[0], size=n_probe - n_uni)
         near = surf_pool[pick]
     else:
         near = dmin + rng.random((n_probe - n_uni, 3)) * (dmax - dmin)
     probes = np.concatenate([uni, near], axis=0)
     teacher_vals = eval_model(teacher, probes).astype(np.float64)
+    probe_w_t = T.tensor(probe_weights, requires_grad=False)
+    probe_w_sum = T.tensor(max(float(probe_weights.sum()), 1e-12), requires_grad=False)
 
     lc = LossConfig(lambda_sdf=float(cfg["lambda_sdf"]), lambda_eikonal=float(cfg["lambda_eikonal"]),
                     lambda_normal=float(cfg["lambda_normal"]), distance_scale=float(cfg["distance_scale"]),
@@ -108,7 +135,7 @@ def train_student(teacher, student_cfg: dict[str, Any], train, val,
         dloss_value = 0.0
         if lt > 0:
             dp, _ = student.forward(probes, need_grad=False)
-            dloss = ((dp - tgt_probe) ** 2).mean() / (scale * scale)
+            dloss = ((probe_w_t * (dp - tgt_probe) ** 2).sum() / probe_w_sum) / (scale * scale)
             loss = loss + dloss * lt
             dloss_value = float(dloss.data)
         loss.backward()
@@ -128,7 +155,9 @@ def train_student(teacher, student_cfg: dict[str, Any], train, val,
     if best["params"] is not None:
         student.load_param_state(best["params"])
     return student, {"history": history, "best_val_weighted_mae_m": best["metric"], "best_step": best["step"],
-                     "seconds": time.perf_counter() - t0, "config": cfg}
+                     "seconds": time.perf_counter() - t0, "config": cfg,
+                     "feature_aware": bool(feature_weights is not None),
+                     "probe_weight_max": float(probe_weights.max()) if probe_weights.size else 1.0}
 
 
 # ---------------------------------------------------------------------------
@@ -305,12 +334,327 @@ def transition_consistency(coarse, fine, val, n_points: int = 1500, seed: int = 
     }
 
 
+# ---------------------------------------------------------------------------
+# Spatial LoD allocation, feature-aware sampling and transition continuity
+# ---------------------------------------------------------------------------
+
+def compute_spatial_importance(region_id: str, *, grid_size: int = 4, val_box=None,
+                               feature_weights: dict[str, float] | None = None,
+                               cave_feature_points: np.ndarray | None = None) -> dict[str, Any]:
+    """Allocate LoD importance over a local 2-D x/z grid from real terrain features.
+
+    Importance combines local relief, mean slope, ridge/valley/peak presence,
+    derived OSM water context and optional cave/feature proposal points.
+    Recommended levels: 0 = highest geometric detail (peaks, ridges, river
+    banks, steep slopes), 1 = medium, 2 = low (flat/simple cells).  The caller
+    maps these to available ladder levels.  Distance alone is never used.
+    """
+    hf = load_region(region_id)
+    n = max(1, int(grid_size))
+    weights = {"relief": 0.25, "slope": 0.25, "ridge_valley_peak": 0.25,
+               "water": 0.15, "cave_features": 0.10}
+    if feature_weights:
+        weights.update({str(k): float(v) for k, v in feature_weights.items()})
+    H = np.asarray(hf.data, dtype=np.float64)
+    valid_mask = np.isfinite(H)
+    valid = H[valid_mask]
+    p15, p85, p99 = (float(np.percentile(valid, q)) for q in (15.0, 85.0, 99.0))
+    gy, gx = np.gradient(H, hf.pixel_size)
+    slope = np.sqrt(gx * gx + gy * gy)
+    slope_valid = slope[valid_mask]
+    slope_ref = max(float(np.percentile(slope_valid, 95)), 1e-6) if slope_valid.size else 1.0
+    ridge_mask = valid_mask & (H >= p85)
+    valley_mask = valid_mask & (H <= p15)
+    peak_mask = valid_mask & (H >= p99)
+    water_mask = np.zeros_like(valid_mask)
+    water_meta = None
+    try:
+        from ..config import ProjectPaths
+        wpath = ProjectPaths().cache_dir / "raw" / "vector" / f"{'madeira' if 'madeira' in region_id or 'porto' in region_id else 'lisbon'}_water.geojson"
+        if wpath.exists():
+            frame = RegionFrame.from_region(get_region(region_id))
+            wm = water_masks(wpath, frame)
+            # resample mask to heightfield grid indices
+            for j in range(hf.height):
+                fj = min(frame.height - 1, int(j * frame.height / max(hf.height, 1)))
+                ii = np.clip((np.arange(hf.width) * frame.width / max(hf.width, 1)).astype(int), 0, frame.width - 1)
+                water_mask[j] = wm["water"][fj, ii]
+            water_meta = {k: v for k, v in wm.items() if not isinstance(v, np.ndarray)}
+    except Exception as exc:  # pragma: no cover
+        water_meta = {"error": str(exc)}
+    # water boundary emphasis: cells containing water or adjacent to water
+    water_cells = water_mask
+    cave_pts = None if cave_feature_points is None else np.asarray(cave_feature_points, dtype=np.float64).reshape(-1, 3)
+    cells: list[dict[str, Any]] = []
+    raw_importances: list[float] = []
+    used_components = ["relief", "slope", "ridge_valley_peak"]
+    if water_mask.any():
+        used_components.append("water")
+    if cave_pts is not None and cave_pts.shape[0] > 0:
+        used_components.append("cave_features")
+    wsum = max(sum(max(weights.get(k, 0.0), 0.0) for k in used_components), 1e-12)
+    for iz in range(n):
+        z0 = hf.extent_z * iz / n
+        z1 = hf.extent_z * (iz + 1) / n
+        j0 = int(np.floor(iz * hf.height / n)); j1 = max(j0 + 1, int(np.ceil((iz + 1) * hf.height / n)))
+        for ix in range(n):
+            x0 = hf.extent_x * ix / n
+            x1 = hf.extent_x * (ix + 1) / n
+            i0 = int(np.floor(ix * hf.width / n)); i1 = max(i0 + 1, int(np.ceil((ix + 1) * hf.width / n)))
+            sl = (slice(j0, min(j1, hf.height)), slice(i0, min(i1, hf.width)))
+            sub = H[sl]
+            fin = np.isfinite(sub)
+            if fin.any():
+                vals = sub[fin]
+                relief_n = float(np.clip((np.percentile(vals, 95) - np.percentile(vals, 5)) / max(float(valid.max() - valid.min()), 1e-6), 0.0, 1.0))
+            else:
+                relief_n = 0.0
+            slp = slope[sl]
+            slope_n = float(np.clip(np.nanmean(slp) / slope_ref, 0.0, 1.0)) if np.isfinite(slp).any() else 0.0
+            rvp = float((ridge_mask[sl].sum() + 2.0 * peak_mask[sl].sum() + valley_mask[sl].sum()) /
+                        max(3.0 * fin.sum(), 1.0))
+            rvp = float(np.clip(rvp, 0.0, 1.0))
+            wfrac = float(water_cells[sl].mean()) if water_cells[sl].size else 0.0
+            cave_score = 0.0
+            if cave_pts is not None and cave_pts.shape[0] > 0:
+                inside = (cave_pts[:, 0] >= x0) & (cave_pts[:, 0] <= x1) & (cave_pts[:, 2] >= z0) & (cave_pts[:, 2] <= z1)
+                cave_score = 1.0 if inside.any() else 0.0
+            comp = {"relief": relief_n, "slope": slope_n, "ridge_valley_peak": rvp,
+                    "water": min(1.0, wfrac * 3.0), "cave_features": cave_score}
+            imp = sum(max(weights.get(k, 0.0), 0.0) * comp.get(k, 0.0) for k in used_components) / wsum
+            raw_importances.append(float(imp))
+            cells.append({
+                "ix": ix, "iz": iz, "bounds_local": [float(x0), float(z0), float(x1), float(z1)],
+                "importance": float(imp), "components": comp,
+            })
+    vals = np.asarray(raw_importances, dtype=np.float64)
+    if vals.size:
+        lo, hi = float(vals.min()), float(vals.max())
+        span = hi - lo
+        norm = (vals - lo) / span if span > 1e-12 else np.ones_like(vals)
+        q_hi = float(np.percentile(norm, 65.0))
+        q_lo = float(np.percentile(norm, 30.0))
+        for cell, nv in zip(cells, norm.tolist()):
+            cell["importance_normalized"] = float(nv)
+            cell["recommended_level"] = 0 if nv >= q_hi else (1 if nv >= q_lo else 2)
+    else:
+        q_hi = q_lo = 0.0
+    return {
+        "region": region_id, "grid_size": n,
+        "cells": cells, "feature_weights": weights, "components_used": used_components,
+        "thresholds": {"ridge_m": p85, "valley_m": p15, "peak_m": p99, "slope_p95": slope_ref,
+                       "normalized_high": q_hi, "normalized_medium": q_lo},
+        "water_context": water_meta,
+        "recommended_levels": {"0": "highest detail (peaks, ridges, slopes, water edges)",
+                               "1": "medium detail", "2": "low detail (flat/simple cells)"},
+        "note": ("Spatial LoD allocation uses geometric and derived-context feature importance, "
+                 "not camera distance alone; water masks are 2-D derived context and cave points "
+                 "are explicit feature proposals (simulated when labelled so)."),
+    }
+
+
+def spatial_lod_policy_summary(policy: dict[str, Any], ladder_levels: list[int] | None = None) -> dict[str, Any]:
+    """Summarise cell counts per recommended/allocated LoD level."""
+    cells = policy.get("cells", [])
+    counts: dict[str, int] = {}
+    for c in cells:
+        key = str(int(c.get("recommended_level", 2)))
+        counts[key] = counts.get(key, 0) + 1
+    out = {"grid_size": policy.get("grid_size"), "cell_count": len(cells), "level_counts": counts}
+    if ladder_levels:
+        # map highest-detail recommended level to the finest available ladder level
+        finest = min(ladder_levels)
+        max_idx = len(ladder_levels) - 1
+        mapped: dict[str, int] = {}
+        for c in cells:
+            lev = int(c.get("recommended_level", max_idx))
+            mapped[str(c["ix"] * 0 + c["iz"] * policy.get("grid_size", 1) + c["ix"])] = int(ladder_levels[min(lev, max_idx)])
+        out["allocated_ladder_levels"] = mapped
+        out["finest_ladder_level"] = finest
+    return out
+
+
+def spatial_feature_sample_weights(hf, samples) -> np.ndarray:
+    """Importance weights for training/distillation samples from terrain features."""
+    pts = np.asarray(samples.points, dtype=np.float64)
+    h, gx, gz = hf.sample_with_gradient(pts[:, 0], pts[:, 2])
+    slope = np.sqrt(gx * gx + gz * gz)
+    valid = np.isfinite(h) & np.isfinite(slope)
+    valid_heights = hf.data[np.isfinite(hf.data)]
+    p15, p85, p99 = float(np.percentile(valid_heights, 15)), float(np.percentile(valid_heights, 85)), float(np.percentile(valid_heights, 99))
+    w = np.ones(pts.shape[0], dtype=np.float64)
+    w[valid] += 1.5 * np.clip(slope[valid] / 1.5, 0.0, 1.0)
+    w[valid] += 1.0 * (h[valid] >= p85) + 1.0 * (h[valid] <= p15) + 1.5 * (h[valid] >= p99)
+    w[valid] += 1.0 * (np.asarray(samples.normal_weight)[valid] > 0)
+    return np.where(np.isfinite(w) & (w > 0), w, 1.0)
+
+
+def transition_blending_weights(points, axis: int, boundary: float, band: float) -> np.ndarray:
+    """Smooth transition weight: 0 on the fine side, 1 on the coarse side,
+    with a linear-smoothstep blend band of width 2*band centred on boundary."""
+    p = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    band = max(float(band), 1e-9)
+    t = np.clip((p[:, int(axis)] - (float(boundary) - band)) / (2.0 * band), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def blended_lod_eval(fine, coarse, points, *, axis: int = 0, boundary: float, band: float) -> np.ndarray:
+    """Spatially blended transition field between a fine and coarse LoD model."""
+    p = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    w = transition_blending_weights(p, axis, boundary, band)
+    df = eval_model(fine, p).astype(np.float64)
+    dc = eval_model(coarse, p).astype(np.float64)
+    return (1.0 - w) * df + w * dc
+
+
+def transition_continuity_checks(coarse, fine, val, n_points: int = 1500, seed: int = 1,
+                                 topology_dims: tuple[int, int, int] = (12, 6, 12),
+                                 bounds: tuple[np.ndarray, np.ndarray] | None = None) -> dict[str, Any]:
+    """Numerical transition checks: position/surface, sign, normal, holes and
+    topology agreement between adjacent LoD levels (no runtime blending claimed)."""
+    rng = np.random.default_rng(seed)
+    base = transition_consistency(coarse, fine, val, n_points=n_points, seed=seed)
+    pts = val.points
+    near = np.abs(val.targets) < 30.0
+    idx = np.flatnonzero(near)
+    if idx.size > n_points:
+        idx = rng.choice(idx, size=n_points, replace=False)
+    p = pts[idx]
+    dc = eval_model(coarse, p).astype(np.float64)
+    df = eval_model(fine, p).astype(np.float64)
+    diff = np.abs(dc - df)
+    sign_agree = float(np.mean(np.sign(dc) == np.sign(df)))
+    gc = finite_difference_gradient(coarse, p, 0.05)
+    gf = finite_difference_gradient(fine, p, 0.05)
+    nc = np.linalg.norm(gc, axis=1); nf = np.linalg.norm(gf, axis=1)
+    good = (nc > 1e-9) & (nf > 1e-9)
+    if good.any():
+        cos = np.sum(gc[good] * gf[good], axis=1) / (nc[good] * nf[good])
+        ang = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+        normal_diff_mean = float(ang.mean()); normal_diff_p95 = float(np.percentile(ang, 95))
+    else:
+        normal_diff_mean = normal_diff_p95 = float("nan")
+    bmin = np.asarray(val.metadata.get("domain_min", [-1, -1, -1]), dtype=np.float64) if bounds is None else np.asarray(bounds[0], dtype=np.float64)
+    bmax = np.asarray(val.metadata.get("domain_max", [1, 1, 1]), dtype=np.float64) if bounds is None else np.asarray(bounds[1], dtype=np.float64)
+    xs = rng.uniform(bmin[0], bmax[0], size=400)
+    zs = rng.uniform(bmin[2], bmax[2], size=400)
+    hc = extract_surface_height(lambda q: eval_model(coarse, q), xs, zs, float(bmin[1]), float(bmax[1]))
+    hf_ = extract_surface_height(lambda q: eval_model(fine, q), xs, zs, float(bmin[1]), float(bmax[1]))
+    ok_fine = np.isfinite(hf_); ok_coarse = np.isfinite(hc)
+    holes_fine_to_coarse = int(np.sum(ok_fine & ~ok_coarse))
+    holes_coarse_to_fine = int(np.sum(ok_coarse & ~ok_fine))
+    both = ok_fine & ok_coarse
+    hd = np.abs(hc[both] - hf_[both]) if both.any() else np.array([0.0])
+    topo_c = topology_of_field(lambda q: eval_model(coarse, q), bmin, bmax, topology_dims)
+    topo_f = topology_of_field(lambda q: eval_model(fine, q), bmin, bmax, topology_dims)
+    topo_diff = (abs(topo_c["components"] - topo_f["components"]) + abs(topo_c["cavities"] - topo_f["cavities"]) +
+                 abs(topo_c["tunnels"] - topo_f["tunnels"]) + abs(topo_c["euler_characteristic"] - topo_f["euler_characteristic"]))
+    return {
+        **base,
+        "near_surface_sign_agreement": sign_agree,
+        "normal_difference_mean_deg": normal_diff_mean,
+        "normal_difference_p95_deg": normal_diff_p95,
+        "columns_fine_hit_coarse_missing": holes_fine_to_coarse,
+        "columns_coarse_hit_fine_missing": holes_coarse_to_fine,
+        "hole_fraction": float((holes_fine_to_coarse + holes_coarse_to_fine) / max(int(ok_fine.sum() + ok_coarse.sum()), 1)),
+        "topology": {"coarse": {k: topo_c[k] for k in ("components", "cavities", "euler_characteristic", "tunnels")},
+                     "fine": {k: topo_f[k] for k in ("components", "cavities", "euler_characteristic", "tunnels")},
+                     "violations": int(topo_diff)},
+        "note": ("Numerical transition consistency checks only; runtime rendering does not yet blend "
+                 "LoD levels, so seamless runtime transitions are not claimed."),
+    }
+
+
+def transition_blending_report(coarse, fine, val, *, axis: int = 0, boundary_fraction: float = 0.5,
+                               band_fraction: float = 0.12, seed: int = 7,
+                               topology_dims: tuple[int, int, int] = (12, 6, 12)) -> dict[str, Any]:
+    """Evaluate a spatial overlap-blended transition between coarse and fine.
+
+    Within +/-band around the boundary the fields are blended with a smoothstep
+    weight; outside they equal the pure models.  Reports position/surface
+    continuity, sign and normal checks, hole/crack counts and topology of the
+    blended field against fine/coarse.
+    """
+    rng = np.random.default_rng(seed)
+    bmin = np.asarray(val.metadata.get("domain_min", [-1, -1, -1]), dtype=np.float64)
+    bmax = np.asarray(val.metadata.get("domain_max", [1, 1, 1]), dtype=np.float64)
+    lo = float(bmin[axis]); hi = float(bmax[axis])
+    boundary = lo + float(boundary_fraction) * (hi - lo)
+    band = max(float(band_fraction) * (hi - lo), 1e-6)
+    # pure-region checks
+    left = bmin + rng.random((64, 3)) * (bmax - bmin)
+    left[:, axis] = lo + rng.random(64) * max(boundary - band - lo, 1e-9)
+    right = bmin + rng.random((64, 3)) * (bmax - bmin)
+    right[:, axis] = boundary + band + rng.random(64) * max(hi - boundary - band, 1e-9)
+    blend_left = blended_lod_eval(fine, coarse, left, axis=axis, boundary=boundary, band=band)
+    blend_right = blended_lod_eval(fine, coarse, right, axis=axis, boundary=boundary, band=band)
+    fine_left = eval_model(fine, left); coarse_right = eval_model(coarse, right)
+    pure_left_err = float(np.max(np.abs(blend_left - fine_left)))
+    pure_right_err = float(np.max(np.abs(blend_right - coarse_right)))
+    # continuity across boundary: dense line of points across band, blended vs both
+    ts = np.linspace(boundary - band, boundary + band, 401)
+    line = np.tile(0.5 * (bmin + bmax), (ts.shape[0], 1))
+    line[:, axis] = ts
+    line[:, 1] = 0.5 * (bmin[1] + bmax[1])
+    vals = blended_lod_eval(fine, coarse, line, axis=axis, boundary=boundary, band=band)
+    dv = np.abs(np.diff(vals))
+    step = float(ts[1] - ts[0]) if ts.size > 1 else 1.0
+    max_slope = float(dv.max() / step) if dv.size else 0.0
+    w = transition_blending_weights(line, axis, boundary, band)
+    mid_val = float(vals[len(vals) // 2])
+    fine_mid = float(eval_model(fine, line[len(line) // 2:len(line) // 2 + 1])[0])
+    coarse_mid = float(eval_model(coarse, line[len(line) // 2:len(line) // 2 + 1])[0])
+    # column surface extraction: blended field defined on points inside band
+    def blended_fn(p):
+        return blended_lod_eval(fine, coarse, p, axis=axis, boundary=boundary, band=band)
+    xs = rng.uniform(bmin[0], bmax[0], size=250)
+    zs = rng.uniform(bmin[2], bmax[2], size=250)
+    hs_f = extract_surface_height(lambda q: eval_model(fine, q), xs, zs, float(bmin[1]), float(bmax[1]))
+    hs_b = extract_surface_height(blended_fn, xs, zs, float(bmin[1]), float(bmax[1]))
+    okf, okb = np.isfinite(hs_f), np.isfinite(hs_b)
+    blended_missing = int(np.sum(okf & ~okb))
+    blended_height_err = float(np.mean(np.abs(hs_f[okf & okb] - hs_b[okf & okb]))) if (okf & okb).any() else float("nan")
+    topo_f = topology_of_field(lambda q: eval_model(fine, q), bmin, bmax, topology_dims)
+    topo_b = topology_of_field(blended_fn, bmin, bmax, topology_dims)
+    topo_diff = (abs(topo_f["components"] - topo_b["components"]) + abs(topo_f["cavities"] - topo_b["cavities"]) +
+                 abs(topo_f["tunnels"] - topo_b["tunnels"]) + abs(topo_f["euler_characteristic"] - topo_b["euler_characteristic"]))
+    # normal continuity proxy at boundary line
+    eps = max(0.5 * band / 40.0, 1e-5)
+    line_p = line + np.array([eps if axis == 0 else 0.0, 0.0, eps if axis == 2 else 0.0])
+    line_m = line - np.array([eps if axis == 0 else 0.0, 0.0, eps if axis == 2 else 0.0])
+    gp = (blended_lod_eval(fine, coarse, line_p, axis=axis, boundary=boundary, band=band) -
+          blended_lod_eval(fine, coarse, line_m, axis=axis, boundary=boundary, band=band)) / (2 * eps)
+    normal_jump = float(np.max(np.abs(np.diff(gp)))) if gp.size > 1 else 0.0
+    return {
+        "axis": int(axis), "boundary": float(boundary), "band_m": float(band),
+        "pure_fine_side_max_error_m": pure_left_err,
+        "pure_coarse_side_max_error_m": pure_right_err,
+        "no_seam_jump_at_boundaries": bool(pure_left_err < 1e-5 and pure_right_err < 1e-5),
+        "weight_midpoint": float(w[len(w) // 2]),
+        "blended_mid_value": mid_val,
+        "fine_mid_value": fine_mid,
+        "coarse_mid_value": coarse_mid,
+        "mid_weighted_invariant_error": float(abs(mid_val - (0.5 * fine_mid + 0.5 * coarse_mid))),
+        "max_field_slope_along_axis": max_slope,
+        "normal_gradient_jump_along_axis": normal_jump,
+        "columns_checked": int(xs.size),
+        "blended_missing_where_fine_hit": blended_missing,
+        "blended_height_error_mean_m": blended_height_err,
+        "topology_fine": {k: topo_f[k] for k in ("components", "cavities", "euler_characteristic", "tunnels")},
+        "topology_blended": {k: topo_b[k] for k in ("components", "cavities", "euler_characteristic", "tunnels")},
+        "topology_violations": int(topo_diff),
+        "note": ("Python spatial overlap-blended transition prototype (smoothstep band); not wired into "
+                 "the C++ runtime renderer on GPU, so no seamless runtime rendering claim is made."),
+    }
+
+
 def build_lod_hierarchy(teacher, train, val, region_id: str, run_dir: str | Path,
                         config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Train and evaluate the full LoD ladder, export one TSLM per level with
     shared lod_levels metadata, and write lod_report.json / .md."""
     cfg = {"ladder": copy.deepcopy(DEFAULT_LADDER), "topology_dims": [12, 6, 12],
-           "seed": 0, "octree_levels": [0, 2]}
+           "seed": 0, "octree_levels": [0, 2], "spatial_lod_grid": 4,
+           "feature_aware_probes": True, "topology_resolutions": None}
     cfg.update(config or {})
     rd = Path(run_dir)
     rd.mkdir(parents=True, exist_ok=True)
@@ -321,6 +665,18 @@ def build_lod_hierarchy(teacher, train, val, region_id: str, run_dir: str | Path
                                            seed=cfg["seed"], exclude_box_local=val_box,
                                            exclude_buffer_m=float(train.metadata.get("buffer_m", 100.0) or 0.0))
     ref_topo, dmin, dmax = _reference_topology_for_region(region_id, tuple(cfg["topology_dims"]))
+    # Spatial LoD importance allocation (geometric + derived feature context,
+    # not distance-only) and feature-aware distillation sample weights.
+    spatial_policy = None
+    fw_train = None
+    try:
+        spatial_policy = compute_spatial_importance(region_id, grid_size=int(cfg.get("spatial_lod_grid", 4)),
+                                                    val_box=val_box)
+        if bool(cfg.get("feature_aware_probes", True)):
+            hf_region = load_region(region_id)
+            fw_train = spatial_feature_sample_weights(hf_region, train)
+    except Exception as exc:  # pragma: no cover
+        spatial_policy = {"error": str(exc)}
     levels_models: list[tuple[dict[str, Any], Any]] = []
     for spec in cfg["ladder"]:
         spec = dict(spec)
@@ -341,7 +697,11 @@ def build_lod_hierarchy(teacher, train, val, region_id: str, run_dir: str | Path
                 "seed": int(cfg["seed"]) * 131 + int(spec["level"]) * 17, "eval_every": max(50, int(spec.get("steps", 350)) // 5),
                 "batch_size": int(cfg.get("batch_size", 512)), "lr": float(spec.get("lr", 0.007)),
                 "lr_final_factor": 0.05, "probe_points": int(cfg.get("probe_points", 384)),
-            })
+                "eikonal_mode": str(cfg.get("eikonal_mode", "auto")),
+                "lambda_eikonal_approx": float(cfg.get("lambda_eikonal_approx", 0.0)),
+                "eikonal_surface_band_m": cfg.get("eikonal_surface_band_m"),
+                "eikonal_adaptive_weight": float(cfg.get("eikonal_adaptive_weight", 0.0)),
+            }, feature_weights=fw_train)
         levels_models.append((spec, model))
 
     # Evaluate every level
@@ -428,6 +788,10 @@ def build_lod_hierarchy(teacher, train, val, region_id: str, run_dir: str | Path
         "octrees": octree_summary,
         "feature_reference": {k: (v.tolist() if isinstance(v, np.ndarray) else v)
                               for k, v in ref_features.items() if k in ("thresholds", "water")},
+        "spatial_lod": spatial_policy,
+        "spatial_lod_summary": spatial_lod_policy_summary(spatial_policy or {},
+                                                         [int(s.get("level", i)) for i, s in enumerate(cfg["ladder"])]),
+        "feature_aware_distillation": bool(fw_train is not None),
         "reference_topology": {k: ref_topo[k] for k in ("components", "cavities", "euler_characteristic", "tunnels")},
         "seconds": time.perf_counter() - t0,
     }
